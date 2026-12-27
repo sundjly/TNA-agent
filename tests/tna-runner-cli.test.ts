@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -117,6 +117,11 @@ exec "${process.execPath}" "${FAKE}" claude "$@"
 		assert.equal(ready.verifier.conclusion, "pass", JSON.stringify(ready.verifier));
 		// 写的是笔记本上的 agent，改动在这边看得到
 		assert.match(await ok(["diff", id]), /^\+来自笔记本$/m);
+		// 笔记本上的工作区带着仓库的历史（经真的命令行下载的），HEAD 就是仓库的那个提交
+		const spaces = join(laptop.TNA_HOME, "runner", "workspaces");
+		const [there] = readdirSync(spaces).filter((name) => !name.startsWith("."));
+		assert.equal(execFileSync("git", ["-C", join(spaces, there!), "rev-parse", "HEAD"], { encoding: "utf8" }), execFileSync("git", ["-C", source, "rev-parse", "HEAD"], { encoding: "utf8" }));
+		assert.doesNotMatch(said, /没拿到/);
 		assert.match(said, /开始：.*（claude）/);
 		assert.match(said, /收工：/);
 

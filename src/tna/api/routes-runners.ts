@@ -2,15 +2,17 @@
  * 接入的机器（`tna runner`）用的接口（docs/tna/http-api.md §15）：报到、领活、报过程、交结果。
  * 只给那个程序用；访问令牌用不了（不在 TOKEN_ROUTES 里），因为领到的活里有提示词和整份工作区。
  */
+import { createReadStream, rmSync } from "node:fs";
 import type { RunnerCaller, RunnerHub } from "../agents/runner-hub.ts";
 import { MAX_BUNDLE_BYTES, SHA } from "../agents/runner-sync.ts";
 import { LIMITS, RUNNER_AGENT_ID, type RunnerEvent, type RunnerOutcome } from "../agents/runner-types.ts";
 import { TnaError } from "../db.ts";
 import type { TnaAppPort } from "./app-port.ts";
+import { Reply } from "./http.ts";
 import { type ApiRequest, route, type Route } from "./router.ts";
 import { arr, bool, described, int, invalid, num, obj, oneOf, opt, type Schema, str } from "./schema.ts";
 
-export type RunnerPort = Pick<RunnerHub, "hello" | "leave" | "poll" | "workspace" | "events" | "result">;
+export type RunnerPort = Pick<RunnerHub, "hello" | "leave" | "poll" | "workspace" | "history" | "events" | "result">;
 
 const ID = str(64);
 const sha: Schema<string> = described({ type: "string", pattern: SHA.source }, (v, p) => (typeof v === "string" && SHA.test(v) ? v : invalid(p, "不是提交 id")));
@@ -85,6 +87,17 @@ export function runnerRoutes(app: TnaAppPort, hub: RunnerPort | undefined, waitM
 		route("POST", "/runners/runs/:runId/workspace", { body: obj({ have: opt(sha) }) }, (r) => {
 			const { hub, caller } = at(r);
 			return hub.workspace(caller, r.params.runId!, r.body.have);
+		}),
+		// 不是 JSON：直接把 bundle 文件流出去，仓库多大都不进内存。204 = 不用给
+		route("POST", "/runners/runs/:runId/history", { body: obj({ have: arr(sha, 64) }) }, async (r) => {
+			const { hub, caller } = at(r);
+			const made = await hub.history(caller, r.params.runId!, r.body.have);
+			return new Reply((res) => {
+				if (!made) return void res.writeHead(204).end();
+				res.on("close", () => rmSync(made.file, { force: true }));
+				res.writeHead(200, { "content-type": "application/octet-stream", "content-length": made.size });
+				createReadStream(made.file).on("error", () => res.destroy()).pipe(res);
+			});
 		}),
 		route("POST", "/runners/runs/:runId/events", { body: obj({ seq: int(0, 1e9), events: arr(EVENT, LIMITS.events) }), maxBytes: 4 * 1024 * 1024 }, (r) => {
 			const { hub, caller } = at(r);

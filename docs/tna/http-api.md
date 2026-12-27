@@ -452,7 +452,8 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 |---|---|---|
 | `POST /runners/hello` | `{ machine, agents: { id, name, kind, model?, planModel?, models? }[] }`；`id` 是那台机器上的名字（小写字母、数字、`-`） | `{ runner, agents: { id, name }[], pollMs }`；`agents[].id` 是它们在名单里的编号（`<id>-at-<runner>`）。重复报到只更新 |
 | `POST /runners/poll` | `{ running: string[] }`：那边正在跑的运行编号 | 长轮询，最多挂 20 秒：`{ jobs, commands, release, gone }`。`jobs` 是新派的活（`runId`、`sessionRef`、`repo`、`prompt`、`agent`、`setup?` 等）；`commands` 是 `{ runId, kind: "abort" }` 或 `{ runId, kind: "approval", approvalId, allow, actor }`；`release` 是可以删掉工作区的会话；`gone` 是这边已经不认的运行。名单里没有这台机器时 404，重新报到 |
-| `POST /runners/runs/:runId/workspace` | `{ have? }`：那边手上这个会话最新的提交 | `{ commit, base?, bundle }`：工作区现在的内容。`bundle` 是 base64 的 git bundle；有 `base` 时只含它之后的部分 |
+| `POST /runners/runs/:runId/workspace` | `{ have? }`：那边手上这个会话最新的提交 | `{ commit, base?, bundle, head? }`：工作区现在的内容。`bundle` 是 base64 的 git bundle；有 `base` 时只含它之后的部分。`head` 是工作区的起点提交，历史另外从 `/history` 取 |
+| `POST /runners/runs/:runId/history` | `{ have: string[] }`：那边已经有的提交（最多 64 个） | 不是 JSON：一个 git bundle（`application/octet-stream`，流式），里面的 `refs/tna/base` 是工作区的起点提交连同历史，`have` 之前的部分不带。`204` = 不用给（那边已经有了，或者起点是空仓库）。超过 2 GB 时 503 |
 | `POST /runners/runs/:runId/events` | `{ seq, events }`：`seq` 是这一批第一条的序号，重发的部分不会记两遍。事件有 `usage`、`command`、`denied`、`approval`、`progress`、`effect`、`step` | `{}`；`{ gone: true }` = 这次运行这边不认了，停下；`{ retry: true }` = 这边刚重启，过一会儿再发 |
 | `POST /runners/runs/:runId/result` | `{ outcome, workspace?: { base?, commit, bundle } }`；`outcome` 是 `completed`（带 `finalText`）、`aborted`、`lost` 或 `failed`（带 `reason`） | 同上。改动先收进这边的工作区再记结果；收不进来按失败记 |
 | `POST /runners/leave` | — | `{ left }`：从名单里拿掉，手上的活算丢了 |

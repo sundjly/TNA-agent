@@ -5,7 +5,8 @@
  * 每一步照这里的策略把关；过程报回去，收工时把改动交回去。审阅、验收、交付都在那台上做。
  * 这里只存两样东西：工作区（连同 agent 的会话）和上次同步到哪——都能从那台重新要。
  */
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { PolicyEngine } from "../../policy/engine.ts";
 import { AgentExecutor } from "../agents/executor.ts";
@@ -18,6 +19,8 @@ import { Store } from "../orchestrator/workspace-git.ts";
 export interface RunnerOptions {
 	/** 向那台 TNA 发一个 POST；失败时抛出的错误带 status（0 = 连不上） */
 	call(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
+	/** 把一个 POST 的回应原样存进 file（仓库历史，可能很大，不进内存）；false = 那台说不用给 */
+	download(path: string, body: unknown, file: string, signal: AbortSignal): Promise<boolean>;
 	/** 这台机器上放工作区和记录的目录 */
 	dir: string;
 	machine: string;
@@ -40,6 +43,8 @@ interface Env extends RunnerOptions {
 	store: Store;
 	retryMs: number;
 	giveUpMs: number;
+	/** 同一个仓库的历史一次只取一份 */
+	histories: Map<string, Promise<unknown>>;
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -176,6 +181,39 @@ class LocalRun {
 		};
 	}
 
+	/**
+	 * 让 sync 里有 head 这个提交连同它之前的历史。这台机器上每个仓库留一份历史，各个会话借它的对象；
+	 * 缺了才向那台要，只要没有的那一段。拿不到不算失败：这次的工作区只有快照。
+	 */
+	async #history(sync: SyncRepo, head: string): Promise<boolean> {
+		const env = this.#env;
+		const { repo, runId } = this.job;
+		const name = createHash("sha256").update(repo).digest("hex").slice(0, 16);
+		const before = env.histories.get(name) ?? Promise.resolve();
+		const mine = before.then(async () => {
+			const history = await new SyncRepo(join(env.dir, "history", `${name}.git`)).ensure();
+			if (!await history.has(head)) {
+				const file = join(env.dir, "history", `${name}-${randomBytes(6).toString("hex")}.bundle`);
+				try {
+					const got = await env.download(`/runners/runs/${runId}/history`, { have: await history.tips() }, file, AbortSignal.any([env.signal, AbortSignal.timeout(3600_000)]));
+					if (!got) return false;
+					await history.receive(file, head);
+				} finally {
+					rmSync(file, { force: true });
+				}
+			}
+			sync.borrow(history);
+			return sync.has(head);
+		});
+		env.histories.set(name, mine.catch(() => undefined));
+		try {
+			return await mine;
+		} catch (err) {
+			if (!this.#stopping && !this.#dropped) env.say(`没拿到 ${repo} 的 git 历史，这次的工作区只有快照：${clip(errorText(err), 300)}`);
+			return false;
+		}
+	}
+
 	async #main(): Promise<void> {
 		const env = this.#env;
 		const { job } = this;
@@ -184,31 +222,41 @@ class LocalRun {
 		let outcome: RunnerOutcome;
 		let payload: SyncPayload | undefined;
 		try {
+			const known = env.store.read("agent-runs", runId) !== undefined;
+			// 工作区不在了（被手动删过）：旧记录一起清掉，当成第一次
+			if (!known && !existsSync(join(workspace, ".git"))) forget(env, sessionRef);
 			const sync = await new SyncRepo(join(env.dir, "sync", `${sessionRef}.git`)).ensure();
-			const noted = env.store.read<{ commit: string }>("runner-sync", sessionRef)?.commit;
-			let base = await sync.has(noted) ? noted : undefined;
+			const noted = env.store.read<{ commit: string; head?: string }>("runner-sync", sessionRef);
+			let base = await sync.has(noted?.commit) ? noted!.commit : undefined;
+			const executor = this.#executor = new AgentExecutor({
+				agents: env.agents, defaultAgent: env.agents[0]!.id, policy: env.policy, workspaceRoot: env.workspaceRoot, stateDir: env.stateDir,
+				repos: { [job.repo]: { source: sync.dir, ...(job.setup ? { setup: job.setup } : {}) } },
+				approvalTimeoutMs: env.approvalTimeoutMs ?? 24 * 3600_000, stallTimeoutMs: env.stallTimeoutMs ?? 15 * 60_000,
+			});
+			const spec: RunSpec = {
+				runId, sessionRef, tenantId: job.tenantId, taskId: job.taskId, repo: job.repo, prompt: job.prompt, agent: job.agent,
+				...(job.agentModel ? { agentModel: job.agentModel } : {}), ...(job.readOnly ? { readOnly: true } : {}), ...(job.stepApproval ? { stepApproval: true } : {}),
+				...(job.maxCostUsd === undefined ? {} : { maxCostUsd: job.maxCostUsd }), ...(job.ran ? { ran: job.ran } : {}),
+				...(job.freshConversation ? { freshConversation: true } : {}), ...(job.approvers ? { approvers: job.approvers } : {}),
+			};
 			// 这次运行这台机器已经认得（两边都重启过）：工作区里可能有没交回去的改动，不拿那台的覆盖
-			if (!this.#dropped && !this.#stopping && !env.store.read("agent-runs", runId)) {
+			if (!this.#dropped && !this.#stopping && !known) {
 				const given = await env.call(`/runners/runs/${runId}/workspace`, base ? { have: base } : {}) as SyncPayload;
 				await sync.accept(Buffer.from(given.bundle, "base64"), given.commit, given.base);
-				await sync.point(given.commit);
-				if (existsSync(join(workspace, ".git"))) await sync.checkout(workspace, given.commit, base);
+				const head = given.head && await this.#history(sync, given.head) ? given.head : undefined;
+				await sync.point(head ?? given.commit);
+				const fresh = !existsSync(join(workspace, ".git"));
+				// 有历史：先建一份停在起点上的工作区，再把现在的内容放上去。git log 是真的历史，
+				// git status 是这个任务到现在为止的改动，和那台上的工作区一样
+				if (fresh && head) await executor.git.prepare(spec);
+				if (!fresh || head) await sync.checkout(workspace, given.commit, fresh ? head : base);
+				if (!fresh && head && noted?.head !== head) await sync.rehead(workspace);
 				base = given.commit;
-				env.store.write("runner-sync", sessionRef, { commit: base });
+				const at = head ?? (fresh ? undefined : noted?.head);
+				env.store.write("runner-sync", sessionRef, { commit: base, ...(at ? { head: at } : {}) });
 			}
 			if (this.#aborted || this.#stopping || this.#dropped) outcome = this.#stopping ? { kind: "lost", reason: `${env.machine} 上的 tna runner 停了` } : { kind: "aborted" };
 			else {
-				const executor = this.#executor = new AgentExecutor({
-					agents: env.agents, defaultAgent: env.agents[0]!.id, policy: env.policy, workspaceRoot: env.workspaceRoot, stateDir: env.stateDir,
-					repos: { [job.repo]: { source: sync.dir, ...(job.setup ? { setup: job.setup } : {}) } },
-					approvalTimeoutMs: env.approvalTimeoutMs ?? 24 * 3600_000, stallTimeoutMs: env.stallTimeoutMs ?? 15 * 60_000,
-				});
-				const spec: RunSpec = {
-					runId, sessionRef, tenantId: job.tenantId, taskId: job.taskId, repo: job.repo, prompt: job.prompt, agent: job.agent,
-					...(job.agentModel ? { agentModel: job.agentModel } : {}), ...(job.readOnly ? { readOnly: true } : {}), ...(job.stepApproval ? { stepApproval: true } : {}),
-					...(job.maxCostUsd === undefined ? {} : { maxCostUsd: job.maxCostUsd }), ...(job.ran ? { ran: job.ran } : {}),
-					...(job.freshConversation ? { freshConversation: true } : {}), ...(job.approvers ? { approvers: job.approvers } : {}),
-				};
 				const handle = this.#handle = executor.start(spec, this.#hooks());
 				if (this.#aborted) void handle.abort();
 				const local = await handle.result;
@@ -268,10 +316,11 @@ export const publicAgent = (a: AgentConfig): RunnerAgent => ({
 export async function runRunner(options: RunnerOptions): Promise<void> {
 	const env: Env = {
 		...options, workspaceRoot: join(options.dir, "workspaces"), stateDir: join(options.dir, "state"), store: new Store(join(options.dir, "state")),
-		retryMs: options.retryMs ?? 3000, giveUpMs: options.giveUpMs ?? 10 * 60_000,
+		retryMs: options.retryMs ?? 3000, giveUpMs: options.giveUpMs ?? 10 * 60_000, histories: new Map(),
 	};
-	mkdirSync(env.workspaceRoot, { recursive: true, mode: 0o700 });
-	mkdirSync(env.stateDir, { recursive: true, mode: 0o700 });
+	for (const dir of [env.workspaceRoot, env.stateDir, join(options.dir, "history")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+	// 上次没下完就停了的
+	for (const name of readdirSync(join(options.dir, "history"))) if (name.endsWith(".bundle")) rmSync(join(options.dir, "history", name), { force: true });
 	const { call, say, signal } = options;
 	const hello = async () => await call("/runners/hello", { machine: options.machine, agents: options.agents.map(publicAgent) }) as { runner: string; agents: { id: string; name: string }[] };
 	const joined = await hello();

@@ -64,6 +64,8 @@ export interface SyncPayload {
 	commit: string;
 	/** base64 的 git bundle */
 	bundle: string;
+	/** 只在给那台机器时有：工作区的起点提交。那边新建工作区时停在它上面，历史另外下载 */
+	head?: string;
 }
 
 /** gone = 这次运行这边已经不认了；retry = 这边刚重启，还没接回这次运行，过一会儿再发 */

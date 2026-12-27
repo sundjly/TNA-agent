@@ -7,12 +7,13 @@
  *
  * 连接是那台机器发起的长轮询：它在路由器后面也连得上，这边不需要能找到它。
  */
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { TnaError } from "../db.ts";
 import type { Executor, RunHandle, RunHooks, RunOutcome, RunSpec } from "../orchestrator/ports.ts";
 import { ID, Store, type WorkspaceGit } from "../orchestrator/workspace-git.ts";
-import { SyncRepo } from "./runner-sync.ts";
+import { MAX_HISTORY_BYTES, SyncRepo } from "./runner-sync.ts";
 import { type EventsReply, type PollReply, RUNNER_AGENT_ID, runnerAgentId, type RunnerAgent, type RunnerCommand, type RunnerEvent, type RunnerJob, type RunnerOutcome, type SyncPayload } from "./runner-types.ts";
 
 export interface RunnerHubConfig {
@@ -104,6 +105,8 @@ export class RunnerHub implements Executor {
 			const record = JSON.parse(readFileSync(join(dir, name), "utf8")) as RunnerRecord;
 			this.#records.set(record.key, record);
 		}
+		// 上次没发完就停了的历史文件
+		rmSync(join(config.stateDir, "tmp"), { recursive: true, force: true });
 		this.#timer = setInterval(() => this.#sweep(), 1000);
 		this.#timer.unref();
 	}
@@ -284,9 +287,35 @@ export class RunnerHub implements Executor {
 			const commit = await sync.wrap(tree, base);
 			const bundle = await sync.bundle(commit, base);
 			job.issued = commit;
-			return { commit, ...(base ? { base } : {}), bundle: bundle.toString("base64") };
+			const head = this.#config.git().session(sessionRef).base;
+			return { commit, ...(base ? { base } : {}), bundle: bundle.toString("base64"), ...(head ? { head } : {}) };
 		} catch (err) {
 			job.finish({ kind: "failed", reason: `没能把工作区给 ${job.runner.machine}：${errorText(err)}` });
+			throw err;
+		}
+	}
+
+	/**
+	 * 工作区的起点提交连同历史，做成一个文件给那台机器下载：它那边的工作区才有 git 历史，和这边的一样。
+	 * have = 它已经有的提交。undefined = 不用给（起点是空仓库，或它已经有了）。发完由调用方删掉文件。
+	 * 做不出来只是这次没有历史，活照做，所以不在这里结束运行。
+	 */
+	async history(caller: RunnerCaller, runId: string, have: readonly string[]): Promise<{ file: string; size: number } | undefined> {
+		const job = this.#jobOf(caller, runId);
+		if (!job || job === "retry") throw new TnaError("not_found", "没有这次运行，或者它已经结束了");
+		const dir = join(this.#config.stateDir, "tmp");
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		// 请求超时之后才做完的那些，没人来取
+		for (const name of readdirSync(dir)) if (this.#now() - statSync(join(dir, name)).mtimeMs > 3600_000) rmSync(join(dir, name), { force: true });
+		const file = join(dir, `history-${randomBytes(8).toString("hex")}.bundle`);
+		try {
+			const made = await this.#config.git().baseBundle(job.spec.sessionRef, file, have);
+			if (!made?.sent) return undefined;
+			const { size } = statSync(file);
+			if (size > MAX_HISTORY_BYTES) throw new TnaError("unavailable", `仓库的历史有 ${Math.ceil(size / 1024 / 1024)} MB，超过能给接入的机器的 ${MAX_HISTORY_BYTES / 1024 / 1024} MB`);
+			return { file, size };
+		} catch (err) {
+			rmSync(file, { force: true });
 			throw err;
 		}
 	}

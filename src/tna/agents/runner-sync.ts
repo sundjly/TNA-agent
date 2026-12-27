@@ -13,6 +13,8 @@ import { hostGit } from "../orchestrator/workspace-git.ts";
 
 /** 一次同步最多传这么多；base64 之后要放得进一个请求 */
 export const MAX_BUNDLE_BYTES = 48 * 1024 * 1024;
+/** 历史是流式下载的，不进内存；这个上限只是不让一个仓库把那台机器的盘占满 */
+export const MAX_HISTORY_BYTES = 2 * 1024 * 1024 * 1024;
 export const SHA = /^[0-9a-f]{40,64}$/;
 /** 内容相同、父提交相同就是同一个提交：重发不会多出一个 */
 const EPOCH = { GIT_AUTHOR_NAME: "TNA", GIT_AUTHOR_EMAIL: "tna@localhost", GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_NAME: "TNA", GIT_COMMITTER_EMAIL: "tna@localhost", GIT_COMMITTER_DATE: "@0 +0000" };
@@ -82,6 +84,35 @@ export class SyncRepo {
 			await this.#git(["update-ref", "refs/tna/head", commit]);
 		} finally {
 			rmSync(file, { force: true });
+		}
+	}
+
+	/** 借用另一个仓库里的对象（这台机器上按仓库留的历史），不拷贝 */
+	borrow(other: SyncRepo): void {
+		writeFileSync(join(this.dir, "objects/info/alternates"), `${join(other.dir, "objects")}\n`);
+	}
+
+	/** 最近收下的几个起点提交：告诉对方「这些我有」，它只给之后的 */
+	async tips(max = 32): Promise<string[]> {
+		return (await this.#git(["for-each-ref", "--sort=-committerdate", `--count=${max}`, "--format=%(objectname)", "refs/tna/base/"])).split("\n").filter((line) => SHA.test(line));
+	}
+
+	/**
+	 * 收下对方给的起点提交连同历史（WorkspaceGit.baseBundle 做的那种）。
+	 * 不逐个查对象：老仓库的历史里常有 fsck 不认的旧格式。检出时 git 自己会拒掉 .git、.. 这类路径。
+	 */
+	async receive(file: string, commit: string): Promise<void> {
+		if (!SHA.test(commit)) throw new TnaError("invalid_input", "提交 id 不合法");
+		await this.#git(["-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", file, `+refs/tna/base:refs/tna/base/${commit}`]);
+		if (await this.#git(["rev-parse", `refs/tna/base/${commit}`]) !== commit) throw new TnaError("invalid_input", "同步的内容和报上来的提交对不上");
+	}
+
+	/** 工作区已经在了，起点换了（那台换过起点，或者上次没拿到历史）：HEAD 挪到 main 指的提交上，文件不动 */
+	async rehead(workspace: string): Promise<void> {
+		const head = await this.#git(["rev-parse", "refs/heads/main"]);
+		for (const args of [["fetch", "--quiet", "--no-tags", "--", this.dir, "refs/heads/main"], ["reset", "--quiet", "--mixed", head]]) {
+			const r = await hostGit(args, workspace, this.dir);
+			if (r.code !== 0) throw new TnaError("unavailable", `git ${args[0]} 失败：${r.stderr.trim().slice(-300)}`);
 		}
 	}
 

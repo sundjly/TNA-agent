@@ -228,7 +228,7 @@ export const AUTOMATIC: ReadonlySet<string> = new Set(["expectedVersion", "draft
 /** 换浏览器 cookie 用的（命令行里对应 login / logout）、只有配对过的设备自己能调的，以及会话开始、收工钩子自己调的 */
 export const BROWSER_ONLY: ReadonlySet<string> = new Set(["POST /session", "DELETE /session", "POST /session/cli", "POST /session/web", "POST /devices/push", "DELETE /devices/push", "POST /memories/session", "POST /sessions/report",
 	// 接入的机器（tna runner）自己用的
-	"POST /runners/hello", "POST /runners/poll", "POST /runners/runs/:runId/workspace", "POST /runners/runs/:runId/events", "POST /runners/runs/:runId/result", "POST /runners/leave"]);
+	"POST /runners/hello", "POST /runners/poll", "POST /runners/runs/:runId/workspace", "POST /runners/runs/:runId/history", "POST /runners/runs/:runId/events", "POST /runners/runs/:runId/result", "POST /runners/leave"]);
 
 /** 最长的先认：`metrics trend` 不能当成 `metrics` 带了个参数 */
 export function findCommand(words: readonly string[]): { command: Command; rest: string[] } | undefined {

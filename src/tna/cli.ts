@@ -1,8 +1,8 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 /** `tna`：在仓库目录里运行就能交办任务；界面上能做的事，命令行里都有对应的命令。 */
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import type { Readable } from "node:stream";
+import { createWriteStream, existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join, resolve } from "node:path";
 import { currentLang, resolveLang, setLang, ts } from "../../web/tna/i18n.js";
@@ -881,6 +881,12 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			try {
 				await runRunner({
 					call: (path, body, signal) => client.json("POST", path, { ...(body === undefined ? {} : { body }), ...(signal ? { signal } : {}) }),
+					download: async (path, body, file, signal) => {
+						const res = await client.send("POST", path, { body, signal });
+						if (res.status === 204 || !res.body) return false;
+						await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream), createWriteStream(file, { mode: 0o600 }));
+						return true;
+					},
 					dir: join(home.dir, "runner"), machine: String(globals.name ?? hostname()).slice(0, 64) || "machine", agents: usable.map(agentConfigOf),
 					policy: PolicyEngine.fromYaml(readFileSync(join(import.meta.dirname, "../../config/policy.yaml"), "utf8")), say, signal: stop.signal,
 				});

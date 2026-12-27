@@ -127,6 +127,7 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /runners/leave": {},
 		"POST /runners/poll": { body: { running: [] } },
 		"POST /runners/runs/:runId/workspace": { path: "/runners/runs/r1/workspace", body: {} },
+		"POST /runners/runs/:runId/history": { path: "/runners/runs/r1/history", body: { have: [] } },
 		"POST /runners/runs/:runId/events": { path: "/runners/runs/r1/events", body: { seq: 0, events: [{ kind: "progress", text: "x" }] } },
 		"POST /runners/runs/:runId/result": { path: "/runners/runs/r1/result", body: { outcome: { kind: "aborted" } } },
 		"GET /manifests/:id/why/:memoryId": { path: `/manifests/${w.secretManifest}/why/${w.secretMem}` },

@@ -267,6 +267,46 @@ export class WorkspaceGit {
 		return hostShell(resolve(workspace));
 	}
 
+	/**
+	 * 把工作区的起点提交连同它的历史做成 bundle 写到 file：接入的机器拿它，那边的工作区才有 git 历史。
+	 * have：对方已经有的提交，它们之前的部分不带。返回起点提交；undefined = 起点是空仓库。
+	 * sent=false：对方手里已经有了，file 没有写。
+	 */
+	async baseBundle(ref: string, file: string, have: readonly string[]): Promise<{ base: string; sent: boolean } | undefined> {
+		const record = this.session(ref);
+		const source = this.#source(record.repo);
+		if (!source) throw new TnaError("unavailable", NO_RELAY);
+		const { base } = record;
+		if (!base) return undefined;
+		const home = gitTemp();
+		try {
+			const dir = join(home, "repo.git");
+			const run = (args: string[]) => hostGit(args, home, home, { GIT_DIR: dir });
+			const must = async (args: string[]): Promise<string> => {
+				const r = await run(args);
+				if (r.code !== 0) throw new TnaError("unavailable", `git ${args[0]} 失败：${r.stderr.trim().slice(-300)}`);
+				return r.stdout.trim();
+			};
+			const init = await hostGit(["init", "--bare", "--quiet", "--template=", "-b", "main", dir], home, home);
+			const found = await hostGit(["rev-parse", "--path-format=absolute", "--git-path", "objects"], source, home);
+			if (init.code !== 0 || found.code !== 0) throw new TnaError("unavailable", "读不到 source 仓库的对象库");
+			// 起点可能是前一个子任务的成果：那个提交在自己的对象库里，历史在 source 里
+			const relay = this.relayObjects(ref);
+			writeFileSync(join(dir, "objects/info/alternates"), `${[found.stdout.trim(), ...(relay ? [relay] : [])].join("\n")}\n`);
+			const known: string[] = [];
+			for (const commit of have) {
+				if (!/^[0-9a-f]{40,64}$/.test(commit) || (await run(["cat-file", "-e", `${commit}^{commit}`])).code !== 0) continue;
+				if ((await run(["merge-base", "--is-ancestor", base, commit])).code === 0) return { base, sent: false };
+				known.push(commit);
+			}
+			await must(["update-ref", "refs/tna/base", base]);
+			await must(["bundle", "create", "--quiet", file, "refs/tna/base", ...known.map((commit) => `^${commit}`)]);
+			return { base, sent: true };
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	}
+
 	/** 交付尝试记录：推送之前落盘，工作区之后没了也能对账 */
 	delivery(taskId: string): { key: string; commit: string } | undefined {
 		return this.#store.read("deliveries", taskId);

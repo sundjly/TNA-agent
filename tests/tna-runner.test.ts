@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,7 +67,7 @@ async function setup(options: { hub?: Partial<RunnerHubConfig>; runnerPolicy?: P
 	// 这边「重启」时换一套执行端，接口还是那一个
 	const port: RunnerPort = {
 		hello: (...a) => side.hub.hello(...a), leave: (...a) => side.hub.leave(...a), poll: (...a) => side.hub.poll(...a),
-		workspace: (...a) => side.hub.workspace(...a), events: (...a) => side.hub.events(...a), result: (...a) => side.hub.result(...a),
+		workspace: (...a) => side.hub.workspace(...a), history: (...a) => side.hub.history(...a), events: (...a) => side.hub.events(...a), result: (...a) => side.hub.result(...a),
 	};
 	const h: Harness = await harness({ runners: port });
 	closers.push(() => h.close(), () => side.executor.close());
@@ -74,6 +75,9 @@ async function setup(options: { hub?: Partial<RunnerHubConfig>; runnerPolicy?: P
 	const laptop = join(dir, "laptop");
 	const said: string[] = [];
 	let cut = false;
+	let noHistory = false;
+	/** 每次要历史，那边给了多少字节 */
+	const fetched: number[] = [];
 	const startRunner = () => {
 		const stop = new AbortController();
 		const done = runRunner({
@@ -83,6 +87,16 @@ async function setup(options: { hub?: Partial<RunnerHubConfig>; runnerPolicy?: P
 				if (res.status !== 200) throw Object.assign(new Error(res.body?.error?.message ?? `HTTP ${res.status}`), { status: res.status });
 				return res.body;
 			},
+			download: async (path, body, file) => {
+				if (cut || noHistory) throw Object.assign(new Error("连不上"), { status: 0 });
+				const res = await fetch(`${h.base}/api/v1${path}`, { method: "POST", headers: { authorization: "Bearer root:t1", "content-type": "application/json" }, body: JSON.stringify(body) });
+				if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+				const bytes = Buffer.from(await res.arrayBuffer());
+				fetched.push(bytes.length);
+				if (res.status === 204) return false;
+				writeFileSync(file, bytes);
+				return true;
+			},
 			dir: laptop, machine: "Lap Top", agents, policy: options.runnerPolicy ?? policy, say: (line) => void said.push(line), signal: stop.signal, retryMs: 50, giveUpMs: 5000,
 		});
 		return { stop: async () => { stop.abort(); await done; }, done };
@@ -91,7 +105,8 @@ async function setup(options: { hub?: Partial<RunnerHubConfig>; runnerPolicy?: P
 	closers.push(() => runner.stop());
 	await until(() => side.hub.catalog().some((a) => a.id === AGENT && !a.offline), "runner 没接上");
 	return {
-		dir, source, h, said, laptop, side,
+		dir, source, h, said, laptop, side, fetched,
+		historyDown: (on: boolean) => { noHistory = on; },
 		workspace: join(ws, "s1"), there: join(laptop, "workspaces", "s1"),
 		stopRunner: () => runner.stop(),
 		restartRunner: () => { runner = startRunner(); },
@@ -234,6 +249,63 @@ describe("接入的机器", () => {
 		assert.equal(readFileSync(join(workspace, "after.txt"), "utf8"), "2\n");
 		// 重启之后的那一段过程接着收到了
 		assert.ok(again.steps.some((s) => s.kind === "tool" && s.phase === "end"));
+	});
+
+	it("那台机器上的工作区带着仓库的 git 历史；同一个仓库只下载一次，之后只要新的那一段", async () => {
+		const { side, source, workspace, there, laptop, fetched } = await setup();
+		writeFileSync(join(source, "big.txt"), randomBytes(40_000).toString("hex"));
+		git(source, "add", "-A");
+		git(source, "commit", "-qm", "second");
+		const done = await side.executor.start(spec("r1", [{ bash: "git log --format=%s > seen.txt" }, { bash: "echo two >> a.txt" }, { say: "ok" }]), recorder().hooks).result;
+		assert.deepEqual(done, { kind: "completed", finalText: "ok" });
+		// agent 自己看到的就是真的历史；HEAD 和这边的工作区是同一个提交
+		assert.equal(readFileSync(join(workspace, "seen.txt"), "utf8"), "second\ninit\n");
+		assert.equal(git(there, "rev-parse", "HEAD"), git(source, "rev-parse", "HEAD"));
+		assert.equal(git(there, "blame", "--porcelain", "-L1,1", "a.txt").includes("summary init"), true);
+		// 再来一轮：这边后来的改动过去之后，git status 里是这个任务到现在为止的改动，历史没变
+		writeFileSync(join(workspace, "c.txt"), "c\n");
+		assert.equal((await side.executor.start(spec("r2", [{ say: "ok" }]), recorder().hooks).result).kind, "completed");
+		assert.deepEqual(git(there, "status", "--porcelain").split("\n").map((line) => line.trim()).sort(), ["?? c.txt", "?? seen.txt", "M a.txt"]);
+		assert.equal(git(there, "log", "--format=%s"), "second\ninit");
+		assert.equal(fetched.length, 1);
+		// 同一个仓库的另一个任务：历史这台机器上已经有了，不再要
+		assert.equal((await side.executor.start(spec("r3", [{ say: "ok" }], { sessionRef: "s2", taskId: "t2" }), recorder().hooks).result).kind, "completed");
+		assert.equal(git(join(laptop, "workspaces", "s2"), "log", "--format=%s"), "second\ninit");
+		assert.equal(fetched.length, 1);
+		// 仓库往前走了：只要新的那一段
+		writeFileSync(join(source, "d.txt"), "d\n");
+		git(source, "add", "-A");
+		git(source, "commit", "-qm", "third");
+		assert.equal((await side.executor.start(spec("r4", [{ say: "ok" }], { sessionRef: "s3", taskId: "t3" }), recorder().hooks).result).kind, "completed");
+		assert.equal(git(join(laptop, "workspaces", "s3"), "log", "--format=%s"), "third\nsecond\ninit");
+		assert.equal(fetched.length, 2);
+		assert.ok(fetched[1]! * 10 < fetched[0]!, `第二次给了 ${fetched[1]} 字节，第一次 ${fetched[0]}`);
+	});
+
+	it("起点是前一个子任务的成果：那台机器上的历史里也有它", async () => {
+		const { side, laptop } = await setup();
+		assert.equal((await side.executor.start(spec("r1", [{ write: "b.txt", content: "b\n" }, { say: "ok" }]), recorder().hooks).result).kind, "completed");
+		const { tree } = await side.executor.diff("s1");
+		const next = spec("r2", [{ bash: "git log --format=%s > seen.txt" }, { say: "ok" }], { sessionRef: "s2", taskId: "t2", base: { sessionRef: "s1", tree, message: "前一步：加 b", date: 1_700_000_000_000 } });
+		assert.equal((await side.executor.start(next, recorder().hooks).result).kind, "completed");
+		const there = join(laptop, "workspaces", "s2");
+		assert.equal(git(there, "log", "--format=%s"), "前一步：加 b\ninit");
+		assert.equal(git(there, "status", "--porcelain"), "?? seen.txt");
+		assert.equal(readFileSync(join(there, "b.txt"), "utf8"), "b\n");
+	});
+
+	it("历史没拿到：活照做，只是工作区只有快照；下一轮拿到了就补上", async () => {
+		const { side, source, workspace, there, said, historyDown } = await setup();
+		historyDown(true);
+		assert.equal((await side.executor.start(spec("r1", [{ bash: "echo two >> a.txt" }, { say: "ok" }]), recorder().hooks).result).kind, "completed");
+		assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "one\ntwo\n");
+		assert.ok(said.some((line) => line.startsWith("没拿到 app 的 git 历史，这次的工作区只有快照：")), said.join("\n"));
+		assert.equal(git(there, "log", "--format=%s"), "tna sync");
+		historyDown(false);
+		assert.equal((await side.executor.start(spec("r2", [{ write: "e.txt", content: "e\n" }, { say: "ok" }]), recorder().hooks).result).kind, "completed");
+		assert.equal(git(there, "rev-parse", "HEAD"), git(source, "rev-parse", "HEAD"));
+		assert.deepEqual(git(there, "status", "--porcelain").split("\n").map((line) => line.trim()).sort(), ["?? e.txt", "M a.txt"]);
+		assert.equal(readFileSync(join(workspace, "e.txt"), "utf8"), "e\n");
 	});
 
 	it("Ctrl-C 断开：手上的活停下，做了一半的改动先交回来", async () => {

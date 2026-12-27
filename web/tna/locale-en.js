@@ -313,6 +313,8 @@ export const SERVER_EN = {
 	"只有管理员能把机器接进来": "Only an admin can connect a machine",
 	"{0} 上的 tna runner 停了": "tna runner on {0} was stopped", "{0} 上的工作区没了，重开时从头同步": "The workspace on {0} is gone; the next run syncs it from scratch",
 	"{0} 没能把改动交回去：{1}": "{0} couldn't hand its changes back: {1}",
+	"仓库的历史有 {0} MB，超过能给接入的机器的 {1} MB": "The repository's history is {0} MB, over the {1} MB that can be sent to a connected machine",
+	"没拿到 {0} 的 git 历史，这次的工作区只有快照：{1}": "Couldn't get the git history of {0}; this workspace is a snapshot only: {1}",
 	"你自己开的会话收工了：它改了测试的期望，要你看一眼": "A session you opened yourself has stopped: it changed what the tests expect, and needs a look from you",
 	"你自己开的会话收工了：有改动没有测试看着": "A session you opened yourself has stopped: some of its changes have no test watching them",
 	"没有这条会话记录，或者已经看过了": "No such session note, or it has already been marked seen",
