@@ -3,138 +3,16 @@
  * 两边都是真的：这边是真的执行端 + 真的 HTTP 接口，那边是真的 runner + 照剧本走的假 agent。
  */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { PolicyEngine } from "../src/policy/engine.ts";
-import { AgentExecutor } from "../src/tna/agents/executor.ts";
-import { RunnerHub, type RunnerHubConfig } from "../src/tna/agents/runner-hub.ts";
-import type { AgentConfig } from "../src/tna/agents/types.ts";
-import type { RunnerPort } from "../src/tna/api/routes-runners.ts";
-import { runRunner } from "../src/tna/cli/runner.ts";
-import type { ApprovalRequest, RunHooks, RunSpec, RunStep, ToolDenial, Usage } from "../src/tna/orchestrator/ports.ts";
-import { type Harness, harness } from "./tna-api-fixture.test.ts";
-
-const root = mkdtempSync(join(tmpdir(), "tna-runner-"));
-const closers: (() => Promise<unknown>)[] = [];
-after(async () => {
-	for (const close of closers.reverse()) await close().catch(() => undefined);
-	rmSync(root, { recursive: true, force: true });
-});
-const policy = PolicyEngine.fromYaml(readFileSync(join(import.meta.dirname, "../config/policy.yaml"), "utf8"));
-const FAKE = join(import.meta.dirname, "fixtures/fake-agent.mjs");
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
-const until = async (ready: () => boolean, what = "等不到") => {
-	for (let i = 0; !ready(); i++) {
-		if (i > 1500) throw new Error(what);
-		await new Promise((r) => setTimeout(r, 10));
-	}
-};
-const AGENT = "claude-at-lap-top";
-
-let n = 0;
-async function setup(options: { hub?: Partial<RunnerHubConfig>; runnerPolicy?: PolicyEngine } = {}) {
-	const dir = join(root, `case-${++n}`);
-	const source = join(dir, "repo");
-	mkdirSync(join(source, ".github/workflows"), { recursive: true });
-	writeFileSync(join(source, "a.txt"), "one\n");
-	writeFileSync(join(source, "gone.txt"), "bye\n");
-	writeFileSync(join(source, ".gitignore"), "node_modules/\n");
-	writeFileSync(join(source, ".github/workflows/ci.yml"), "original\n");
-	git(source, "init", "-q", "-b", "main");
-	git(source, "add", "-A");
-	git(source, "commit", "-qm", "init");
-	// claude 的参数接在固定参数后面，假 agent 要第一个参数是模式：包一层脚本
-	const claude = join(dir, "claude");
-	writeFileSync(claude, `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" claude "$@"\n`, { mode: 0o755 });
-	const agents: AgentConfig[] = [{ id: "claude", name: "Claude Code", kind: "claude", command: claude, args: [], passEnv: [], env: {} }];
-	const ws = join(dir, "ws");
-	const make = () => {
-		const hub: RunnerHub = new RunnerHub({
-			stateDir: join(dir, "state", "runner-hub"), workspaceRoot: ws, repos: { app: { source } }, git: () => executor.git,
-			pollMs: 300, takeMs: 600, silentMs: 900, ...options.hub,
-		});
-		const executor = new AgentExecutor({
-			agents, defaultAgent: "claude", policy, workspaceRoot: ws, stateDir: join(dir, "state"), repos: { app: { source } }, runners: hub,
-			approvalTimeoutMs: 60_000, stallTimeoutMs: 60_000,
-		});
-		return { hub, executor };
-	};
-	const side = make();
-	// 这边「重启」时换一套执行端，接口还是那一个
-	const port: RunnerPort = {
-		hello: (...a) => side.hub.hello(...a), leave: (...a) => side.hub.leave(...a), poll: (...a) => side.hub.poll(...a),
-		workspace: (...a) => side.hub.workspace(...a), history: (...a) => side.hub.history(...a), events: (...a) => side.hub.events(...a), result: (...a) => side.hub.result(...a),
-	};
-	const h: Harness = await harness({ runners: port });
-	closers.push(() => h.close(), () => side.executor.close());
-
-	const laptop = join(dir, "laptop");
-	const said: string[] = [];
-	let cut = false;
-	let noHistory = false;
-	/** 每次要历史，那边给了多少字节 */
-	const fetched: number[] = [];
-	const startRunner = () => {
-		const stop = new AbortController();
-		const done = runRunner({
-			call: async (path, body) => {
-				if (cut) throw Object.assign(new Error("连不上"), { status: 0 });
-				const res = await h.call("root", "POST", path, body);
-				if (res.status !== 200) throw Object.assign(new Error(res.body?.error?.message ?? `HTTP ${res.status}`), { status: res.status });
-				return res.body;
-			},
-			download: async (path, body, file) => {
-				if (cut || noHistory) throw Object.assign(new Error("连不上"), { status: 0 });
-				const res = await fetch(`${h.base}/api/v1${path}`, { method: "POST", headers: { authorization: "Bearer root:t1", "content-type": "application/json" }, body: JSON.stringify(body) });
-				if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
-				const bytes = Buffer.from(await res.arrayBuffer());
-				fetched.push(bytes.length);
-				if (res.status === 204) return false;
-				writeFileSync(file, bytes);
-				return true;
-			},
-			dir: laptop, machine: "Lap Top", agents, policy: options.runnerPolicy ?? policy, say: (line) => void said.push(line), signal: stop.signal, retryMs: 50, giveUpMs: 5000,
-		});
-		return { stop: async () => { stop.abort(); await done; }, done };
-	};
-	let runner = startRunner();
-	closers.push(() => runner.stop());
-	await until(() => side.hub.catalog().some((a) => a.id === AGENT && !a.offline), "runner 没接上");
-	return {
-		dir, source, h, said, laptop, side, fetched,
-		historyDown: (on: boolean) => { noHistory = on; },
-		workspace: join(ws, "s1"), there: join(laptop, "workspaces", "s1"),
-		stopRunner: () => runner.stop(),
-		restartRunner: () => { runner = startRunner(); },
-		cut: (on: boolean) => { cut = on; },
-		/** 换一套执行端，状态目录不变：相当于常开的那台重启 */
-		restartServer: async () => {
-			await side.executor.close();
-			Object.assign(side, make());
-		},
-	};
-}
-
-const spec = (runId: string, steps: object[], extra: Partial<RunSpec> = {}): RunSpec => ({
-	runId, tenantId: "t1", taskId: "t1", repo: "app", sessionRef: "s1", prompt: `做事 <script>${JSON.stringify(steps)}</script>`, approvers: ["ann"], agent: AGENT, ...extra,
-});
-
-function recorder(extra: Partial<RunHooks> = {}) {
-	const seen = { usage: [] as Usage[], commands: [] as string[], denials: [] as ToolDenial[], approvals: [] as ApprovalRequest[], steps: [] as RunStep[], progress: [] as string[] };
-	const hooks: RunHooks = {
-		onUsage: (u) => void seen.usage.push(u), onCommand: (c) => void seen.commands.push(c), onToolDenied: (d) => void seen.denials.push(d),
-		onApproval: (a) => void seen.approvals.push(a), onProgress: (t) => void seen.progress.push(t), onStep: (s) => void seen.steps.push(s), ...extra,
-	};
-	return { ...seen, hooks };
-}
+import { AGENT, git, recorder, setup, spec, until } from "./fixtures/tna-runner.ts";
 
 describe("接入的机器", () => {
 	it("活在那台机器上做；改动、用量、命令、被拒的动作都回到这边，验收看到的就是它做的", async () => {
-		const { side, workspace, there, h } = await setup();
+		const { side, workspace, there, h, own, post } = await setup();
 		assert.deepEqual(side.hub.catalog().map(({ id, name, remote }) => ({ id, name, remote })), [{ id: AGENT, name: "Claude Code @ Lap Top", remote: true }]);
 		const r = recorder();
 		const outcome = await side.executor.start(spec("r1", [
@@ -161,8 +39,8 @@ describe("接入的机器", () => {
 		assert.ok(r.steps.some((s) => s.kind === "tool" && s.phase === "end" && s.ok));
 		// 不是管理员的人接不进来；格式不对的事件被拒
 		assert.equal((await h.call("alice", "POST", "/runners/hello", { machine: "x", agents: [{ id: "claude", name: "c", kind: "claude" }] })).status, 403);
-		assert.equal((await h.call("root", "POST", "/runners/runs/r1/events", { seq: 0, events: [{ kind: "nope" }] })).status, 400);
-		assert.deepEqual((await h.call("root", "POST", "/runners/runs/r1/events", { seq: 0, events: [{ kind: "progress", text: "迟到的" }] })).body, { gone: true });
+		assert.equal((await post(own, "/runners/runs/r1/events", { seq: 0, events: [{ kind: "nope" }] })).status, 400);
+		assert.deepEqual((await post(own, "/runners/runs/r1/events", { seq: 0, events: [{ kind: "progress", text: "迟到的" }] })).body, { gone: true });
 	});
 
 	it("同一个任务再跑一轮：这边后来的改动先过去，那台机器上被忽略的文件还在", async () => {
@@ -318,13 +196,13 @@ describe("接入的机器", () => {
 	});
 
 	it("任务结束：那台机器上的工作区跟着删掉；不再接活就从名单里拿掉", async () => {
-		const { side, there, laptop, h } = await setup();
+		const { side, there, laptop, own, post } = await setup();
 		assert.equal((await side.executor.start(spec("r1", [{ write: "x.txt" }, { say: "ok" }]), recorder().hooks).result).kind, "completed");
 		assert.ok(existsSync(there));
 		await side.executor.release("s1");
 		await until(() => !existsSync(there), "那边的工作区没删");
 		assert.equal(existsSync(join(laptop, "sync", "s1.git")), false);
-		assert.deepEqual((await h.call("root", "POST", "/runners/leave")).body, { left: true });
+		assert.deepEqual((await post(own, "/runners/leave")).body, { left: true });
 		assert.deepEqual(side.hub.catalog(), []);
 	});
 });

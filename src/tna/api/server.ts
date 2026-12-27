@@ -127,7 +127,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...integrationRoutes(options.integrations),
 		...reviewRoutes(app, db, options.review, pages),
 		...deviceRoutes(app, devices, remote),
-		...runnerRoutes(app, options.runners, Math.min(20_000, handlerMs / 2)),
+		...runnerRoutes(app, devices, options.runners, Math.min(20_000, handlerMs / 2)),
 		...sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller), (r) => (r.caller.sid === undefined ? undefined : gate.oidc?.logoutUrl(r.caller.sid)), (r, challenge) => gate.grantCli(r.caller, challenge)),
 	];
 	const routes = learning ? withCalibration(base, learning.calibration, now) : base;
@@ -170,6 +170,8 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 
 	/** 只列出来的接口能用令牌调；没列的（确认、验收、授权……）说清楚要本人来做 */
 	function requireScope(route: Route, caller: Caller): void {
+		// 接活的电脑上，agent 和 runner 是同一个系统用户，读得到这份凭证：它除了领活交活什么都不能做
+		if (caller.device?.platform === "runner" && !route.path.startsWith("/runners/")) throw new HttpError(403, "forbidden", "这份凭证只能领活和交活，别的事请在自己登录的地方做");
 		if (!caller.access) return;
 		const scope = TOKEN_ROUTES[`${route.method} ${route.path}`];
 		if (scope === undefined) throw new HttpError(403, "forbidden", "访问令牌不能做这件事，需要本人在界面上操作");

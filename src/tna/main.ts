@@ -2,7 +2,7 @@
  * TNA 服务端入口：`npm run tna -- <配置文件>`（或环境变量 TNA_CONFIG）。
  * 进程本身不启动网关与模型网关，它们按 docs/tna/README.md 单独部署。
  */
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AuditLog } from "../audit/log.ts";
 import { JwtAuthenticator, RemoteJwks } from "../gateway/auth.ts";
@@ -11,6 +11,7 @@ import { AgentExecutor } from "./agents/executor.ts";
 import { RunnerHub } from "./agents/runner-hub.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
 import { Boxes } from "./agents/sandbox.ts";
+import type { Devices } from "./devices/store.ts";
 import { type AuthConfig, createDevices, createTnaServer } from "./api/server.ts";
 import { TnaDb, TnaError } from "./db.ts";
 import { LivePreviews } from "./evidence/live.ts";
@@ -55,16 +56,19 @@ interface ExecutorPort { port: Executor; git: WorkspaceGit }
 /** 网关执行端：独当一面，或作为列表里的一个 agent */
 type GatewayPort = Executor & { close(): Promise<void> };
 
-function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[], boxes: Boxes | undefined, gateway: GatewayPort | undefined): ExecutorPort & { runners: RunnerHub } {
+function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[], boxes: Boxes | undefined, gateway: GatewayPort | undefined, devices: Devices): ExecutorPort & { runners: RunnerHub } {
 	mkdirSync(dirname(agents.auditFile), { recursive: true });
 	const audit = AuditLog.open(agents.auditFile);
 	closers.push(() => audit.close());
 	// 别的机器接进来的 agent：工作区、复查、验收都还在这台上，所以和本机执行端共用一份
 	const runners: RunnerHub = new RunnerHub({
-		stateDir: join(agents.stateDir ?? `${agents.workspaceRoot}.tna-state`, "runner-hub"), workspaceRoot: agents.workspaceRoot, repos: config.repos, git: () => executor.git,
+		stateDir: join(agents.stateDir ?? `${agents.workspaceRoot}.tna-state`, "runner-hub"), workspaceRoot: agents.workspaceRoot, repos: config.repos, git: () => executor.git, audit,
+		usable: (key) => devices.usable(key),
 	});
 	const executor = new AgentExecutor({
 		runners,
+		// 本机模式的家（~/.tna 或 TNA_HOME）：里面有登录令牌
+		...(existsSync(join(dirname(config.db), "token")) ? { secretDirs: [dirname(config.db)] } : {}),
 		agents: agents.list, defaultAgent: agents.default, policy: config.policy, repos: config.repos, audit,
 		workspaceRoot: agents.workspaceRoot, approvalTimeoutMs: agents.approvalTimeoutMs, stallTimeoutMs: agents.stallTimeoutMs, web: agents.web,
 		tools: (spec) => tools(spec.runId),
@@ -119,10 +123,12 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 	};
 	try {
 		const { agents } = config;
+		const auth = serverAuth(config);
+		const devices = createDevices(db, auth);
 		const boxes = agents?.sandbox ? new Boxes(join(agents.stateDir ?? `${agents.workspaceRoot}.tna-state`, "boxes")) : undefined;
 		const gateway = config.gateway && await gatewayPort(config, config.gateway);
 		if (gateway) closers.push(() => gateway.port.close());
-		const local = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId), boxes, gateway?.port) : undefined;
+		const local = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId), boxes, gateway?.port, devices) : undefined;
 		const { port, git } = local ?? gateway!;
 		const runners = local?.runners;
 		const client = (source: ModelSource) => {
@@ -192,8 +198,6 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			return stopped;
 		});
 
-		const auth = serverAuth(config);
-		const devices = createDevices(db, auth);
 		const push = new PushService(db, app, config.push ?? (auth.mode === "demo" ? { vapid: localVapid(devices) } : {}), { log, devices });
 		closers.push(() => push.close());
 

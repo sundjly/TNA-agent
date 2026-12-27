@@ -15,6 +15,7 @@ export interface RunnerAgent {
 export const RUNNER_AGENT_ID = /^[a-z0-9][a-z0-9-]{0,23}$/;
 /** 在可选的 agent 名单里叫什么：机器名在后，一眼看得出不在这台上 */
 export const runnerAgentId = (agent: string, machine: string): string => `${agent}-at-${machine}`;
+export const looksLikeRunnerAgent = (id: string): boolean => /^[a-z0-9-]+-at-[a-z0-9-]+$/.test(id);
 
 export interface RunnerJob {
 	runId: string;
@@ -45,9 +46,20 @@ export type RunnerEvent =
 	| { kind: "effect"; effect: { callId: string; action: string; command: boolean; ok?: boolean } }
 	| { kind: "step"; step: RunStep };
 
-export type RunnerCommand =
-	| { runId: string; kind: "abort" }
-	| { runId: string; kind: "approval"; approvalId: string; allow: boolean; actor: string };
+/** id：收到之后在下一次来问时带回来，这边才不再给。回应在路上丢了就会再给一次，所以两种都可以重复执行 */
+export type RunnerCommand = { id: string; runId: string } & (
+	| { kind: "abort" }
+	| { kind: "approval"; approvalId: string; allow: boolean; actor: string }
+);
+
+export interface PollInput {
+	/** 那边正在跑的运行 */
+	running: readonly string[];
+	/** 已经照做的命令 */
+	acked?: readonly string[];
+	/** 已经删掉工作区的会话 */
+	released?: readonly string[];
+}
 
 export interface PollReply {
 	jobs: RunnerJob[];
@@ -68,10 +80,20 @@ export interface SyncPayload {
 	head?: string;
 }
 
+/** 交回来的改动：内容先用 upload 分块传好，这里只说是哪一份 */
+export interface Handback { base?: string; commit: string; size: number }
+
 /** gone = 这次运行这边已经不认了；retry = 这边刚重启，还没接回这次运行，过一会儿再发 */
 export interface EventsReply { gone?: true; retry?: true }
+/** size = 这一份已经收到这么多，从这里接着传 */
+export interface UploadReply extends EventsReply { size?: number }
+/** resend = 改动没收全（这边重启过），从头传一遍再报；rejected = 改动收不进来，运行按失败记了，那边自己留一份 */
+export interface ResultReply extends EventsReply { resend?: true; rejected?: true }
 
 /** 那台机器上的会话没了不等于这边的没了：不带 sessionGone，重开时从头同步一份过去 */
 export type RunnerOutcome = { kind: "completed"; finalText: string } | { kind: "aborted" } | { kind: "lost" | "failed"; reason: string };
 
-export const LIMITS = { command: 16_000, text: 8_000, reason: 2_000, finalText: 1_000_000, events: 500 } as const;
+/** 一块不超过这么多：每秒 20 KB 的上行也能在一个请求的时限内传完 */
+export const MAX_PART_BYTES = 256 * 1024;
+
+export const LIMITS = { command: 16_000, path: 4096, name: 200, text: 8_000, reason: 2_000, finalText: 1_000_000, events: 500 } as const;

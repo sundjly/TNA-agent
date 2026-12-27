@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -92,7 +92,7 @@ exec "${process.execPath}" "${FAKE}" claude "$@"
 		// 没登录别处：说清楚先做什么
 		const lonely = await cli(["runner"], laptop);
 		assert.equal(lonely.code, 2, lonely.out + lonely.err);
-		assert.match(lonely.err, /先登录常开的那台 TNA/);
+		assert.match(lonely.err, /先接到常开的那台 TNA/);
 
 		const on = await api("POST", "/remote", { mode: "proxy", url: "https://tna.example.com" });
 		assert.equal(on.status, 200, JSON.stringify(on.body));
@@ -100,10 +100,28 @@ exec "${process.execPath}" "${FAKE}" claude "$@"
 		const pairing = await api("POST", "/devices/pairings");
 		await ok(["login", url, "--pair", pairing.body.code], laptop);
 
-		runner = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", CLI, "runner", "--name", "laptop"], { env: { ...laptop, TNA_LANG: "zh" }, stdio: ["ignore", "pipe", "pipe"] });
-		runner.stdout!.on("data", (chunk: Buffer) => { said += chunk; });
-		runner.stderr!.on("data", (chunk: Buffer) => { said += chunk; });
-		await until(() => said.includes("已接入"), "runner 没接上");
+		const open = async (...args: string[]) => {
+			said = "";
+			runner = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", CLI, "runner", ...args], { env: { ...laptop, TNA_LANG: "zh" }, stdio: ["ignore", "pipe", "pipe"] });
+			runner.stdout!.on("data", (chunk: Buffer) => { said += chunk; });
+			runner.stderr!.on("data", (chunk: Buffer) => { said += chunk; });
+			await until(() => said.includes("已接入"), "runner 没接上");
+		};
+		const exited = async () => {
+			await until(() => runner!.exitCode !== null || runner!.signalCode !== null, "runner 没退出");
+			return runner!.exitCode;
+		};
+		await open("--name", "laptop");
+		// 用的是一份只能领活的凭证；登录还在这台电脑上，要说清楚
+		assert.match(said, /这台电脑上还留着你的登录，能批准也能验收/);
+		const own = join(laptop.TNA_HOME, "runner", "login.json");
+		assert.equal(statSync(own).mode & 0o777, 0o600);
+		const { credential } = JSON.parse(readFileSync(own, "utf8"));
+		assert.equal((await fetch(`${url}/api/v1/inbox`, { headers: { authorization: `Bearer ${credential}` } })).status, 403);
+		// 再开一个：说清楚，不抢活
+		const twice = await cli(["runner", "--name", "laptop"], laptop);
+		assert.equal(twice.code, 1);
+		assert.match(twice.err, /已经开着一个 tna runner/);
 		assert.match(said, /现在可以把活派给这台机器上的 Claude Code（在 TNA 里叫 claude-at-laptop）/);
 		const agents = async () => ((await api("GET", "/me")).body.agents ?? []) as { id: string; name: string; offline?: boolean }[];
 		assert.deepEqual((await agents()).map(({ id, name, offline }) => ({ id, name, offline })), [{ id: "codex", name: "codex", offline: undefined }, { id: "claude-at-laptop", name: "Claude Code @ laptop", offline: undefined }]);
@@ -126,12 +144,31 @@ exec "${process.execPath}" "${FAKE}" claude "$@"
 		assert.match(said, /收工：/);
 
 		// Ctrl-C：断开，名单里标成没连着
-		runner.kill("SIGINT");
-		await until(() => runner!.exitCode !== null, "runner 没退出");
-		assert.equal(runner.exitCode, 0, said);
+		runner!.kill("SIGINT");
+		assert.equal(await exited(), 0, said);
 		assert.match(said, /已断开。这台机器还留在可选的 agent 里/);
 		await until(async () => (await agents()).find((a) => a.id === "claude-at-laptop")?.offline === true, "没标成没连着");
 		assert.equal(await ok(["runner", "--leave"], laptop), "这台机器不再接活了，已经从可选的 agent 里拿掉");
+		assert.deepEqual((await agents()).map((a) => a.id), ["codex"]);
+		assert.equal(existsSync(own), false);
+
+		// 只接活的电脑：不登录，一个配对码就够，电脑上从头到尾没有能批准的凭证
+		await ok(["logout"], laptop);
+		await open(url, "--pair", (await api("POST", "/devices/pairings")).body.code, "--name", "desk");
+		assert.equal(existsSync(join(laptop.TNA_HOME, "remote.json")), false);
+		assert.doesNotMatch(said, /还留着你的登录/);
+		assert.ok((await agents()).some((a) => a.id === "claude-at-desk" && !a.offline));
+		// 关掉终端窗口：和 Ctrl-C 一样收尾
+		runner!.kill("SIGHUP");
+		assert.equal(await exited(), 0, said);
+		await open("--name", "desk");
+		// 在那边移除这台设备：名单里没了，这边自己退出，说清楚
+		const { devices } = (await api("GET", "/devices")).body as { devices: { id: string; platform: string }[] };
+		const [device] = devices.filter((d) => d.platform === "runner");
+		assert.equal((await api("POST", `/devices/${device!.id}/revoke`)).status, 200);
+		assert.equal(await exited(), 1, said);
+		assert.match(said, /那台不再认这台机器了/);
+		assert.equal(existsSync(own), false);
 		assert.deepEqual((await agents()).map((a) => a.id), ["codex"]);
 	});
 });

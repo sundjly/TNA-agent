@@ -6,12 +6,12 @@
  * 传的是 git bundle，只带对方没有的那部分；对方丢了记录就从头给一份。
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TnaError } from "../db.ts";
 import { hostGit } from "../orchestrator/workspace-git.ts";
 
-/** 一次同步最多传这么多；base64 之后要放得进一个请求 */
+/** 一次同步最多传这么多 */
 export const MAX_BUNDLE_BYTES = 48 * 1024 * 1024;
 /** 历史是流式下载的，不进内存；这个上限只是不让一个仓库把那台机器的盘占满 */
 export const MAX_HISTORY_BYTES = 2 * 1024 * 1024 * 1024;
@@ -69,21 +69,29 @@ export class SyncRepo {
 		}
 	}
 
-	/** 收下对方给的提交。base 给了就必须是它的父提交，而且这边得有 */
-	async accept(bundle: Buffer, commit: string, base?: string): Promise<void> {
+	/** 存一份完整的到 file，不依赖对方手里有什么：交不回去的改动靠它留着 */
+	async save(commit: string, file: string): Promise<void> {
+		await this.#git(["update-ref", "refs/tna/out", commit]);
+		await this.#git(["bundle", "create", "--quiet", `${file}.tmp`, "refs/tna/out"]);
+		renameSync(`${file}.tmp`, file);
+	}
+
+	/** 收下对方给的提交。base 给了就必须是它的父提交，而且这边得有。bundle 可以是一个文件的路径 */
+	async accept(bundle: Buffer | string, commit: string, base?: string): Promise<void> {
 		if (!SHA.test(commit) || (base !== undefined && !SHA.test(base))) throw new TnaError("invalid_input", "提交 id 不合法");
-		if (bundle.length > MAX_BUNDLE_BYTES) throw new TnaError("invalid_input", "同步的内容过大");
-		const file = join(this.dir, `in-${randomBytes(6).toString("hex")}.bundle`);
+		const given = typeof bundle === "string";
+		if ((given ? statSync(bundle).size : bundle.length) > MAX_BUNDLE_BYTES) throw new TnaError("invalid_input", "同步的内容过大");
+		const file = given ? bundle : join(this.dir, `in-${randomBytes(6).toString("hex")}.bundle`);
 		try {
-			writeFileSync(file, bundle, { mode: 0o600 });
-			// 对方给的对象逐个查过才收：树里带 .git 之类的条目在这一步就被拒掉
+			if (!given) writeFileSync(file, bundle, { mode: 0o600 });
+			// 树里带 .git、.. 的条目由 checkout 里的 read-tree 拒掉。fsckObjects 只是多一层：不少版本的 git 从 bundle 取对象时不理它
 			await this.#git(["-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", file, "+refs/tna/out:refs/tna/in"]);
 			if (await this.#git(["rev-parse", "refs/tna/in"]) !== commit) throw new TnaError("invalid_input", "同步的内容和报上来的提交对不上");
 			const parents = (await this.#git(["rev-list", "--parents", "-n", "1", commit])).split(" ").slice(1);
 			if (parents.length > 1 || (base === undefined ? parents.length > 0 : parents[0] !== base)) throw new TnaError("invalid_input", "同步的内容接不上这边的记录");
 			await this.#git(["update-ref", "refs/tna/head", commit]);
 		} finally {
-			rmSync(file, { force: true });
+			if (!given) rmSync(file, { force: true });
 		}
 	}
 

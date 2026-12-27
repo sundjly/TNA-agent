@@ -199,7 +199,7 @@ const LOCAL: Row[] = [
 	["sandbox [mode]", "", "agent 隔离：on、off 或查看现状（Docker Sandboxes）", "Agent isolation: on, off, or show the current state (Docker Sandboxes)"],
 	["doctor", "", "检查这台机器能不能用；--probe 真的问每个 agent 一句，--fix 把新装的加进配置", "Check this machine; --probe asks every agent a question, --fix adds newly installed ones"],
 	["login <url>", "", "登录别处的 TNA：团队的，或自己那台常开的机器（--pair <配对码>，码在那台机器上用 tna device pair 拿）；--sessions 让手开的会话也问它、收工报给它（用 --pair 时本来就是）；--token - 从标准输入读凭证", "Sign in to a TNA elsewhere: your team's, or your own always-on machine (--pair <code>, from tna device pair on that machine); --sessions lets sessions you open yourself use and report to it too (always on with --pair); --token - reads a credential from standard input"],
-	["runner", "", "把这台机器上装的 agent 接到登录的那台 TNA 上，在那边可以把活派给它们；一直开着，Ctrl-C 断开。--name 换个机器名，--leave 不再接活", "Connect the agents installed on this machine to the TNA you are signed in to, so work can be handed to them from there; keeps running, Ctrl-C disconnects. --name sets the machine name, --leave stops taking work"],
+	["runner [url]", "", "把这台机器上装的 agent 接到常开的那台 TNA 上，在那边可以把活派给它们；一直开着，Ctrl-C 断开。已经 tna login 的直接运行；只接活的电脑给地址和 --pair <配对码>，不用登录。--name 换个机器名，--leave 不再接活", "Connect the agents installed on this machine to your always-on TNA, so work can be handed to them from there; keeps running, Ctrl-C disconnects. If you already ran tna login, just run it; on a machine that only takes work, give the address and --pair <code> and skip signing in. --name sets the machine name, --leave stops taking work"],
 	["logout", "", "忘掉别处的登录，回到本机", "Forget the sign-in elsewhere and go back to this machine"],
 	["mcp", "", "让别的 agent 通过 MCP 委派", "Let other agents delegate through MCP"],
 	["serve <file>", "", "按配置文件启动服务端（团队部署）", "Run the server from a configuration file (team deployment)"],
@@ -228,7 +228,7 @@ export const AUTOMATIC: ReadonlySet<string> = new Set(["expectedVersion", "draft
 /** 换浏览器 cookie 用的（命令行里对应 login / logout）、只有配对过的设备自己能调的，以及会话开始、收工钩子自己调的 */
 export const BROWSER_ONLY: ReadonlySet<string> = new Set(["POST /session", "DELETE /session", "POST /session/cli", "POST /session/web", "POST /devices/push", "DELETE /devices/push", "POST /memories/session", "POST /sessions/report",
 	// 接入的机器（tna runner）自己用的
-	"POST /runners/hello", "POST /runners/poll", "POST /runners/runs/:runId/workspace", "POST /runners/runs/:runId/history", "POST /runners/runs/:runId/events", "POST /runners/runs/:runId/result", "POST /runners/leave"]);
+	"POST /runners/enroll", "POST /runners/hello", "POST /runners/poll", "POST /runners/runs/:runId/workspace", "POST /runners/runs/:runId/history", "POST /runners/runs/:runId/events", "POST /runners/runs/:runId/upload", "POST /runners/runs/:runId/result", "POST /runners/leave"]);
 
 /** 最长的先认：`metrics trend` 不能当成 `metrics` 带了个参数 */
 export function findCommand(words: readonly string[]): { command: Command; rest: string[] } | undefined {

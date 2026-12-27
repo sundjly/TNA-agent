@@ -26,6 +26,19 @@ it("不能反过来操作 TNA：直接调、npx、套一层 shell 都拒绝；�
 	for (const command of ["ls tna", "npm test", "cat docs/tna/README.md", "git log -- tna"]) assert.equal(bash(command), "allow", command);
 });
 
+it("TNA 自己的登录：文件工具、命令、整个目录拷走都拦；工作区在同一个家里照常干活", () => {
+	const home = join(root, "home/.tna");
+	const at = join(home, "runner/workspaces/s1");
+	mkdirSync(at, { recursive: true });
+	for (const name of ["token", "remote.json", "runner/login.json"]) writeFileSync(join(home, name), "x");
+	symlinkSync(join(home, "remote.json"), join(at, "note.txt"));
+	const options = { workspace: at, secretDirs: [home, join(home, "runner")] };
+	for (const path of [join(home, "remote.json"), join(home, "token"), join(home, "runner/login.json"), "../../login.json", "../../../remote.json", "note.txt"]) assert.equal(file("read", path, options), "deny", path);
+	for (const command of [`cat ${home}/remote.json`, "cat ../../../remote.json", "cat ../../../*", `cp -r ${home} /tmp/x`, `ls ${home}`, "cat note.txt", "cat ../../login.json", "tar cf x.tar ../../.."]) assert.equal(bash(command, options), "deny", command);
+	for (const command of ["npm test", `cat ${at}/src/a.ts`, "ls .", "git status"]) assert.equal(bash(command, options), "allow", command);
+	assert.equal(file("write", "src/a.ts", options), "allow");
+});
+
 describe("文件工具", () => {
 	it("工作区内的普通文件可读可写", () => {
 		assert.equal(file("read", "src/a.ts"), "allow");

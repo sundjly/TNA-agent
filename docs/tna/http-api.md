@@ -446,16 +446,20 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 
 ## 15. 接入的机器
 
-`tna runner` 自己用的接口：别的机器上的 agent 连过来领活。只限管理员；访问令牌用不了（领到的活里有提示词和整份工作区）。同一个人的同一台设备算同一台机器。没配本机 agent 的部署一律 503。
+`tna runner` 自己用的接口：别的机器上的 agent 连过来领活。只限管理员的机器；访问令牌用不了（领到的活里有提示词和整份工作区）。没配本机 agent 的部署一律 503。
+
+要用一份专门的凭证（设备平台 `runner`）：配对时 `POST /auth/device` 的 `platform` 写 `runner`，或者拿电脑上的登录换一份（`/runners/enroll`）。它只能调这一节除 `enroll` 以外的接口，别的一律 403；别的登录也调不了这些接口。一份凭证就是一台机器，移除这台设备，机器就离开名单。
 
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
+| `POST /runners/enroll` | `{ name }`：设备列表里显示的名字 | `{ device, credential }`。只有本机、命令行登录（`platform: "cli"`）和网页上的管理员能换；拿来换的那台设备被移除时，换出来的一起作废 |
 | `POST /runners/hello` | `{ machine, agents: { id, name, kind, model?, planModel?, models? }[] }`；`id` 是那台机器上的名字（小写字母、数字、`-`） | `{ runner, agents: { id, name }[], pollMs }`；`agents[].id` 是它们在名单里的编号（`<id>-at-<runner>`）。重复报到只更新 |
-| `POST /runners/poll` | `{ running: string[] }`：那边正在跑的运行编号 | 长轮询，最多挂 20 秒：`{ jobs, commands, release, gone }`。`jobs` 是新派的活（`runId`、`sessionRef`、`repo`、`prompt`、`agent`、`setup?` 等）；`commands` 是 `{ runId, kind: "abort" }` 或 `{ runId, kind: "approval", approvalId, allow, actor }`；`release` 是可以删掉工作区的会话；`gone` 是这边已经不认的运行。名单里没有这台机器时 404，重新报到 |
+| `POST /runners/poll` | `{ running: string[], acked?: string[], released?: string[] }`：那边正在跑的运行编号；上次收到的 `commands` 的编号；已经删掉工作区的会话 | 长轮询，最多挂 20 秒：`{ jobs, commands, release, gone }`。`jobs` 是新派的活（`runId`、`sessionRef`、`repo`、`prompt`、`agent`、`setup?` 等）；`commands` 是 `{ id, runId, kind: "abort" }` 或 `{ id, runId, kind: "approval", approvalId, allow, actor }`；`release` 是可以删掉工作区的会话；这两样没确认收到就每次都再给，这边重启也不丢；`gone` 是这边已经不认的运行。名单里没有这台机器时 404，重新报到 |
 | `POST /runners/runs/:runId/workspace` | `{ have? }`：那边手上这个会话最新的提交 | `{ commit, base?, bundle, head? }`：工作区现在的内容。`bundle` 是 base64 的 git bundle；有 `base` 时只含它之后的部分。`head` 是工作区的起点提交，历史另外从 `/history` 取 |
 | `POST /runners/runs/:runId/history` | `{ have: string[] }`：那边已经有的提交（最多 64 个） | 不是 JSON：一个 git bundle（`application/octet-stream`，流式），里面的 `refs/tna/base` 是工作区的起点提交连同历史，`have` 之前的部分不带。`204` = 不用给（那边已经有了，或者起点是空仓库）。超过 2 GB 时 503 |
 | `POST /runners/runs/:runId/events` | `{ seq, events }`：`seq` 是这一批第一条的序号，重发的部分不会记两遍。事件有 `usage`、`command`、`denied`、`approval`、`progress`、`effect`、`step` | `{}`；`{ gone: true }` = 这次运行这边不认了，停下；`{ retry: true }` = 这边刚重启，过一会儿再发 |
-| `POST /runners/runs/:runId/result` | `{ outcome, workspace?: { base?, commit, bundle } }`；`outcome` 是 `completed`（带 `finalText`）、`aborted`、`lost` 或 `failed`（带 `reason`） | 同上。改动先收进这边的工作区再记结果；收不进来按失败记 |
-| `POST /runners/leave` | — | `{ left }`：从名单里拿掉，手上的活算丢了 |
+| `POST /runners/runs/:runId/upload` | `{ commit, offset, data }`：收工时的改动分块传，`data` 是 base64，一块原始大小最多 256 KB；`commit` 是这份 bundle 的末端 | `{ size }`：这边已经收到多少字节，从这里接着传 |
+| `POST /runners/runs/:runId/result` | `{ outcome, workspace?: { base?, commit, size } }`：`workspace` 指刚传完的那份；`outcome` 是 `completed`（带 `finalText`）、`aborted`、`lost` 或 `failed`（带 `reason`） | 同上，另有 `{ resend: true }` = 这边没有完整的那份，从头再传；`{ rejected: true }` = 改动收不进来，这次运行按失败记，那边自己留一份。改动先收进工作区再记结果；同一次运行只收第一份；只出计划的运行不收改动 |
+| `POST /runners/leave` | — | `{ left }`：从名单里拿掉，手上的活算丢了，这份凭证一起作废 |
 
 `GET /me` 的 `agents` 里，接入的 agent 那台机器没连着时带 `offline: true`。

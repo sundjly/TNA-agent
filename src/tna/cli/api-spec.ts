@@ -17,6 +17,6 @@ let table: Map<string, Route> | undefined;
 export function apiRoutes(): Map<string, Route> {
 	return table ??= new Map([
 		...taskRoutes(stub, stub, 0), ...memoryRoutes(stub), ...governanceRoutes(stub, [], stub, Date.now, stub), ...enterpriseRoutes(stub, stub, stub, [], Date.now, stub, () => [], ""),
-		...traceRoutes(stub, stub, stub, Date.now), ...learningRoutes(stub, stub), ...integrationRoutes(undefined), ...reviewRoutes(stub, stub, undefined, stub), ...deviceRoutes(stub, stub, stub), ...runnerRoutes(stub, undefined, 0), ...sessionRoutes(stub, stub),
+		...traceRoutes(stub, stub, stub, Date.now), ...learningRoutes(stub, stub), ...integrationRoutes(undefined), ...reviewRoutes(stub, stub, undefined, stub), ...deviceRoutes(stub, stub, stub), ...runnerRoutes(stub, stub, undefined, 0), ...sessionRoutes(stub, stub),
 	].map((r) => [`${r.method} ${r.path}`, r]));
 }
