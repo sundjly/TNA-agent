@@ -139,6 +139,7 @@ ConfirmRequest = {
 - `card.irreversible: EffectClass[]`：本次改动里的不可逆操作类别（父任务为子任务的并集），供第二步确认逐项列出。验收本身只推送分支，不执行这些操作。
 - 撤回评论：评论作者或能操作该任务的人，只限 `open` 的评论；撤回后 `ReviewComment.status` 为 `"withdrawn"`，仍出现在卡片里，但不能再带进要求修改。`:id` 可以是父任务（卡片里含子任务的评论）。
 - 交给 agent 的评论只限能操作该任务的人写的未处理评论；要求修改时带了 `commentIds` 的，当时未勾选的评论不再带给 agent。
+- 排序：`InboxItem.points?: number` 是这件事关系到的需求点（所属的需求加上在等它的别的需求，S=1、M=3、L=8）；不属于定了规模的需求时没有这个字段。`score` 与它、风险和等待时长相乘。
 - 卡住的交付：收件箱条目带 `InboxItem.delivery?: { repo, status: "conflict"|"failed"|"manual" }`（`manual` = 查不清推没推出去）。只对已验收任务；重试从不强推。
 - `delivery/retry` 最多等 10 秒（不超过处理超时的一半）。`pending: false` 表示这次尝试已结束，是否成功看收件箱里该条目还在不在（成功的同时有 `delivery.recorded` 事件与 `task.delivery` 记录）；`pending: true` 表示推送仍在后台进行，结果从收件箱和事件流得知，重复提交不会并发推送。
 - 评论锚点 `anchor`：`{ artifactId, path?, line?, quote? }` 指 diff 的一行；`selector: "block:N"` 加 `quote` 指文档第 N 段（从 0 数）；`region: { x, y, w, h }`（0–1，相对图片宽高）加 `viewport` 指截图上的一块，此时 `artifactId` 填截图证据的 id。位置会原样写进返工提示词。处理过的评论带 `addressedIn`（在第几次提交里处理的）。
@@ -432,7 +433,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 
 登录之前的三个地址，不在 `/api/v1` 下：
 
-- `POST /auth/device`：`{ code, name, platform: "ios"\|"android"\|"macos"\|"windows"\|"linux"\|"web" }` → `{ device, credential, server: { id, name, urls } }`。只有 `ios`、`android` 返回 `credential`，其余下发 HttpOnly cookie（一直在用就自动续期）。一分钟内猜错 20 次后全部拒绝一分钟。
+- `POST /auth/device`：`{ code, name, platform: "ios"\|"android"\|"macos"\|"windows"\|"linux"\|"web"\|"cli" }` → `{ device, credential, server: { id, name, urls } }`。只有 `ios`、`android`、`cli`（另一台电脑上的 `tna login --pair`）返回 `credential`，其余下发 HttpOnly cookie（一直在用就自动续期）。一分钟内猜错 20 次后全部拒绝一分钟。
 - `GET /auth/hello?device=…&nonce=…` → `{ server, proof }`，`proof = base64url(HMAC-SHA256(SHA-256(credential), "tna-hello\0" + device + "\0" + nonce))`。局域网地址会换主人，设备换到一个地址时先核对它，对上了才发凭证。
 - `GET /auth/web`：见上。
 - `GET /tna/app.json`：整个网页界面打成一份。浏览器经中转打开时，壳页面用它从电脑取界面代码。

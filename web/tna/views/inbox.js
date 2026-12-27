@@ -81,6 +81,7 @@ function row(ctx, item) {
 				h("span", { className: `ask ask-${toneOf(item.category, ["decision", "review", "exception", "notice"])}` }, categoryLabel(item.category)),
 				item.risk && riskChip(item.risk),
 				h("span", null, project),
+				item.points > 0 && h("strong", null, tr`关系到 ${item.points} 个需求点`),
 				item.blocking > 0 && h("strong", null, tr`阻塞 ${item.blocking} 个任务`),
 				h("span", null, tr`已等 ${formatDuration(Date.now() - item.since)}`),
 				item.category === "review" && ["R2", "R3"].includes(item.risk) && h("span", { className: "phone-only" }, tr`建议到电脑上审`))),

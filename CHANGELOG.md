@@ -19,6 +19,8 @@
 - 问过一次的「?」可以答一次：`tna check --ok "为什么"` 认下列出的测试改动，记进 `.tna/approved.jsonl`；认过的照样列出来。只能人在终端里做，CI 里 PR 自己带来的认可默认不让检查变绿。
 - `tna guard` 退回 agent 时先引用你交代的话（只记在本仓库的 `.git` 里，`--no-prompts` 不记）；`tna check --stats` 看最近几轮不用你管。
 - 自己开的 Claude Code 会话也带上项目记忆：本机 TNA 在运行时，会话开始钩子把记忆和一份清单交给它，用 `tna context` 看、剔除、读全文。`tna guard --no-memory` 不装。
+- 收件箱按北极星排：关系到的需求点越多越靠前（S=1、M=3、L=8，算上在等它的别的需求），每一条写出为什么排在这里。风险照旧相乘，R3 照旧不进摘要。
+- 放在一台常开的机器上：`tna login https://… --pair <配对码>` 把另一台电脑接上去，那里的命令行和手开的 Claude Code 会话都问这一台。只在同一台机器上测过，见 [docs/tna/README.md](docs/tna/README.md#放在一台常开的机器上)。
 
 ### 用起来更顺
 

@@ -58,6 +58,7 @@ describe("会话开始带上记忆", () => {
 		return out.body.memory.id as string;
 	};
 	let style = "";
+	const silentRun = async (cwd: string, env: Record<string, string>) => assert.equal((await start(cwd, "startup", { ...env, TNA_AGENT_RUN: "1" })).out, "");
 
 	before(async () => {
 		source = repo("shop");
@@ -174,6 +175,46 @@ describe("会话开始带上记忆", () => {
 		hung.close();
 		assert.deepEqual([out.code, JSON.parse(out.out)], [0, { systemMessage: "TNA: 服务太忙，这次没带上项目记忆" }]);
 		assert.ok(out.ms < 7000, `${out.ms}`);
+	});
+
+	test("另一台电脑：tna login --pair 接到这台 TNA，那边手开的会话也带上记忆；只按 origin 认，问不到会说一声", async () => {
+		const laptop = { TNA_HOME: join(dir, "laptop") };
+		const on = await api("POST", "/remote", { mode: "proxy", url: "https://tna.example.com" });
+		assert.equal(on.status, 200, JSON.stringify(on.body));
+		const url = `http://127.0.0.1:${on.body.port}`;
+		const pairing = await api("POST", "/devices/pairings");
+		assert.equal(pairing.status, 200, JSON.stringify(pairing.body));
+		assert.equal((await cli(["login", url, "--pair", "WRONG-CODE1"], "", laptop)).code, 1);
+		assert.equal(existsSync(join(laptop.TNA_HOME, "remote.json")), false);
+		const login = await cli(["login", url, "--pair", pairing.body.code], "", laptop);
+		assert.equal(login.code, 0, login.err);
+		assert.ok(login.out.includes(`身份是 ${me}`), login.out);
+		const saved = readFileSync(join(laptop.TNA_HOME, "remote.json"), "utf8");
+		assert.match(saved, /"kind":"bearer","credential":"tna_dev_/);
+		assert.equal(existsSync(join(laptop.TNA_HOME, "run.json")), false, "那台电脑上没有 TNA 在跑");
+		const { devices } = (await api("GET", "/devices")).body as { devices: { id: string; platform: string }[] };
+		assert.deepEqual(devices.map((d) => d.platform), ["cli"]);
+
+		// 同一个远端的另一份检出：带上；登录之后别的命令也问这一台
+		const out = await start(join(dir, "shop-fresh"), "startup", laptop);
+		assert.equal(out.code, 0);
+		// 前面的测试往这个项目里记了很多条：认的是项目，不是哪一条
+		assert.match(context(out.out), /memory list --namespace project:shop /, out.err);
+		assert.doesNotMatch(context(out.out), /BOB-PRIVATE|SECRET-PROJECT/);
+		assert.match((JSON.parse(out.out) as { systemMessage: string }).systemMessage, /^TNA: 带进 \d+ 条项目记忆/);
+		const listed = await cli(["memory", "list", "--namespace", "project:shop", "--json"], "", laptop);
+		assert.equal(listed.code, 0, listed.err.slice(0, 300));
+		assert.match(listed.out, /project:shop/);
+		// 路径在两台机器上碰巧一样不算数：没有 origin 的、origin 指向本机目录的、别的仓库，都不问也不说
+		for (const cwd of [join(dir, "shop-clone"), join(dir, "secret"), other, dir]) assert.deepEqual([(await start(cwd, "startup", laptop)).out, cwd], ["", cwd]);
+		await silentRun(join(dir, "shop-fresh"), laptop);
+
+		await api("POST", `/devices/${devices[0]!.id}/revoke`);
+		const revoked = await start(join(dir, "shop-fresh"), "startup", laptop);
+		assert.match((JSON.parse(revoked.out) as { systemMessage: string }).systemMessage, /^TNA: 登录失效了，这次没带上项目记忆；重新登录：.* login http:\/\/127\.0\.0\.1:\d+$/);
+		assert.equal((await api("POST", "/remote", { mode: "off" })).status, 200);
+		const down = await start(join(dir, "shop-fresh"), "startup", laptop);
+		assert.deepEqual([down.code, JSON.parse(down.out)], [0, { systemMessage: `TNA: 连不上 127.0.0.1:${on.body.port}，这次没带上项目记忆` }]);
 	});
 
 	test("guard 装上开会话的钩子；--no-memory 不装；--off 卸掉；只有旧钩子的安装再运行一次就补上", async () => {

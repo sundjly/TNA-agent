@@ -75,6 +75,7 @@ tna delegate "给登录接口加上限流"
 - **脚本。** `--json` 输出接口原样的 JSON，`--out <文件>` 写进文件（权限 600），长文字用 `--<字段>-file <路径>`，`-` 表示标准输入；整个请求体也可以用 `--data '{…}'` 给。成功返回 0，被拒绝或出错返回 1，参数不对返回 2。`tna wait` 等到任务需要你或结束，失败和取消返回 1。
 - **验收。** 在终端里 `tna accept` 把必看的内容一条条给你确认；脚本里必须用 `--inspected` 逐个点名区块，没有一键跳过，这样的验收记为没有查看记录。不可逆的任务照样要确认两次。
 - **连团队的服务端。** `tna login https://tna.example.internal` 在浏览器里确认，命令行拿到的是同一份会话，浏览器退出它也失效。CI 里设 `TNA_URL` 与 `TNA_ACCESS_TOKEN`，能做什么由令牌的权限决定。
+- **连自己那台常开的机器。** 见[放在一台常开的机器上](#放在一台常开的机器上)：`tna login https://… --pair <配对码>`。
 - **agent 不能用。** 策略拒绝 agent 执行 `tna`，命令行自己也拒绝在 agent 的进程里运行：验收和授权只能由人来做。这两道拦的是顺手调用；要防刻意绕过，请开启沙箱。
 
 ## 它没告诉你的事
@@ -101,10 +102,37 @@ tna delegate "给登录接口加上限流"
 
 - TNA 没在运行、仓库没登记：什么都不发生。服务太忙、约四秒问不到：照常开会话，只提示这次没带上。
 - 最多约一万字符（Claude Code 的上限）；放不下的只列标题，agent 用命令打开；标题也放不下的写明还有多少条，agent 用命令搜。
-- 只接本机的 TNA；`tna login` 连的团队服务端不接。只接 Claude Code。
+- 登录过别处的 TNA（`tna login`）就问那里，和 `tna inbox` 看的是同一个；否则问本机在运行的。问别处时只按仓库的 origin 认项目：两台机器上的路径不算数，没有 origin 的检出不问。那台连不上或登录失效了，照常开会话，只提示这次没带上。
+- 问别处时发出去的是仓库的 origin、会话编号和本机调命令行的写法，不发路径和代码。
+- 只接 Claude Code。
 - 不想要：`tna guard --no-memory`。
 
 在真的 Claude Code 2.1 上跑过：同一个问题，服务开着答对，关着答不知道。
+
+## 放在一台常开的机器上
+
+想让手机、笔记本、台式机看到同一个收件箱和同一份记忆，把 TNA 放在一台不关机的机器上（家里的小主机、自己的云主机），别的设备都连它。
+
+在那台机器上：
+
+```bash
+npx tna-cli ~/code/myapp                       # 登记仓库并启动
+tna remote set proxy --url https://tna.example.com   # 只听回环，由自己的反向代理或 tailscale serve 接进来
+tna device pair                                # 给手机扫码；给另一台电脑看配对码
+```
+
+在另一台电脑上：
+
+```bash
+npx tna-cli login https://tna.example.com --pair ABCDE-23456
+tna inbox                                      # 之后的命令都问那一台
+tna guard                                      # 在各个仓库里装一次：这里手开的 Claude Code 会话带上那一台的项目记忆
+```
+
+- 这台电脑登记成一台设备，凭证只留在 `~/.tna/remote.json`（权限 600）。`tna device list` 看得到，`tna device remove <id>` 马上吊销；30 天不用要重新配对。`tna logout` 回到本机。
+- 地址必须是 https。那台机器上的仓库要和这里的是同一个 origin，记忆才对得上。
+- `tna delegate` 派的活在那台机器上跑，用的是那台机器上的 agent 和它的登录。这台电脑上手开的会话只带上记忆，不会出现在收件箱里。
+- 只在同一台机器的回环地址上测过；反向代理、Tailscale Serve、真的两台机器都还没试过。
 
 ## 运行演示
 

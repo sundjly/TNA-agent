@@ -338,7 +338,10 @@ const inbox: Handler = async (c) => {
 	if (raw(c, out)) return;
 	const items = [...out.items, ...out.digest];
 	if (!items.length) return say("没有等你处理的事");
-	console.log(table(items.map((i) => [cyan(shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ts(i.ask), i.title])));
+	// 为什么排在前面：停着多少需求点、多少任务在干等。谁都没有就不占这一列
+	const why = (i: InboxItem) => [i.points ? ts(`关系到 ${i.points} 个需求点`) : "", i.blocking > 0 ? ts(`阻塞 ${i.blocking} 个任务`) : ""].filter(Boolean).join(" · ");
+	const reasons = items.some((i) => why(i) !== "");
+	console.log(table(items.map((i) => [cyan(shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title])));
 	for (const { decision, routes, ask } of items) {
 		if (!routes || !decision) continue;
 		console.log(`\n${ts(ask)}`);
@@ -533,6 +536,9 @@ async function pairDevice(c: Context): Promise<number | void> {
 	say("用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。");
 	if (out.urls[0]) say(`应用里手动输入：${out.urls[0]}  配对码 ${out.code}`);
 	else say(`扫不了就把这条链接粘贴到应用里：${out.link}`);
+	// 命令行只连 https：凭证不能明文过网络
+	const secure = out.urls.find((u) => u.startsWith("https://"));
+	if (secure) say(`另一台电脑的命令行：tna login ${secure} --pair ${out.code}`);
 	console.log(dim(ts("谁扫到都会以你的身份登录，别把它发出去。")));
 }
 

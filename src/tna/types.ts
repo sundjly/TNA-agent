@@ -772,6 +772,8 @@ export interface InboxItem {
 	risk?: RiskLevel;
 	/** 正在等它的下游任务数（含传递） */
 	blocking: number;
+	/** 这件事牵着的需求点（S=1、M=3、L=8）：它所属的需求，加上在等它的别的需求。排序看它，界面上说明为什么排在前面 */
+	points?: number;
 	score: number;
 	/** 一行话：需要我做什么 */
 	ask: string;

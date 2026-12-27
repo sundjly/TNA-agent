@@ -5,7 +5,7 @@ import { isOwnSession, type MemoryService, type WriteResult } from "../memory/se
 import type { AutonomyService } from "../review/autonomy.ts";
 import { checkInspection, groupHomogeneous } from "../review/card.ts";
 import { type FocusStore, focusState, localDay } from "../review/focus.ts";
-import { buildInbox, type InboxInput } from "../review/inbox.ts";
+import { buildInbox, type InboxInput, pointsAtStake } from "../review/inbox.ts";
 import type { PaceMonitor } from "../review/pace.ts";
 import type { TaskService } from "../task/service.ts";
 import type { TaskStore } from "../task/store.ts";
@@ -588,7 +588,15 @@ export class TnaApp implements TnaCommands {
 
 		const day = localDay(prefs.timeZone, now);
 		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);
-		const input: InboxInput = { tasks: seated, blocking: (id) => core.tasks.blockingCount(ctx, id), actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
+		// 收件箱要算两遍（第二遍扣掉今天已用的打断额度），下游链只查一次
+		const chains = new Map<string, Task[]>();
+		const chain = (id: string): Task[] => chains.get(id) ?? chains.set(id, core.tasks.blockingChain(ctx, id)).get(id)!;
+		const find = (id: string): Task | undefined => byId.get(id) ?? core.store.find(ctx, id);
+		const points = (id: string): number => {
+			const task = find(id);
+			return task ? pointsAtStake([task, ...chain(id)], find) : 0;
+		};
+		const input: InboxInput = { tasks: seated, blocking: (id) => chain(id).length, points, actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
 		const all = buildInbox(input);
 		const open = new Set([...all.items, ...all.digest].map((i) => i.id));
 		// 已处理掉的那些打断也占今天的额度

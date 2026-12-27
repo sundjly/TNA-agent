@@ -471,7 +471,7 @@ async function invoke(command: Command, call: Call & { globals: Globals; given: 
 
 const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = {
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
-	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
+	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" }, pair: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
 	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, tonight: { people: { type: "string" }, fixes: { type: "string" }, usd: { type: "string" }, model: { type: "string" } }, morning: { open: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
@@ -860,8 +860,10 @@ async function runLocal(command: Command, params: Record<string, string>, global
 		case "logout": return forgetRemote(home), say("已回到本机"), 0;
 		case "login": {
 			const url = checkUrl(params.url!);
-			const { browserLogin } = await import("./cli/login.ts");
-			const remote = globals.token === undefined
+			const { browserLogin, pairLogin } = await import("./cli/login.ts");
+			if (globals.pair !== undefined && globals.token !== undefined) throw new UsageError("--pair 和 --token 只能给一个");
+			const remote = globals.pair !== undefined ? await pairLogin(url, String(globals.pair))
+				: globals.token === undefined
 				? await browserLogin(url, (link) => { say("在浏览器里确认登录；没有自动打开就复制这个地址："); console.log(link); openBrowser(link); })
 				: { url, kind: "bearer" as const, credential: globals.token === "-" ? readInput("-").trim() : String(globals.token) };
 			const me = await new Client({ url, where: "team", remote }, home).json("GET", "/me") as { actor: string };
