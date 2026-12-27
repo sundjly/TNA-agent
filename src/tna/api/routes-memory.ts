@@ -127,7 +127,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 		// 只给会话开始的钩子用；访问令牌用不了（不在 TOKEN_ROUTES 里）
 		route("POST", "/memories/session", { body: obj({ commonDir: str(1024), origin: opt(str(1024)), session: str(128), run: str(600) }) }, (r) => app.sessionMemory(r.ctx, r.body)),
 		// 收工钩子用：人自己开的会话有要看的地方就进收件箱一条，改干净了消掉。和上面一样，访问令牌用不了
-		route("POST", "/sessions/report", { body: obj({ commonDir: str(1024), origin: opt(str(1024)), session: str(128, 0), outcome: oneOf(SESSION_OUTCOMES), summary: opt(str(600, 0)), mark: opt(str(64)), branch: opt(str(255, 0)), machine: opt(str(255, 0)) }) },
+		route("POST", "/sessions/report", { body: obj({ commonDir: str(1024), origin: opt(str(1024)), session: str(128, 0), outcome: oneOf(SESSION_OUTCOMES), summary: opt(str(600, 0)), start: opt(str(64, 0)), mark: opt(str(64)), branch: opt(str(255, 0)), machine: opt(str(255, 0)) }) },
 			(r) => app.reportSession(r.ctx, r.body)),
 		route("POST", "/sessions/:id/dismiss", {}, (r) => app.dismissSession(r.ctx, r.params.id!)),
 		route("GET", "/memories/:id/history", {}, (r) => {

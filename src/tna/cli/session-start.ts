@@ -49,10 +49,12 @@ export async function onSessionStart(input: { cwd?: unknown; session_id?: unknow
 	if (!to) return undefined;
 	const { at, far } = to;
 	const run = await command();
+	// 从源码装的，写法里有本机路径：别处那台用不着知道，先占个一样长的位子
+	const shown = far && /[\\/]/.test(run) ? `tna${"_".repeat(Math.max(4, run.length - 3))}` : run;
 	const deadline = Date.now() + Math.max(200, Math.floor(SESSION_BUDGET_MS - process.uptime() * 1000));
 	const missed = { systemMessage: `TNA: ${ts(far ? `连不上 ${new URL(to.url).host}，这次没带上项目记忆` : "服务太忙，这次没带上项目记忆")}` };
 	const found = await to.client.json("POST", "/memories/session", {
-		body: { ...at, session: (typeof input.session_id === "string" ? input.session_id : "").slice(0, 128), run },
+		body: { ...at, session: (typeof input.session_id === "string" ? input.session_id : "").slice(0, 128), run: shown },
 		signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
 	}).catch((err: unknown) => {
 		// 平时有、这次没有，人会以为 agent 知道：说一声
@@ -65,7 +67,7 @@ export async function onSessionStart(input: { cwd?: unknown; session_id?: unknow
 	if (!found) return missed;
 	if (!found.text) return undefined;
 	return {
-		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: found.text },
+		hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: found.text.replaceAll(shown, () => run) },
 		systemMessage: `TNA: ${ts(`带进 ${found.count} 条项目记忆；看用了什么：${run} context show ${found.manifestId}`)}`,
 	};
 }

@@ -20,6 +20,8 @@ test("是断线才算断线", () => {
 	assert.equal(lost(DIED, QUIET), true);
 	// 每一步做什么会原样写进日志，不是报错
 	assert.equal(lost(`[ INFO] runCommands: Assert that "Element not found" is visible\n${DIED}`, QUIET), true);
+	// 可有可无的一步没找到按钮，只是提醒：真的弄断过一次，就是被这一行误当成界面不对
+	assert.equal(lost(`[ INFO] maestro.orchestra.Orchestra.executeCommands: [Command execution] CommandWarned: Element not found: Text matching regex: Open\n${DIED}`, QUIET), true);
 	assert.equal(lost(FALSE, QUIET), false, "断言不成立");
 	assert.equal(lost(`maestro.MaestroException$AssertionFailure: Assertion is false: "x" is visible\n${DIED}`, QUIET), false);
 	assert.equal(lost(`${FALSE}\n${DIED}`, QUIET), false, "断言先不成立，之后才断线");
@@ -27,10 +29,14 @@ test("是断线才算断线", () => {
 		CRASH,
 		"I ActivityManager: Process io.github.sundjly.tna (pid 4749) has died: fg TOP",
 		"E ActivityManager: ANR in io.github.sundjly.tna (io.github.sundjly.tna/.MainActivity)",
+		"I am_crash: [1234,4749,0,io.github.sundjly.tna,8,java.lang.Error,x]",
+		"I lowmemorykiller: Kill 'io.github.sundjly.tna' (4749), uid 10209, oom_score_adj 0",
+		"12-27 08:44:30.100  4749  4771 E ReactNativeJS: TypeError: undefined is not a function",
 		"F DEBUG   : Cmdline: io.github.sundjly.tna",
 		"E chromium: [ERROR:aw_browser_terminator.cc(166)] Renderer process (5012) crash detected (code -1).",
 	]) assert.equal(lost(DIED, `${QUIET}\n${line}`), false, line);
 	assert.equal(lost(DIED, ""), false, "系统日志读不到，说不清");
+	assert.equal(lost(DIED, "12-27 08:50:00.000   560   560 I SystemServer: Entered the Android system server!"), false, "模拟器重启过，之前的没了");
 	assert.equal(lost("", QUIET), false, "没有断线的迹象");
 });
 

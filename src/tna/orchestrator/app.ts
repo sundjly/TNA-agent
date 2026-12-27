@@ -210,24 +210,28 @@ export class TnaApp implements TnaCommands {
 	}
 	/** 人自己开的会话收工：有要看的进收件箱，改干净了就消掉 */
 	reportSession(ctx: Ctx, input: SessionReport): { id?: string } {
-		const { id, item } = reportSession(this.#core, ctx, input);
-		// 这不是任务事件，事件流和推送听不到：单独说一声。谁出错都不该让钩子那头失败
-		if (item) for (const fn of this.#noticed) {
+		const { id, item, changed } = reportSession(this.#core, ctx, input);
+		if (item || changed) this.#tellNotice(ctx, item);
+		return id === undefined ? {} : { id };
+	}
+	dismissSession(ctx: Ctx, id: string): { ok: true } {
+		dismissSession(this.#core, ctx, id);
+		this.#tellNotice(ctx);
+		return { ok: true };
+	}
+	readonly #noticed = new Set<(ctx: Ctx, item?: InboxItem) => void>();
+	/** 这不是任务事件，事件流和推送听不到：单独说一声。谁出错都不该让钩子那头失败 */
+	#tellNotice(ctx: Ctx, item?: InboxItem): void {
+		for (const fn of this.#noticed) {
 			try {
 				fn(ctx, item);
 			} catch {
 				// 提醒没发出去，收件箱里照样有
 			}
 		}
-		return id === undefined ? {} : { id };
 	}
-	dismissSession(ctx: Ctx, id: string): { ok: true } {
-		dismissSession(this.#core, ctx, id);
-		return { ok: true };
-	}
-	readonly #noticed = new Set<(ctx: Ctx, item: InboxItem) => void>();
-	/** 不由任务事件引起的收件箱变化 */
-	onInboxNotice(fn: (ctx: Ctx, item: InboxItem) => void): () => void {
+	/** 不由任务事件引起的收件箱变化；没有 item = 少了一条 */
+	onInboxNotice(fn: (ctx: Ctx, item?: InboxItem) => void): () => void {
 		this.#noticed.add(fn);
 		return () => void this.#noticed.delete(fn);
 	}
@@ -615,8 +619,12 @@ export class TnaApp implements TnaCommands {
 		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);
 		// 收件箱要算两遍（第二遍扣掉今天已用的打断额度），下游链只查一次
 		const chains = new Map<string, Task[]>();
-		const chain = (id: string): Task[] => chains.get(id) ?? chains.set(id, core.tasks.blockingChain(ctx, id)).get(id)!;
-		const find = (id: string): Task | undefined => byId.get(id) ?? core.store.find(ctx, id);
+		const chain = (id: string): Task[] => chains.get(id) ?? chains.set(id, core.tasks.blockingChain(ctx, id).filter((t) => projects.has(t.project))).get(id)!;
+		// 看不见的项目里有谁在等、多大，不能从点数和排序里透出来
+		const find = (id: string): Task | undefined => {
+			const t = byId.get(id) ?? core.store.find(ctx, id);
+			return t && projects.has(t.project) ? t : undefined;
+		};
 		const points = (id: string): number => {
 			const task = find(id);
 			return task ? pointsAtStake([task, ...chain(id)], find) : 0;

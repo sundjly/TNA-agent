@@ -336,6 +336,9 @@ test("侧栏：需要你跟收件箱走，子任务并在父任务里，项目�
 	assert.deepEqual(all.needs.map((t) => t.id), ["r", "asked-child"], "顺序照收件箱");
 	assert.deepEqual(all.working.map((t) => t.id), ["b", "a", "n"], "最近更新的在前；通知不算等你");
 	assert.deepEqual(all.settled.map((t) => t.id), ["done"]);
+	const session = (id: string, project: string) => item(`session:${id}`, "", "exception", { project, session: { id } });
+	const own = [session("1", "p"), session("2", "q"), session("3", "q")];
+	assert.deepEqual([sidebarGroups([], own).needs.map((t) => t.id), sidebarGroups([], own, "q").needs.length], [["session:1", "session:2", "session:3"], 2], "自己开的会话没有任务编号，各占一行");
 	const only = sidebarGroups(tasks, items, "p");
 	assert.deepEqual(only.needs.map((t) => t.id), ["asked-child"]);
 	assert.deepEqual([...only.waiting].sort(), ["p", "q"]);

@@ -11,7 +11,7 @@ const LOST = /DeviceServerDiedException|device offline|device '[^']*' not found/
 const WRONG = /\[ERROR\].*(?:Assertion is false|Element not found|No visible element found)|^\S*(?:AssertionFailure|ElementNotFound)/;
 /** 应用闪退、卡死、被系统杀掉，或它里面的网页崩了。只认系统报这些事时的写法 */
 const NAME = APP.replaceAll(".", "\\.");
-const BROKE = new RegExp(`AndroidRuntime: Process: ${NAME}\\b|Process ${NAME} \\(pid \\d+\\) has died|ANR in ${NAME}\\b|DEBUG *: (?:Cmdline: |.*>>> )${NAME}\\b|Renderer process \\(\\d+\\) crash|Render process's crash`);
+const BROKE = new RegExp(`AndroidRuntime: Process: ${NAME}\\b|Process ${NAME} \\(pid \\d+\\) has died|ANR in ${NAME}\\b|DEBUG *: (?:Cmdline: |.*>>> )${NAME}\\b|Renderer process \\(\\d+\\) crash|Render process's crash|am_(?:crash|anr): .*${NAME}\\b|lowmemorykiller: Kill '${NAME}\\b| E ReactNativeJS *:`);
 
 const line = (text: string, what: RegExp): string | undefined => text.split("\n").find((l) => what.test(l))?.slice(0, 300);
 
@@ -20,7 +20,8 @@ export function kept(maestro: string, logcat: string): string | undefined {
 	if (!LOST.test(maestro)) return "Maestro 日志里没有断线";
 	const wrong = line(maestro, WRONG);
 	if (wrong !== undefined) return `界面不对：${wrong}`;
-	if (logcat.trim() === "") return "系统日志读不到，说不清应用有没有出错";
+	// 读不到，或模拟器重启过、只剩新的
+	if (!logcat.includes(APP)) return "系统日志里没有这个应用，说不清它有没有出错";
 	const broke = line(logcat, BROKE);
 	return broke === undefined ? undefined : `应用出错：${broke}`;
 }

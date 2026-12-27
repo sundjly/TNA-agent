@@ -21,10 +21,12 @@ export function identify(dir: string): Identity | undefined {
 	};
 	const commonDir = common(dir);
 	if (commonDir === undefined) return undefined;
-	const url = git(dir, "config", "--get", "remote.origin.url");
-	if (!url) return { commonDir };
+	const raw = git(dir, "config", "--get", "remote.origin.url");
+	if (!raw) return { commonDir };
+	// 查询串里可能有令牌
+	const url = /^https?:/i.test(raw) ? raw.replace(/[?#].*$/, "") : raw;
 	// 本机路径的 origin 认它指向的仓库；网络地址去掉协议、账号、端口和 .git
-	const remote = /^(?:(?!file:)[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/|(?:[^/@]+@)?([^/:]{2,}):)(.+?)(?:\.git)?\/*$/i.exec(url);
+	const remote = /^(?:(?!file:)[a-z][a-z0-9+.-]*:\/\/(?:[^/]*@)?([^/:@]+)(?::\d+)?\/|(?:[^/@]+@)?([^/:]{2,}):)(.+?)(?:\.git)?\/*$/i.exec(url);
 	const origin = remote ? `${(remote[1] ?? remote[2])!.toLowerCase()}/${remote[3]!.replace(/^\/+/, "")}` : common(resolve(dir, url.replace(/^file:\/\//, "")));
 	return { commonDir, ...(origin ? { origin } : {}) };
 }

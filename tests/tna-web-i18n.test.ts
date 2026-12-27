@@ -176,7 +176,8 @@ test("提醒：只说新冒出来的，太多时合成一条，通知类不打�
 	const fresh = createFresh();
 	assert.deepEqual(fresh([item("1")]), [], "打开页面时已有的不提醒");
 	assert.deepEqual(fresh([item("1"), item("2"), item("3", "notice")]).map((i) => i.id), ["2"]);
-	assert.deepEqual(fresh([item("1"), item("2")]), []);
+	assert.deepEqual(fresh([item("1"), item("2"), item("3", "notice")]), []);
+	assert.deepEqual(fresh([item("1"), item("2"), item("3", "exception")]).map((i) => i.id), ["3"], "通知升级成要你看的，编号不变也要提醒");
 	setLang("en");
 	const [one] = describeNotice([item("2")]);
 	assert.equal(one!.title, "Decision · 任务 2");

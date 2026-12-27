@@ -13,7 +13,7 @@ import { AGENT_MARK } from "./agents/proc.ts";
 import { findPi, KEY_PROVIDERS, qualified, savedKeys, saveKey } from "./agents/pi-keys.ts";
 import { MIN_SBX, probeSandbox, type SandboxState } from "./agents/sandbox.ts";
 import { type Call, fieldsOf, type Globals, parseCall, readInput, requireAll, typeName, UsageError, usage } from "./cli/args.ts";
-import { ApiError, checkUrl, Client, forgetRemote, saveRemote, targetOf } from "./cli/client.ts";
+import { ApiError, checkUrl, Client, forgetRemote, saveRemote, type Target, targetOf } from "./cli/client.ts";
 import { AUTOMATIC, type Command, commands, daily, findCommand, grouped, inGroup, local } from "./cli/commands.ts";
 import { announce, BACKGROUND, halt, launch, logTail, running } from "./cli/daemon.ts";
 import { EXTRA, HANDLERS } from "./cli/daily.ts";
@@ -858,7 +858,19 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			say(relay.state === "online" ? "这台电脑已经连上它。运行 tna device pair 配对手机，在哪都能用。" : "这台电脑会自己接着连它：新地址要过一两分钟才生效。用 tna remote 查看，连上后运行 tna device pair 配对手机。");
 			return 0;
 		}
-		case "logout": return forgetRemote(home), say("已回到本机"), 0;
+		case "logout": {
+			let away: Target | undefined;
+			try {
+				away = targetOf(home, {}, () => "");
+			} catch {
+				// 登录文件坏了也要退得出来
+			}
+			const told = away?.remote ? await (await import("./cli/login.ts")).leave(away, home) : undefined;
+			forgetRemote(home);
+			say("已回到本机");
+			if (away && told === false) say(`没能告诉 ${away.url}：在那台机器上运行 tna device remove 移除这台电脑`);
+			return 0;
+		}
 		case "login": {
 			const url = checkUrl(params.url!);
 			const { browserLogin, pairLogin } = await import("./cli/login.ts");
@@ -874,7 +886,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			saveRemote(home, remote);
 			say(`已登录 ${url}，身份是 ${me.actor}`);
 			// 别处的那台会因此知道这里有哪些仓库：开着就说清楚，没开就说怎么开
-			if (remote.sessions) say("装过 tna guard 的仓库，手开的 Claude Code 会话从现在起都问它要记忆、收工报给它：发仓库地址、分支名、机器名和一行结论，没在它那里登记的仓库也发。不想要就 tna logout");
+			if (remote.sessions) say("装过 tna guard 的仓库，手开的 Claude Code 会话从现在起都问它要记忆、收工报给它：发仓库地址、分支名、机器名、会话编号、一行结论和它的指纹，没在它那里登记的仓库也发。不想要就 tna logout");
 			else if (globals.token === undefined) say(`手开的 Claude Code 会话不问它，也不往它那里报；想要就运行 tna login ${url} --sessions`);
 			return 0;
 		}

@@ -63,13 +63,13 @@ export class Client {
 		this.#home = home;
 	}
 
-	async #auth(write: boolean): Promise<Record<string, string>> {
+	async #auth(write: boolean, signal?: AbortSignal): Promise<Record<string, string>> {
 		const { remote, url } = this.target;
 		if (!remote) return { authorization: `Bearer ${localToken(this.#home)}`, "x-actor": encodeURIComponent(localActor()) };
 		if (remote.kind === "bearer") return { authorization: `Bearer ${remote.credential}` };
 		const cookie = `${SESSION_COOKIE}=${remote.credential}`;
 		if (!write) return { cookie };
-		this.#csrf ??= ((await this.json("GET", "/me")) as { csrfToken?: string }).csrfToken ?? "";
+		this.#csrf ??= ((await this.json("GET", "/me", signal ? { signal } : {})) as { csrfToken?: string }).csrfToken ?? "";
 		return { cookie, origin: url, "x-csrf-token": this.#csrf };
 	}
 
@@ -77,7 +77,7 @@ export class Client {
 		const write = method !== "GET";
 		const url = new URL(`${this.target.url}/api/v1${path}`);
 		for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
-		const headers = { ...await this.#auth(write), ...(write ? { "idempotency-key": randomUUID() } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) };
+		const headers = { ...await this.#auth(write, signal), ...(write ? { "idempotency-key": randomUUID() } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) };
 		const init: RequestInit = { method, headers, redirect: "error", signal: signal ?? AbortSignal.timeout(10 * 60_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
 		// 写请求带着幂等键，断线后原样再发一次不会做两遍
 		const res = await fetch(url, init).catch((err: unknown) => {

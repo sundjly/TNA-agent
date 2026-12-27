@@ -29,7 +29,7 @@ export interface TnaAppPort extends TnaCommands {
 	reportSession(ctx: Ctx, input: SessionReport): { id?: string };
 	dismissSession(ctx: Ctx, id: string): { ok: true };
 	/** 不由任务事件引起的收件箱变化（人自己开的会话报上来的） */
-	onInboxNotice(fn: (ctx: Ctx, item: InboxItem) => void): () => void;
+	onInboxNotice(fn: (ctx: Ctx, item?: InboxItem) => void): () => void;
 	confirmMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 	writeMemory(ctx: Ctx, input: MemoryInput): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 }
