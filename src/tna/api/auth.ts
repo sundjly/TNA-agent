@@ -46,8 +46,8 @@ export const SESSION_COOKIE = "__Host-perimeter_session";
 export const sessionCookie = (id: string, maxAgeSec: number): string => `${SESSION_COOKIE}=${id}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=Strict`;
 /** 本机模式登录一次管多久 */
 const LOCAL_LOGIN_MS = 30 * 86_400_000;
-/** 这两种由手机应用自己保管凭证；其余（浏览器、桌面应用的窗口）只有 cookie */
-export const NATIVE: ReadonlySet<string> = new Set(["ios", "android"]);
+/** 手机应用和命令行自己保管凭证；其余（浏览器、桌面应用的窗口）只有 cookie */
+export const NATIVE: ReadonlySet<string> = new Set(["ios", "android", "cli"]);
 const DEVICE_COOKIE_SEC = 30 * 86_400;
 const CLI_GRANT_MS = 60_000;
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;

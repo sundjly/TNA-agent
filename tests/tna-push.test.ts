@@ -117,3 +117,32 @@ test("浏览器退订后清掉；换人登录订阅跟着走；只能退自己�
 	assert.equal(h.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_push_subscriptions WHERE tenant_id='t1'")!.n, 0);
 	assert.throws(() => push.subscribe(alice, { endpoint: "https://10.0.0.1/x", keys: phone.keys, lang: "zh" }), (e: unknown) => e instanceof TnaError && e.code === "invalid_input");
 });
+
+test("不由任务事件引起的收件箱条目（人自己开的会话报上来的）：要人看的推，通知和被扣下的不推", async (t) => {
+	const h: Harness = harness();
+	const sent: string[] = [];
+	const phone = device();
+	const item = (id: string, category: "exception" | "notice") => ({ id, category, taskId: "", title: "shop：x", project: "web", blocking: 0, score: 4, ask: "看一眼", since: 1, digestible: false, session: { id, repo: "site" } });
+	let inbox = [item("session:a", "exception"), item("session:b", "notice")];
+	let fire: (ctx: typeof alice, item: { id: string }) => void = () => {};
+	const push = new PushService(h.db, {
+		store: { subscribe: () => () => {} }, readableTask: () => { throw new Error("不该来问任务"); },
+		inbox: () => ({ items: inbox, digest: [], groups: [], interruptsToday: 0, interruptLimit: 5 }),
+		onInboxNotice: (fn) => { fire = fn as typeof fire; return () => { fire = () => {}; }; },
+	}, { vapid: vapidFrom(generateVapidKey(), "mailto:a@b.c") }, {
+		fetch: (async (_: string, init: RequestInit) => (sent.push(JSON.parse(phone.open(init.body as Uint8Array)).category), new Response(null, { status: 201 }))) as unknown as typeof fetch,
+	});
+	t.after(async () => {
+		await push.close();
+		await h.close();
+	});
+	push.subscribe(alice, { endpoint: "https://fcm.googleapis.com/fcm/send/alice", keys: phone.keys, lang: "zh" });
+	fire(alice, { id: "session:a" });
+	fire(alice, { id: "session:b" });
+	fire(as("bob"), { id: "session:a" });
+	// 免打扰或额度用完时它在摘要里，不在 items 里
+	inbox = [];
+	fire(alice, { id: "session:a" });
+	await new Promise((r) => setTimeout(r, 20));
+	assert.deepEqual(sent, ["exception"]);
+});

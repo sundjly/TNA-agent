@@ -152,6 +152,8 @@ const GROUPS: Row[] = [
 	["push unsubscribe <endpoint>", "POST /push/unsubscribe", "取消一台设备", "Remove a device"],
 	["push test", "POST /push/test", "给自己发一条测试推送", "Send yourself a test push"],
 
+	["session done <id>", "POST /sessions/:id/dismiss", "自己开的会话收工时报上来的那一条：看过了，从收件箱里拿掉", "A note your own session left when it stopped: mark it seen and drop it from the inbox"],
+
 	["device pair", "POST /devices/pairings", "配对手机：在终端里显示二维码", "Pair a phone: shows a QR code in the terminal"],
 	["device list", "GET /devices", "配对过的手机与设备", "Paired phones and other devices"],
 	["device remove <id>", "POST /devices/:id/revoke", "移除一台设备，它马上就连不上了", "Remove a device; it loses access right away"],
@@ -197,8 +199,8 @@ const LOCAL: Row[] = [
 	["key [provider]", "", "存一把模型密钥，自带的 pi 就能干活；不写服务商就列出现状，--token - 从标准输入读，--remove 删掉", "Save a model API key so the built-in pi agent can work. Without a provider it lists what is set up; --token - reads the key from standard input, --remove deletes it"],
 	["sandbox [mode]", "", "agent 隔离：on、off 或查看现状（Docker Sandboxes）", "Agent isolation: on, off, or show the current state (Docker Sandboxes)"],
 	["doctor", "", "检查这台机器能不能用；--probe 真的问每个 agent 一句，--fix 把新装的加进配置", "Check this machine; --probe asks every agent a question, --fix adds newly installed ones"],
-	["login <url>", "", "登录团队的 TNA；--token - 从标准输入读凭证", "Sign in to your team's TNA; --token - reads a credential from standard input"],
-	["logout", "", "忘掉团队登录，回到本机", "Forget the team sign-in and go back to this machine"],
+	["login <url>", "", "登录别处的 TNA：团队的，或自己那台常开的机器（--pair <配对码>，码在那台机器上用 tna device pair 拿）；--sessions 让手开的会话也问它、收工报给它（用 --pair 时本来就是）；--token - 从标准输入读凭证", "Sign in to a TNA elsewhere: your team's, or your own always-on machine (--pair <code>, from tna device pair on that machine); --sessions lets sessions you open yourself use and report to it too (always on with --pair); --token - reads a credential from standard input"],
+	["logout", "", "忘掉别处的登录，回到本机", "Forget the sign-in elsewhere and go back to this machine"],
 	["mcp", "", "让别的 agent 通过 MCP 委派", "Let other agents delegate through MCP"],
 	["serve <file>", "", "按配置文件启动服务端（团队部署）", "Run the server from a configuration file (team deployment)"],
 	["verify-export <file>", "", "离线校验一份导出", "Verify an export offline"],
@@ -223,8 +225,8 @@ export const local = LOCAL.map(parse);
 export const commands: readonly Command[] = [...local, ...daily, ...grouped];
 /** 命令行自己会补上的：以当前版本为准，或按真实用时记 */
 export const AUTOMATIC: ReadonlySet<string> = new Set(["expectedVersion", "draftHash", "tookMs", "attentionMs"]);
-/** 换浏览器 cookie 用的（命令行里对应 login / logout）、只有配对过的设备自己能调的，以及会话开始钩子自己调的 */
-export const BROWSER_ONLY: ReadonlySet<string> = new Set(["POST /session", "DELETE /session", "POST /session/cli", "POST /session/web", "POST /devices/push", "DELETE /devices/push", "POST /memories/session"]);
+/** 换浏览器 cookie 用的（命令行里对应 login / logout）、只有配对过的设备自己能调的，以及会话开始、收工钩子自己调的 */
+export const BROWSER_ONLY: ReadonlySet<string> = new Set(["POST /session", "DELETE /session", "POST /session/cli", "POST /session/web", "POST /devices/push", "DELETE /devices/push", "POST /memories/session", "POST /sessions/report"]);
 
 /** 最长的先认：`metrics trend` 不能当成 `metrics` 带了个参数 */
 export function findCommand(words: readonly string[]): { command: Command; rest: string[] } | undefined {

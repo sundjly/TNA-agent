@@ -11,8 +11,10 @@ export function createFresh() {
 	let seen;
 	return (items) => {
 		const before = seen;
-		seen = new Set(items.map((i) => i.id));
-		return before ? items.filter((i) => i.category !== "notice" && !before.has(i.id)) : [];
+		// 通知不提醒，也不算见过：它后来升级成要你看的，编号不变
+		const asks = items.filter((i) => i.category !== "notice");
+		seen = new Set(asks.map((i) => i.id));
+		return before ? asks.filter((i) => !before.has(i.id)) : [];
 	};
 }
 

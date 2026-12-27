@@ -74,6 +74,10 @@ export function makeApp(db: TnaDb) {
 		async start() {}, async stop() {}, async idle() {},
 		slots: () => ({ used: 1, total: 8 }),
 		sessionMemory: () => ({}),
+		reportSession: () => ({}),
+		// 这份假的编排器里一条会话记录都没有
+		dismissSession: () => { throw new TnaError("not_found", "没有这条会话记录，或者已经看过了"); },
+		onInboxNotice: () => () => {},
 		projects: (ctx) => tenant(ctx.tenantId)?.projects.filter((p) => p.members.includes(ctx.actor.id)) ?? [],
 		isAdmin: (ctx) => tenant(ctx.tenantId)?.admins.includes(ctx.actor.id) ?? false,
 		isProjectOwner: (ctx, p) => projectOf(ctx.tenantId, p)?.owners.includes(ctx.actor.id) ?? false,

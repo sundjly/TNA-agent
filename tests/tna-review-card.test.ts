@@ -4,7 +4,7 @@ import { TnaError } from "../src/tna/db.ts";
 import type { Task } from "../src/tna/types.ts";
 import { buildCard, checkInspection, groupBatch, groupHomogeneous } from "../src/tna/review/card.ts";
 import { baselineInput } from "../src/tna/review/evaluate.ts";
-import { buildInbox, type InboxInput } from "../src/tna/review/inbox.ts";
+import { buildInbox, type InboxInput, pointsAtStake } from "../src/tna/review/inbox.ts";
 import { assessRisk } from "../src/tna/review/risk.ts";
 
 function reviewed(id: string, mutate: (t: Task) => void = () => {}): Task {
@@ -143,12 +143,48 @@ test("排序、摘要与打断上限", () => {
 	const r0 = reviewed("a");
 	const r3 = reviewed("z", (t) => { t.scope!.effects.push("payment"); });
 	const dec = reviewed("m", (t) => { t.state = "waiting"; t.decisionRequests = [request("m")]; });
+	// 等的人在看不见的项目里：免打扰扣不住，每天的上限照样管
+	const five = inbox([0, 1, 2, 3, 4].map((n) => ({ ...r0, id: `w${n}` })), { waited: () => true, interruptLimit: 2 });
+	assert.deepEqual([five.items.length, five.digest.length, five.items[0]!.digestible], [2, 3, false]);
 	const { items, digest } = inbox([r0, r3, dec], { blocking: (id) => (id === "m" ? 3 : 0), interruptLimit: 2, interruptsToday: 2 });
 	assert.deepEqual(items.map((i) => i.taskId), ["z", "m"]);
 	assert.ok(items.every((i) => !i.digestible));
 	assert.deepEqual(digest.map((i) => i.taskId), ["a"]);
 	const tie = inbox([reviewed("b"), reviewed("a")]).items.map((i) => i.taskId);
 	assert.deepEqual(tie, ["a", "b"]);
+});
+
+test("关系到的需求点越多越靠前：自己所属的需求加上在等它的别的需求，同一个需求只算一次", () => {
+	const requirement = (id: string, size: "S" | "M" | "L" | undefined, mutate: (t: Task) => void = () => {}) => reviewed(id, (t) => { t.kind = "requirement"; t.state = "running"; if (size) t.size = size; mutate(t); });
+	const big = requirement("big", "L");
+	const small = requirement("small", "S");
+	const drafted = requirement("drafted", undefined, (t) => { t.state = "clarifying"; t.draft = { suggestedSize: "M" } as Task["draft"] & {}; });
+	const done = requirement("done", "L", (t) => { t.state = "accepted"; });
+	const under = (id: string, parent: string) => reviewed(id, (t) => { t.relations.parent = parent; });
+	const [b1, b2, s1, d1, loose] = [under("b1", "big"), under("b2", "big"), under("s1", "small"), under("d1", "done"), reviewed("loose")];
+	const byId = new Map([big, small, drafted, done, b1, b2, s1, d1, loose].map((t) => [t.id, t]));
+	const find = (id: string) => byId.get(id);
+	assert.equal(pointsAtStake([b1], find), 8);
+	assert.equal(pointsAtStake([b1, b2], find), 8, "同一个需求只算一次");
+	assert.equal(pointsAtStake([s1, b1], find), 9, "在等它的是另一个需求，加上");
+	assert.equal(pointsAtStake([drafted], find), 3, "还没确认的用建议规模");
+	assert.equal(pointsAtStake([d1], find), 0, "需求已经验收，不再有点数停着");
+	assert.equal(pointsAtStake([loose], find), 0);
+	assert.equal(pointsAtStake([under("orphan", "gone")], find), 0, "找不到上级就当零散任务");
+
+	const points = (id: string) => pointsAtStake([byId.get(id)!], find);
+	// 上级在别人名下的列表里时，子任务自己出现在收件箱；风险和等待时间都一样，只差需求规模
+	const { items } = inbox([b1, s1, loose], { points });
+	assert.deepEqual(items.map((i) => [i.taskId, i.points, i.score / items.at(-1)!.score]), [["b1", 8, 8], ["loose", undefined, 1], ["s1", 1, 1]]);
+	// 没定规模的当 1 点，再加干等着的任务数：和没有点数时一样
+	assert.equal(inbox([loose], { blocking: () => 3 }).items[0]!.score, inbox([s1], { blocking: () => 3, points }).items[0]!.score);
+	// 风险和规模相乘：S 需求上的 R3 与 L 需求上的 R0 打平；R3 照旧不进摘要
+	const risky = under("s2", "small");
+	risky.risk = { ...risky.risk!, level: "R3" };
+	byId.set("s2", risky);
+	const order = inbox([b1, risky], { points }).items;
+	assert.equal(order.find((i) => i.taskId === "s2")!.score, order.find((i) => i.taskId === "b1")!.score);
+	assert.equal(order.find((i) => i.taskId === "s2")!.digestible, false);
 });
 
 test("两千个任务在 200ms 内", () => {

@@ -5,7 +5,7 @@ import { hostKind } from "./native.js";
 import { labels, tr, ts } from "./i18n.js";
 import { qrMatrix } from "./qr.js";
 
-const PLATFORMS = labels({ ios: "iPhone 或 iPad", android: "安卓手机", macos: "Mac", windows: "Windows 电脑", linux: "Linux 电脑", web: "手机浏览器" });
+const PLATFORMS = labels({ ios: "iPhone 或 iPad", android: "安卓手机", macos: "Mac", windows: "Windows 电脑", linux: "Linux 电脑", web: "手机浏览器", cli: "另一台电脑的命令行" });
 const ROUTES = labels({ lan: "局域网", tailscale: "Tailscale", url: "公开地址", relay: "中转" });
 const DEPLOY = "npx tna-cli relay deploy";
 const POLL_MS = 2_000;
