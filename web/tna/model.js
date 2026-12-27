@@ -195,9 +195,11 @@ export function describeChanges(before, after) {
 
 /** 下拉框的选项；值是「agent」或「agent/模型」 */
 export function agentOptions(agents) {
+	// offline：接入的机器这会儿没连着，选了它的活要等它连上
+	const named = (a) => (a.offline ? tr`${a.name}，没连着` : a.name);
 	return agents.flatMap((a) => [
-		[a.id, a.model ? tr`${a.name}（${a.model}）` : a.name],
-		...(a.models ?? []).filter((m) => m !== a.model).map((m) => [`${a.id}/${m}`, tr`${a.name}（${m}）`]),
+		[a.id, a.model ? tr`${named(a)}（${a.model}）` : named(a)],
+		...(a.models ?? []).filter((m) => m !== a.model).map((m) => [`${a.id}/${m}`, tr`${named(a)}（${m}）`]),
 	]);
 }
 
