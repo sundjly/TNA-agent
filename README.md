@@ -346,6 +346,8 @@ Installing, pairing, notifications and security are covered in [Desktop and phon
 npm ci && npm test
 ```
 
+Changing this repository, by hand or with an agent? Start with [AGENTS.md](AGENTS.md) (Chinese): the rules, where each comes from, and the test that guards it.
+
 ```bash
 npm run tna:demo
 ```

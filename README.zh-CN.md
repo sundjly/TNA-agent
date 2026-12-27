@@ -346,6 +346,8 @@ npx tna-cli key openrouter
 npm ci && npm test
 ```
 
+要改这个仓库（自己改，或者让 agent 改），先读 [AGENTS.md](AGENTS.md)：规则、每条的出处、守着它的测试。
+
 ```bash
 npm run tna:demo
 ```
