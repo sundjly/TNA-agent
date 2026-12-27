@@ -40,6 +40,8 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 
 依赖方向固定：`api → orchestrator → {task, memory, review} → {db, types}`。三个领域模块互不引用，只由编排器组合。界面不直接调用执行端，也不直接读记忆表。
 
+这条由 `tests/tna-layering.test.ts` 扫 import 守着：领域模块只能引用自己、`types.ts` 和 `db.ts`（`review/` 另可用 `zoned.ts`），编排器不往上引用 `api/`、`cli/`、`mcp/`、`integrations/` 等。现有的越界具名列在测试的 `EXCEPTIONS` 里，只许减：`review/risk.ts` 读 `evidence/counter.ts` 的反证结论，`review/` 与前端共用 `web/tna/constraints.js`，`memory/` 复用 `src/modelgw/secrets.ts` 的密钥扫描。`evidence/` 不在这三层里，它带类型引用 `review/diff.ts` 与 `orchestrator/ports.ts`。
+
 | 目录 | 职责 |
 |---|---|
 | `types.ts` / `db.ts` | 领域契约；共享存储、事务、哈希、错误类别 |
