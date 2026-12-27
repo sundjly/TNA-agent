@@ -7,7 +7,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { hostname } from "node:os";
 import { ts } from "../../../web/tna/i18n.js";
-import { ApiError, type Remote } from "./client.ts";
+import { ApiError, Client, type Remote, type Target } from "./client.ts";
+import type { Home } from "./home.ts";
 
 const WAIT_MS = 5 * 60_000;
 const same = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -52,5 +53,21 @@ export async function pairLogin(url: string, code: string, name = `${hostname()}
 	}).catch(() => { throw new ApiError(0, "unavailable", `连不上 ${url}`); });
 	const body = await res.json().catch(() => ({})) as { credential?: string; error?: { message?: string } };
 	if (!res.ok || !body.credential) throw new ApiError(res.status, "unauthenticated", body.error?.message ?? "配对没有成功：对面的 TNA 可能太旧，不认命令行配对");
-	return { url, kind: "bearer", credential: body.credential };
+	return { url, kind: "bearer", credential: body.credential, sessions: true };
+}
+
+/** 退出时让那台把这台电脑也移除，留着的凭证就没用了。undefined = 不是配对来的，没有可移除的；false = 没说成 */
+export async function leave(away: Target, home: Home): Promise<boolean | undefined> {
+	if (!away.remote?.credential.startsWith("tna_dev_")) return undefined;
+	const client = new Client(away, home);
+	const signal = AbortSignal.timeout(5000);
+	try {
+		const { devices } = await client.json("GET", "/devices", { signal }) as { devices: { id: string; current: boolean }[] };
+		const own = devices.find((d) => d.current);
+		if (own) await client.json("POST", `/devices/${own.id}/revoke`, { signal });
+		return own !== undefined;
+	} catch (err) {
+		// 那边已经不认它了
+		return err instanceof ApiError && err.status === 401;
+	}
 }

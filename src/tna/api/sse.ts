@@ -38,7 +38,7 @@ export class StreamHub {
 		this.#limits = limits;
 		this.#log = log;
 		this.#unsubscribe = app.store.subscribe((e) => this.#publish(e));
-		// 收件箱里多了一条不属于任务的：没有事件可发，让这个人的页面重读一遍
+		// 收件箱里多了或少了一条不属于任务的：没有事件可发，让这个人的页面重读一遍
 		this.#unnotice = app.onInboxNotice((ctx) => {
 			const key = `${ctx.tenantId}\0${ctx.actor.id}`;
 			for (const conn of this.#connections) if (conn.key === key) this.#write(conn, `id: ${conn.last}\nevent: reset\ndata: {}\n\n`);

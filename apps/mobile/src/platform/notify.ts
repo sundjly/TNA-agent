@@ -33,7 +33,7 @@ const readSeen = async (): Promise<Seen> => {
 /** 人在应用里看过的，后台就不再提醒 */
 export async function markSeen(store: Store): Promise<void> {
 	const seen: Seen = {};
-	for (const { server, inbox } of store.snapshot().servers) if (inbox) seen[server.id] = inbox.items.map((i) => i.id);
+	for (const { server, inbox } of store.snapshot().servers) if (inbox) seen[server.id] = inbox.items.filter((i) => i.category !== "notice").map((i) => i.id);
 	await storage.set(SEEN, JSON.stringify({ ...await readSeen(), ...seen }));
 }
 

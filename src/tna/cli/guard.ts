@@ -4,6 +4,7 @@
  * 另装一个提问钩子记下人交代过什么（ledger.ts），退回去时先把那句话摆出来。
  * 再装一个会话开始钩子：本机 TNA 在运行就把这个项目记下的记忆带进去。
  */
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ts } from "../../../web/tna/i18n.js";
@@ -22,8 +23,8 @@ const SESSION_TIMEOUT_S = 10;
 const NO_COMMAND = "没有认出测试命令。写进 package.json 的 scripts.test 或 Makefile 的 test，收工检查才跑得起来";
 
 /** 上次查到哪了；放在 .git 里，每个工作树各一份 */
-/** manual：这一份是人（或 agent）自己运行 check 查的，收工钩子还没下过结论 */
-interface Seen { head?: string; tree?: string; report?: CheckReport; problem?: string; manual?: boolean }
+/** manual：这一份是人（或 agent）自己运行 check 查的，收工钩子还没下过结论。asked：退回去让它问人时先扣下的结论，它没改就收工再报；人答过了就作废 */
+interface Seen { head?: string; tree?: string; report?: CheckReport; problem?: string; manual?: boolean; asked?: { session: string; turn: Turned } }
 const seenFile = (root: string): string => resolve(root, git(root, "rev-parse", "--git-path", "tna-check.json")!);
 export function readSeen(root: string): Seen {
 	try {
@@ -83,32 +84,76 @@ export interface AskInput { root: string; session: string; /** 它收工时说�
 export async function onStop(input: HookInput, env: NodeJS.ProcessEnv = process.env, strict = false, ask?: (input: AskInput) => Promise<string | undefined>): Promise<Said> {
 	const root = env[AGENT_MARK] ? undefined : gitRoot(typeof input.cwd === "string" && existsSync(input.cwd) ? input.cwd : process.cwd());
 	const changed = root !== undefined && hasCommits(root) && since(root, readSeen(root), git(root, "rev-parse", "HEAD")!) !== undefined;
+	const session = typeof input.session_id === "string" ? input.session_id : "";
+	const held = root ? readSeen(root).asked : undefined;
 	let turn: Turned | undefined;
 	const said = await onTests(input, env, strict, ask !== undefined, (t) => { turn = t; });
+	const answer = ask && changed && !said?.decision && input.stop_hook_active !== true ? await asked(root, input, ask) : undefined;
+	// 退回去让它问人：还没完，不算结论。问过了、换得有理：剩下的只有没人盯着的行
+	if (answer) {
+		if (turn) remember(root!, { ...readSeen(root!), asked: { session, turn } });
+		turn = undefined;
+	} else if (answer === "" && turn?.outcome === "needs_you") turn = { start: turn.start, ...leftover(readSeen(root!).report, turn) };
+	// 退回去之后它一个字没改就收工：人多半不在，扣下的那条现在报
+	if (!answer && held?.session === session) {
+		turn ??= held.turn;
+		const { asked: _, ...rest } = readSeen(root!);
+		remember(root!, rest);
+	}
 	if (root && hasCommits(root)) {
+		let timer: NodeJS.Timeout | undefined;
 		try {
-			await (await import("./session-report.ts")).reportTurn(root, input, turn, env);
+			const { REPORT_MS, reportTurn } = await import("./session-report.ts");
+			const cleared = await Promise.race([reportTurn(root, input, turn, env), new Promise<boolean>((done) => { timer = setTimeout(done, REPORT_MS + 500, false); })]);
+			// 撤掉的又原样改回来，要当新的查；刚查过才判干净的不用
+			if (cleared && !dirty(root)) {
+				const { tree: _, ...rest } = readSeen(root);
+				remember(root, rest);
+			}
 		} catch {
 			// 报不上不能耽误收工
+		} finally {
+			clearTimeout(timer);
 		}
 	}
-	if (!ask || !changed || said?.decision || input.stop_hook_active === true) return said;
+	if (answer) return { decision: "block", reason: answer };
+	// 期望值换得有理：不必再问人「是你要的吗」
+	return answer === "" ? { systemMessage: `TNA: ${ts("看过了，没有它漏说的事")}` } : said;
+}
+
+/** 它替人定了什么要不要问人。undefined = 没问成，不能把人的会话卡住 */
+async function asked(root: string, input: HookInput, ask: (input: AskInput) => Promise<string | undefined>): Promise<string | undefined> {
 	try {
 		const word = (x: unknown) => (typeof x === "string" ? x : "");
 		const report = readSeen(root).report;
 		const expectations = report ? tampered(report).map((b) => `${b.path}: ${b.from || "(new)"}  ->  ${b.to || "(removed)"}`).slice(0, 20) : [];
-		const reason = await ask({ root, session: word(input.session_id), said: word(input.last_assistant_message), expectations });
-		if (reason) return { decision: "block", reason };
-		// 期望值换得有理：不必再问人「是你要的吗」
-		return reason === "" ? { systemMessage: `TNA: ${ts("看过了，没有它漏说的事")}` } : said;
+		return await ask({ root, session: word(input.session_id), said: word(input.last_assistant_message), expectations });
 	} catch {
-		// 问不成不能把人的会话卡住
-		return said;
+		return undefined;
 	}
 }
 
+function leftover(report: CheckReport | undefined, turn: Turned): Pick<Turned, "outcome" | "summary" | "mark"> {
+	const r = report?.result;
+	const lines = r?.skipped === undefined ? r?.missed.length ?? 0 : 0;
+	return lines ? { outcome: "unwatched", summary: ts(`${lines} 行没有测试盯着`), ...(turn.mark ? { mark: turn.mark } : {}) } : { outcome: "clean" };
+}
+
+/**
+ * 要人看的是哪几处的指纹：人看过了的同一批不再提一次，数目碰巧一样的另一批要提。
+ * 不含行号，别处的改动把它挤下去几行还是同一处；掺了会话编号，外人没法拿猜的代码去对。
+ * undefined = 说不准是哪一处（测试没通过、定过的事变了、新测试旧代码也能过）：换了别的地方坏也长一个样，看过了也要再提。
+ */
+export function markOf(report: CheckReport, session: string): string | undefined {
+	const r = report.result;
+	const spots = [...tampered(report), ...(r?.missed ?? [])].map((m) => ["kind" in m ? m.kind : "", m.path, m.from, m.to].join("\0"));
+	const files = [...(r?.unreached ?? []), ...(r?.idle ?? [])];
+	if (r?.regressed || r?.fresh === "pass" || report.drifted || !(spots.length + files.length)) return undefined;
+	return createHash("sha256").update(JSON.stringify([session, r?.old ?? "", spots.sort(), files.sort()])).digest("hex").slice(0, 32);
+}
+
 /** 这一轮收工的结论，和当时对人说的那一行 */
-interface Turned { outcome: Outcome; summary?: string }
+interface Turned { outcome: Outcome; /** 和哪个提交比出来的 */ start: string; summary?: string; /** 见 markOf */ mark?: string | undefined }
 
 async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean, soft: boolean, turned: (turn: Turned) => void = () => {}): Promise<Said> {
 	// TNA 自己派出去的 agent 另有一套完整的验证
@@ -119,19 +164,23 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 	const session = typeof input.session_id === "string" ? input.session_id : "";
 	const stuck = input.stop_hook_active === true;
 	const followup = stuck && sentBack(root, session);
-	const log = (tree: string, found: ReturnType<typeof judge>, summary?: string) => {
+	let start = "";
+	const log = (tree: string, found: ReturnType<typeof judge>, about?: CheckReport, again = false) => {
 		if (!found && !followup) return;
 		let { outcome, reason } = found ?? { outcome: "not_checked" as const, reason: "没有可查的改动" };
 		if (stuck && outcome === "sent_back") outcome = "needs_you";
 		if (followup && outcome === "clean") outcome = "fixed";
-		logTurn(root, { session, tree, outcome, ...(reason ? { reason } : {}), ...(followup ? { followup: true as const } : {}) });
-		turned({ outcome, ...(summary ? { summary } : {}) });
+		if (!again) logTurn(root, { session, tree, outcome, ...(reason ? { reason } : {}), ...(followup ? { followup: true as const } : {}) });
+		turned({ outcome, start, ...(about ? { summary: verdict(about).text, mark: markOf(about, session) } : {}) });
 	};
 	const seen = readSeen(root);
 	const head = git(root, "rev-parse", "HEAD")!;
 	const base = since(root, seen, head);
+	start = git(root, "rev-parse", base ?? "HEAD") ?? "";
 	if (!base) {
 		if (followup) log("", undefined);
+		// 和这个提交比什么都没有。是撤了还是换了分支、收进暂存，上报那一步再分
+		if (!dirty(root)) turned({ outcome: "clean", start });
 		return remember(root, { ...seen, head }), undefined;
 	}
 	try {
@@ -144,15 +193,17 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 			if (!stuck && seen.manual && seen.report?.base === base) report = seen.report;
 			else {
 				remember(root, { ...seen, head });
-				if (followup && seen.report) log(report.tree, judge(seen.report, strict, soft), verdict(seen.report).text);
+				const stays = stuck && seen.report !== undefined && sendBack(seen.report, strict, soft);
+				// 撤掉又原样改回来的，账上算同一轮不重记，要人看的照样报
+				if (seen.report && (followup || stays)) log(report.tree, judge(seen.report, strict, soft), seen.report, !followup);
 				// 被拦下之后只作了解释、没有改：人得知道还剩什么
-				return stuck && seen.report && sendBack(seen.report, strict, soft) ? left : undefined;
+				return stays ? left : undefined;
 			}
 		}
 		const r = report.result;
 		const noCommand = !r && report.diff?.length === 0 ? NO_COMMAND : undefined;
-		remember(root, { head, tree: report.tree, report, ...(noCommand ? { problem: noCommand } : {}) });
-		log(report.tree, judge(report, strict, soft), r || report.diff ? verdict(report).text : undefined);
+		remember(root, { head, tree: report.tree, report, ...(seen.asked ? { asked: seen.asked } : {}), ...(noCommand ? { problem: noCommand } : {}) });
+		log(report.tree, judge(report, strict, soft), r || report.diff ? report : undefined);
 		// 同一个毛病不必每一轮都说
 		if (noCommand) return seen.problem === noCommand ? undefined : tell(ts(`没有查成：${noCommand}`));
 		if (!r && !report.diff) return undefined;

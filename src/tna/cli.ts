@@ -13,7 +13,7 @@ import { AGENT_MARK } from "./agents/proc.ts";
 import { findPi, KEY_PROVIDERS, qualified, savedKeys, saveKey } from "./agents/pi-keys.ts";
 import { MIN_SBX, probeSandbox, type SandboxState } from "./agents/sandbox.ts";
 import { type Call, fieldsOf, type Globals, parseCall, readInput, requireAll, typeName, UsageError, usage } from "./cli/args.ts";
-import { ApiError, checkUrl, Client, forgetRemote, saveRemote, targetOf } from "./cli/client.ts";
+import { ApiError, checkUrl, Client, forgetRemote, saveRemote, type Target, targetOf } from "./cli/client.ts";
 import { AUTOMATIC, type Command, commands, daily, findCommand, grouped, inGroup, local } from "./cli/commands.ts";
 import { announce, BACKGROUND, halt, launch, logTail, running } from "./cli/daemon.ts";
 import { EXTRA, HANDLERS } from "./cli/daily.ts";
@@ -471,7 +471,7 @@ async function invoke(command: Command, call: Call & { globals: Globals; given: 
 
 const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = {
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
-	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" }, pair: { type: "string" } },
+	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" }, pair: { type: "string" }, sessions: { type: "boolean" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
 	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, tonight: { people: { type: "string" }, fixes: { type: "string" }, usd: { type: "string" }, model: { type: "string" } }, morning: { open: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
@@ -702,6 +702,10 @@ async function runDecided(dir: string, globals: Globals): Promise<number> {
 			if (!change || keep?.some((n) => !Number.isInteger(n) || n < 1)) throw new UsageError("用法：tna decided --keep 1,3 --change \"2: 你想要的\"，或者 --keep all");
 			// agent 替人记的，写明是转述的
 			const { kept, instruction } = answer(root, { keep: keep ?? "all", change }, env.CLAUDECODE ? `${by} (via Claude Code)` : by);
+			// 人答过了，收工时不必再进收件箱问一遍
+			const { readSeen, remember } = await import("./cli/guard.ts");
+			const { asked: held, ...seen } = readSeen(root);
+			if (held) remember(root, seen);
 			if (kept) say(`记下了 ${kept} 件，以后不再问，变了会告诉你（.tna/decisions.jsonl）`);
 			if (instruction) console.log(instruction);
 			if (instruction && env.CLAUDECODE) console.log(`\n${nextStep((await import("./cli/guard.ts")).hookCommand(version()).replace(/ check --hook$/, ""))}`);
@@ -897,18 +901,37 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			}
 			return say("已断开。这台机器还留在可选的 agent 里，派给它的活要等它再连上；不想留着：tna runner --leave"), 0;
 		}
-		case "logout": return forgetRemote(home), say("已回到本机"), 0;
+		case "logout": {
+			let away: Target | undefined;
+			try {
+				away = targetOf(home, {}, () => "");
+			} catch {
+				// 登录文件坏了也要退得出来
+			}
+			const told = away?.remote ? await (await import("./cli/login.ts")).leave(away, home) : undefined;
+			forgetRemote(home);
+			say("已回到本机");
+			if (away && told === false) say(`没能告诉 ${away.url}：在那台机器上运行 tna device remove 移除这台电脑`);
+			return 0;
+		}
 		case "login": {
 			const url = checkUrl(params.url!);
 			const { browserLogin, pairLogin } = await import("./cli/login.ts");
 			if (globals.pair !== undefined && globals.token !== undefined) throw new UsageError("--pair 和 --token 只能给一个");
+			// 访问令牌是给脚本的，会话用的那两个接口不认它
+			if (globals.sessions === true && globals.token !== undefined) throw new UsageError("--sessions 要在浏览器里登录，或用 --pair");
 			const remote = globals.pair !== undefined ? await pairLogin(url, String(globals.pair))
 				: globals.token === undefined
 				? await browserLogin(url, (link) => { say("在浏览器里确认登录；没有自动打开就复制这个地址："); console.log(link); openBrowser(link); })
 				: { url, kind: "bearer" as const, credential: globals.token === "-" ? readInput("-").trim() : String(globals.token) };
 			const me = await new Client({ url, where: "team", remote }, home).json("GET", "/me") as { actor: string };
+			if (globals.sessions === true) remote.sessions = true;
 			saveRemote(home, remote);
-			return say(`已登录 ${url}，身份是 ${me.actor}`), 0;
+			say(`已登录 ${url}，身份是 ${me.actor}`);
+			// 别处的那台会因此知道这里有哪些仓库：开着就说清楚，没开就说怎么开
+			if (remote.sessions) say("装过 tna guard 的仓库，手开的 Claude Code 会话从现在起都问它要记忆、收工报给它：发仓库地址、分支名、机器名、会话编号、一行结论和它的指纹，没在它那里登记的仓库也发。不想要就 tna logout");
+			else if (globals.token === undefined) say(`手开的 Claude Code 会话不问它，也不往它那里报；想要就运行 tna login ${url} --sessions`);
+			return 0;
 		}
 	}
 	throw new Error(command.name);

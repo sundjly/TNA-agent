@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { bent, check, forAgent as checkForAgent, render as renderCheck } from "../src/tna/cli/check.ts";
 import { answer, decided, forAgent, odd, parseAnswer, render } from "../src/tna/cli/decided.ts";
-import { type AskInput, install, onStop } from "../src/tna/cli/guard.ts";
+import { install, onStop, readSeen, remember, type AskInput } from "../src/tna/cli/guard.ts";
 import { askedLately, onPrompt } from "../src/tna/cli/ledger.ts";
 import "../src/tna/cli/locale-en.ts";
 import { DECISIONS, settled, tooFar } from "../src/tna/evidence/decisions.ts";
@@ -279,8 +279,11 @@ else {
 		assert.equal(list.status, 1, list.stderr);
 		assert.match(list.stdout, /It decided 1 thing for you[\s\S]*Free from 100 after the discount[\s\S]*fee: 0[\s\S]*fee: 8/);
 		assert.doesNotMatch(list.stdout, /[\u4e00-\u9fff]/);
+		// 收工时退回去让它问人、扣下的结论：人答过了就作废，不再进收件箱
+		remember(dir, { ...readSeen(dir), head: "h", asked: { session: "s", turn: { outcome: "needs_you", start: "c0" } } });
 		const reply = run(dir, ["decided", "--change", "1: before the discount"]);
 		assert.equal(reply.status, 0, reply.stderr);
+		assert.deepEqual([readSeen(dir).asked, readSeen(dir).head], [undefined, "h"]);
 		assert.match(reply.stdout, /Instead: before the discount/);
 		assert.doesNotMatch(reply.stdout, /--for-agent/, "人自己答的，不用告诉他下一步");
 		const other = repo();
