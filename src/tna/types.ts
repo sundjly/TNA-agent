@@ -786,6 +786,8 @@ export interface InboxItem {
 	/** 有这个字段 = 需要人处理的交付：可重试或放弃 */
 	delivery?: { repo: string; status: "conflict" | "failed" | "manual" };
 	release?: { repo: string; status: Release["status"] };
+	/** 有这个字段 = 人自己开的会话收工时报上来的，不是任务（taskId 为空）：只能看过（POST /sessions/:id/dismiss） */
+	session?: { id: string; repo: string; branch?: string; machine?: string };
 	/** 有这个字段 = 契约套用了模板且没有疑问，可以就地一键确认 */
 	quickConfirm?: { expectedVersion: number; template: string; criteria: string[]; constraints: string[] };
 	/** 可并入定时摘要（R-12）；R3 与已阻塞下游的决策恒为 false */

@@ -341,13 +341,16 @@ const inbox: Handler = async (c) => {
 	// 为什么排在前面：停着多少需求点、多少任务在干等。谁都没有就不占这一列
 	const why = (i: InboxItem) => [i.points ? ts(`关系到 ${i.points} 个需求点`) : "", i.blocking > 0 ? ts(`阻塞 ${i.blocking} 个任务`) : ""].filter(Boolean).join(" · ");
 	const reasons = items.some((i) => why(i) !== "");
-	console.log(table(items.map((i) => [cyan(shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title])));
+	console.log(table(items.map((i) => [cyan(i.session ? i.session.id : shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title])));
 	for (const { decision, routes, ask } of items) {
 		if (!routes || !decision) continue;
 		console.log(`\n${ts(ask)}`);
 		for (const [i, o] of decision.options.entries()) console.log(`  ${ts(o.label)}  ${cyan(`tna message reassign ${decision.id} ${routes[i] ? `--task-id ${routes[i]}` : "--new-task"}`)}`);
 	}
-	console.log(`\n→ ${cyan(items[0]!.recall ? `tna recall show ${items[0]!.recall}` : `tna show ${shortId(items[0]!.taskId)}`)}`);
+	const [first] = items;
+	// 自己开的会话：代码在那台机器上，只能去那里看；看过了从这里拿掉
+	if (first!.session) console.log(`\n→ ${first!.session.machine ? ts(`在 ${first!.session.machine} 上。到那个仓库里运行 tna check 看细节；看过了：`) : ts("到那个仓库里运行 tna check 看细节；看过了：")}${cyan(`tna session done ${first!.session.id}`)}`);
+	else console.log(`\n→ ${cyan(first!.recall ? `tna recall show ${first!.recall}` : `tna show ${shortId(first!.taskId)}`)}`);
 };
 
 // ── 记忆与追回 ──

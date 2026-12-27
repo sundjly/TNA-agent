@@ -152,6 +152,8 @@ const GROUPS: Row[] = [
 	["push unsubscribe <endpoint>", "POST /push/unsubscribe", "取消一台设备", "Remove a device"],
 	["push test", "POST /push/test", "给自己发一条测试推送", "Send yourself a test push"],
 
+	["session done <id>", "POST /sessions/:id/dismiss", "自己开的会话收工时报上来的那一条：看过了，从收件箱里拿掉", "A note your own session left when it stopped: mark it seen and drop it from the inbox"],
+
 	["device pair", "POST /devices/pairings", "配对手机：在终端里显示二维码", "Pair a phone: shows a QR code in the terminal"],
 	["device list", "GET /devices", "配对过的手机与设备", "Paired phones and other devices"],
 	["device remove <id>", "POST /devices/:id/revoke", "移除一台设备，它马上就连不上了", "Remove a device; it loses access right away"],
@@ -222,8 +224,8 @@ export const local = LOCAL.map(parse);
 export const commands: readonly Command[] = [...local, ...daily, ...grouped];
 /** 命令行自己会补上的：以当前版本为准，或按真实用时记 */
 export const AUTOMATIC: ReadonlySet<string> = new Set(["expectedVersion", "draftHash", "tookMs", "attentionMs"]);
-/** 换浏览器 cookie 用的（命令行里对应 login / logout）、只有配对过的设备自己能调的，以及会话开始钩子自己调的 */
-export const BROWSER_ONLY: ReadonlySet<string> = new Set(["POST /session", "DELETE /session", "POST /session/cli", "POST /session/web", "POST /devices/push", "DELETE /devices/push", "POST /memories/session"]);
+/** 换浏览器 cookie 用的（命令行里对应 login / logout）、只有配对过的设备自己能调的，以及会话开始、收工钩子自己调的 */
+export const BROWSER_ONLY: ReadonlySet<string> = new Set(["POST /session", "DELETE /session", "POST /session/cli", "POST /session/web", "POST /devices/push", "DELETE /devices/push", "POST /memories/session", "POST /sessions/report"]);
 
 /** 最长的先认：`metrics trend` 不能当成 `metrics` 带了个参数 */
 export function findCommand(words: readonly string[]): { command: Command; rest: string[] } | undefined {

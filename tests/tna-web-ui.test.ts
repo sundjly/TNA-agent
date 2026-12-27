@@ -693,6 +693,26 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("自己开的会话报上来的：说在哪台机器、哪个仓库，点「看过了」就没有；点这一行不跳走", async () => {
+		const s = await open();
+		const { page, fx } = s;
+		fx.hooks.sessionNotes = [{
+			id: "session:sn_1", category: "exception", taskId: "", title: "shop（feature）：1 处期望值被改了", project: "account", blocking: 0, score: 4, since: Date.now() - 60_000, digestible: false,
+			ask: "你自己开的会话收工了：它改了测试的期望，要你看一眼", session: { id: "sn_1", repo: "shop", branch: "feature", machine: "laptop" },
+		}];
+		fx.touch("t-auto");
+		const item = page.locator('li[data-id="session:sn_1"]');
+		await item.waitFor();
+		assert.match(await item.innerText(), /你自己开的会话收工了：它改了测试的期望，要你看一眼[\s\S]*shop（feature）：1 处期望值被改了[\s\S]*在 laptop 上。到那个仓库里运行 tna check 看细节/);
+		await item.locator(".item-row").click();
+		assert.equal(await page.evaluate(() => location.hash), "#/inbox");
+		await item.getByRole("button", { name: "看过了", exact: true }).click();
+		await item.waitFor({ state: "detached" });
+		assert.equal(writes(fx, "/sessions/sn_1/dismiss").length, 1);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("发布：两次确认才执行，第二次要勾选并停一下；说不清的由人下结论；来源、PR 与 CI 都在任务页", async () => {
 		const s = await open({ hash: "#/task/t-ship" });
 		const { page, fx } = s;

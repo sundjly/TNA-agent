@@ -21,6 +21,7 @@ import { flagStep, setFilter } from "./triage.ts";
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { type SessionInput, type SessionMemory, sessionMemory } from "./session-memory.ts";
+import { dismissSession, reportSession, type SessionReport, sessionInbox } from "./session-notes.ts";
 import { anchorText, evidenceConfig } from "./evidence.ts";
 import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
@@ -206,6 +207,29 @@ export class TnaApp implements TnaCommands {
 	}
 	sessionMemory(ctx: Ctx, input: SessionInput): SessionMemory {
 		return sessionMemory(this.#core, ctx, input);
+	}
+	/** 人自己开的会话收工：有要看的进收件箱，改干净了就消掉 */
+	reportSession(ctx: Ctx, input: SessionReport): { id?: string } {
+		const { id, item } = reportSession(this.#core, ctx, input);
+		// 这不是任务事件，事件流和推送听不到：单独说一声。谁出错都不该让钩子那头失败
+		if (item) for (const fn of this.#noticed) {
+			try {
+				fn(ctx, item);
+			} catch {
+				// 提醒没发出去，收件箱里照样有
+			}
+		}
+		return id === undefined ? {} : { id };
+	}
+	dismissSession(ctx: Ctx, id: string): { ok: true } {
+		dismissSession(this.#core, ctx, id);
+		return { ok: true };
+	}
+	readonly #noticed = new Set<(ctx: Ctx, item: InboxItem) => void>();
+	/** 不由任务事件引起的收件箱变化 */
+	onInboxNotice(fn: (ctx: Ctx, item: InboxItem) => void): () => void {
+		this.#noticed.add(fn);
+		return () => void this.#noticed.delete(fn);
 	}
 	readableTask(ctx: Ctx, taskId: string): Task {
 		return this.#core.readable(ctx, taskId);
@@ -584,6 +608,7 @@ export class TnaApp implements TnaCommands {
 
 		extras.push(...messages.pendingAsks(core, ctx));
 		extras.push(...recallInbox(core, ctx));
+		extras.push(...sessionInbox(core, ctx));
 		extras.push(...(core.inboxExtras?.(ctx, (t) => projects.has(t.project) && mine(t)) ?? []));
 
 		const day = localDay(prefs.timeZone, now);

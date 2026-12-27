@@ -115,6 +115,8 @@ Object.assign(SERVER_EN, {
 	"只当作对话，没有建任务": "Treated as conversation; no task was created",
 	"另建新任务": "Create a new task",
 	"没有等你处理的事": "Nothing needs you right now",
+	"在 {0} 上。到那个仓库里运行 tna check 看细节；看过了：": "On {0}. Run tna check in that repository for details. Once seen: ",
+	"到那个仓库里运行 tna check 看细节；看过了：": "Run tna check in that repository for details. Once seen: ",
 	"关系到 {0} 个需求点": "{0} pts at stake", "阻塞 {0} 个任务": "blocks {0}",
 	"还没有任务：tna delegate \"…\"": "No tasks yet: tna delegate \"…\"",
 	"还有更多：--before {0}": "More available: --before {0}",

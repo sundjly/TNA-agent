@@ -83,7 +83,15 @@ export interface AskInput { root: string; session: string; /** 它收工时说�
 export async function onStop(input: HookInput, env: NodeJS.ProcessEnv = process.env, strict = false, ask?: (input: AskInput) => Promise<string | undefined>): Promise<Said> {
 	const root = env[AGENT_MARK] ? undefined : gitRoot(typeof input.cwd === "string" && existsSync(input.cwd) ? input.cwd : process.cwd());
 	const changed = root !== undefined && hasCommits(root) && since(root, readSeen(root), git(root, "rev-parse", "HEAD")!) !== undefined;
-	const said = await onTests(input, env, strict, ask !== undefined);
+	let turn: Turned | undefined;
+	const said = await onTests(input, env, strict, ask !== undefined, (t) => { turn = t; });
+	if (root && hasCommits(root)) {
+		try {
+			await (await import("./session-report.ts")).reportTurn(root, input, turn, env);
+		} catch {
+			// 报不上不能耽误收工
+		}
+	}
 	if (!ask || !changed || said?.decision || input.stop_hook_active === true) return said;
 	try {
 		const word = (x: unknown) => (typeof x === "string" ? x : "");
@@ -99,7 +107,10 @@ export async function onStop(input: HookInput, env: NodeJS.ProcessEnv = process.
 	}
 }
 
-async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean, soft: boolean): Promise<Said> {
+/** 这一轮收工的结论，和当时对人说的那一行 */
+interface Turned { outcome: Outcome; summary?: string }
+
+async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean, soft: boolean, turned: (turn: Turned) => void = () => {}): Promise<Said> {
 	// TNA 自己派出去的 agent 另有一套完整的验证
 	if (env[AGENT_MARK]) return undefined;
 	const dir = typeof input.cwd === "string" && existsSync(input.cwd) ? input.cwd : process.cwd();
@@ -108,12 +119,13 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 	const session = typeof input.session_id === "string" ? input.session_id : "";
 	const stuck = input.stop_hook_active === true;
 	const followup = stuck && sentBack(root, session);
-	const log = (tree: string, found: ReturnType<typeof judge>) => {
+	const log = (tree: string, found: ReturnType<typeof judge>, summary?: string) => {
 		if (!found && !followup) return;
 		let { outcome, reason } = found ?? { outcome: "not_checked" as const, reason: "没有可查的改动" };
 		if (stuck && outcome === "sent_back") outcome = "needs_you";
 		if (followup && outcome === "clean") outcome = "fixed";
 		logTurn(root, { session, tree, outcome, ...(reason ? { reason } : {}), ...(followup ? { followup: true as const } : {}) });
+		turned({ outcome, ...(summary ? { summary } : {}) });
 	};
 	const seen = readSeen(root);
 	const head = git(root, "rev-parse", "HEAD")!;
@@ -132,7 +144,7 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 			if (!stuck && seen.manual && seen.report?.base === base) report = seen.report;
 			else {
 				remember(root, { ...seen, head });
-				if (followup && seen.report) log(report.tree, judge(seen.report, strict, soft));
+				if (followup && seen.report) log(report.tree, judge(seen.report, strict, soft), verdict(seen.report).text);
 				// 被拦下之后只作了解释、没有改：人得知道还剩什么
 				return stuck && seen.report && sendBack(seen.report, strict, soft) ? left : undefined;
 			}
@@ -140,7 +152,7 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 		const r = report.result;
 		const noCommand = !r && report.diff?.length === 0 ? NO_COMMAND : undefined;
 		remember(root, { head, tree: report.tree, report, ...(noCommand ? { problem: noCommand } : {}) });
-		log(report.tree, judge(report, strict, soft));
+		log(report.tree, judge(report, strict, soft), r || report.diff ? verdict(report).text : undefined);
 		// 同一个毛病不必每一轮都说
 		if (noCommand) return seen.problem === noCommand ? undefined : tell(ts(`没有查成：${noCommand}`));
 		if (!r && !report.diff) return undefined;

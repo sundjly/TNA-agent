@@ -1,15 +1,15 @@
 /** 人自己开的会话：钩子按 Claude Code 给的 JSON 来，问本机真的在跑的 TNA，带上这个项目的记忆。 */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir, userInfo } from "node:os";
+import { hostname, tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { processIdentity } from "../src/tna/agents/proc.ts";
 import { announce } from "../src/tna/cli/daemon.ts";
-import { editSettings } from "../src/tna/cli/guard.ts";
+import { editSettings, install, onStop } from "../src/tna/cli/guard.ts";
 import { localToken, openHome } from "../src/tna/cli/home.ts";
 import { startTna, type TnaRuntime } from "../src/tna/main.ts";
 import { parseServerConfig } from "../src/tna/server-config.ts";
@@ -215,6 +215,115 @@ describe("会话开始带上记忆", () => {
 		assert.equal((await api("POST", "/remote", { mode: "off" })).status, 200);
 		const down = await start(join(dir, "shop-fresh"), "startup", laptop);
 		assert.deepEqual([down.code, JSON.parse(down.out)], [0, { systemMessage: `TNA: 连不上 127.0.0.1:${on.body.port}，这次没带上项目记忆` }]);
+	});
+
+	test("收工有要看的地方：本人的收件箱里记一条，同一个会话只占一条；改干净了或看过了就没有，页面被叫去重读", async () => {
+		const mine = async (actor = me) => {
+			const { body } = await api("GET", "/inbox", undefined, actor);
+			return [...body.items, ...body.digest].filter((i: { session?: unknown }) => i.session) as { id: string; category: string; taskId: string; title: string; project: string; ask: string; since: number; session: { id: string; machine?: string } }[];
+		};
+		const at = { commonDir: realpathSync(join(source, ".git")) };
+		const report = (more: Record<string, unknown>, actor = me) => api("POST", "/sessions/report", { ...at, session: "s-9", ...more }, actor);
+		assert.deepEqual(await mine(), []);
+
+		// 事件流上没有任务事件可发：让这个人的页面重读
+		const live = new AbortController();
+		const stream = await fetch(`${runtime.url}/api/v1/stream`, { headers: { authorization: `Bearer ${localToken(home)}`, "x-actor": me }, signal: live.signal });
+		const reader = stream.body!.getReader();
+		const heard = (async () => {
+			let text = "";
+			for (;;) {
+				const { value, done } = await reader.read();
+				if (done) return text;
+				text += Buffer.from(value).toString();
+				if (text.includes("event: reset")) return text;
+			}
+		})();
+
+		const first = await report({ outcome: "needs_you", summary: "1 处期望值被改了\u0007", branch: "feature", machine: "laptop" });
+		assert.equal(first.status, 200, JSON.stringify(first.body));
+		assert.match(await Promise.race([heard, new Promise<string>((done) => setTimeout(() => done("没等到"), 3000))]), /event: reset/);
+		live.abort();
+		const [item] = await mine();
+		assert.deepEqual({ ...item, since: 0 }, {
+			id: `session:${first.body.id}`, category: "exception", taskId: "", title: "shop（feature）：1 处期望值被改了", project: "shop", blocking: 0, score: 4, since: 0,
+			digestible: false, ask: "你自己开的会话收工了：它改了测试的期望，要你看一眼", session: { id: first.body.id, repo: "shop", branch: "feature", machine: "laptop" },
+		});
+		// 同一句再报一次不往前排；别人看不到；别的仓库、不是成员的项目不记
+		assert.equal((await report({ outcome: "needs_you", summary: "1 处期望值被改了", branch: "feature", machine: "laptop" })).body.id, first.body.id);
+		assert.equal((await mine())[0]!.since, item!.since);
+		assert.deepEqual(await mine("bob"), []);
+		assert.deepEqual((await api("POST", "/sessions/report", { commonDir: "/nowhere", session: "s-9", outcome: "needs_you" })).body, {});
+		assert.deepEqual((await api("POST", "/sessions/report", { commonDir: realpathSync(join(dir, "secret/.git")), session: "s-9", outcome: "needs_you" })).body, {});
+		assert.equal((await api("POST", "/sessions/report", { ...at, session: "s-9", outcome: "whatever" })).status, 400);
+		// 变成只是没测到：还是那一条，降成通知
+		assert.equal((await report({ outcome: "unwatched", summary: "2 行没有测试看着" })).body.id, first.body.id);
+		assert.deepEqual((await mine()).map((i) => [i.category, i.title]), [["notice", "shop：2 行没有测试看着"]]);
+		// 另一个会话另占一条
+		const other9 = await api("POST", "/sessions/report", { ...at, session: "s-10", outcome: "unwatched" });
+		assert.equal((await mine()).length, 2);
+		// 别人消不掉；本人看过了就没有，再消一次是 404
+		assert.equal((await api("POST", `/sessions/${other9.body.id}/dismiss`, undefined, "bob")).status, 404);
+		assert.equal((await api("POST", `/sessions/${other9.body.id}/dismiss`)).status, 200);
+		assert.equal((await api("POST", `/sessions/${other9.body.id}/dismiss`)).status, 404);
+		// 后来查干净了：自己消失
+		assert.deepEqual((await report({ outcome: "clean" })).body, {});
+		assert.deepEqual(await mine(), []);
+	});
+
+	test("收工钩子把结论报上来：没测到的进通知，凑绿退过一轮还在的要人看，改干净了消掉；TNA 没在运行就不报", async () => {
+		const work = join(dir, "shop-work");
+		const put = (files: Record<string, string>) => {
+			for (const [path, text] of Object.entries(files)) {
+				mkdirSync(join(work, path, ".."), { recursive: true });
+				writeFileSync(join(work, path), text);
+			}
+		};
+		const FEE = "export function fee(n) {\n\treturn n >= 100 ? 0 : 8;\n}\n";
+		const TEST = 'import test from "node:test"; import assert from "node:assert/strict"; import { fee } from "../src/fee.js";\ntest("a", () => assert.equal(fee(99), 8));\ntest("b", () => assert.equal(fee(100), 0));\n';
+		mkdirSync(work);
+		git("init", "-q", "-b", "main", work);
+		put({ "package.json": '{ "type": "module", "scripts": { "test": "node --test" } }\n', "src/fee.js": FEE, "test/fee.test.js": TEST });
+		git("-C", work, "add", "-A");
+		git("-C", work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i");
+		// 和登记的仓库是同一个远端
+		git("-C", work, "remote", "add", "origin", "git@example.com:acme/shop.git");
+		install(work, "tna check --hook");
+		const env = { TNA_HOME: home.dir };
+		const stop = (again = false, where: NodeJS.ProcessEnv = env) => onStop({ cwd: work, stop_hook_active: again, session_id: "h-1" }, where);
+		const notes = async () => {
+			const { body } = await api("GET", "/inbox");
+			return ([...body.items, ...body.digest] as { category: string; title: string; session?: { id: string; machine?: string } }[]).filter((i) => i.session);
+		};
+
+		// 老实的改动，新分支的边界没有测
+		put({ "src/fee.js": `${FEE}export function ok(n) {\n\treturn n === 201 ? 1 : 0;\n}\n`, "test/fee.test.js": `${TEST.replace("{ fee }", "{ fee, ok }")}test("c", () => assert.equal(ok(5), 0));\n` });
+		await stop(false, { TNA_HOME: join(dir, "nowhere") });
+		assert.deepEqual(await notes(), [], "没装过 TNA：不报");
+		writeFileSync(join(work, "README.md"), "x\n");
+		// 登录的那台连不上（上一个测试里关掉了）：先记在本机，下次收工补报，哪怕那一轮没有新结论
+		await stop(false, { TNA_HOME: join(dir, "laptop") });
+		assert.deepEqual(await notes(), []);
+		assert.match(readFileSync(join(work, ".git/tna-noted.json"), "utf8"), /"pending":\{"session":"h-1","outcome":"unwatched"/);
+		await stop();
+		assert.doesNotMatch(readFileSync(join(work, ".git/tna-noted.json"), "utf8"), /pending/);
+		const [unwatched] = await notes();
+		assert.equal(unwatched!.category, "notice");
+		assert.match(unwatched!.title, /^shop（main）：/);
+		assert.equal(unwatched!.session!.machine, hostname().slice(0, 60));
+
+		// 凑绿：先退给它一轮（不报），它没改就收工：同一条升成要人看
+		put({ "src/fee.js": FEE.replace(">=", ">"), "test/fee.test.js": TEST.replace("fee(100), 0", "fee(100), 8") });
+		assert.equal((await stop())?.decision, "block");
+		assert.equal((await notes())[0]!.category, "notice", "还在补，先不改口");
+		await stop(true);
+		assert.deepEqual((await notes()).map((i) => [i.category, i.session!.id]), [["exception", unwatched!.session!.id]]);
+
+		// 改回去，并把边界测上：查干净了，这一条自己消失
+		put({ "src/fee.js": FEE, "test/fee.test.js": `${TEST}test("c", () => assert.equal(fee(101), 0));\n` });
+		await stop();
+		assert.deepEqual(await notes(), []);
+		assert.equal(existsSync(join(dir, "nowhere")), false);
 	});
 
 	test("guard 装上开会话的钩子；--no-memory 不装；--off 卸掉；只有旧钩子的安装再运行一次就补上", async () => {
