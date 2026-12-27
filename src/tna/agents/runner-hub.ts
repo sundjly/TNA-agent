@@ -218,7 +218,7 @@ export class RunnerHub implements Executor {
 					hungUp?.removeEventListener("abort", wake);
 					done();
 				};
-				const timer = setTimeout(wake, waitMs);
+				const timer = setTimeout(wake, Math.min(waitMs, this.pollMs));
 				live.wake.add(wake);
 				hungUp?.addEventListener("abort", wake, { once: true });
 			});
