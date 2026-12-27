@@ -46,6 +46,19 @@ function deliveryActions(ctx, item) {
 			button(ctx, tr`确定`, abandon, { kind: "primary", busyKey: key })));
 }
 
+/** 人自己开的会话收工时报上来的：代码在那台机器上，这里只能说在哪、看过了没有 */
+function sessionActions(ctx, item) {
+	const key = `session:${item.session.id}`;
+	const seen = () => ctx.act(key, async () => {
+		await ctx.api.write(`/sessions/${encodeURIComponent(item.session.id)}/dismiss`, {});
+		await ctx.reload();
+	});
+	return h("div", { className: "item-actions" },
+		h("div", { className: "row" },
+			h("span", { className: "hint" }, item.session.machine ? tr`在 ${item.session.machine} 上。到那个仓库里运行 tna check 看细节` : tr`到那个仓库里运行 tna check 看细节`),
+			button(ctx, tr`看过了`, seen, { busyKey: key, key })));
+}
+
 /** 契约套了模板又没有疑问：要确认的内容就地摊开，看过再一键确认 */
 function quickConfirm(ctx, item) {
 	const key = `quick:${item.id}`;
@@ -81,12 +94,14 @@ function row(ctx, item) {
 				h("span", { className: `ask ask-${toneOf(item.category, ["decision", "review", "exception", "notice"])}` }, categoryLabel(item.category)),
 				item.risk && riskChip(item.risk),
 				h("span", null, project),
+				item.points > 0 && h("strong", null, tr`关系到 ${item.points} 个需求点`),
 				item.blocking > 0 && h("strong", null, tr`阻塞 ${item.blocking} 个任务`),
 				h("span", null, tr`已等 ${formatDuration(Date.now() - item.since)}`),
 				item.category === "review" && ["R2", "R3"].includes(item.risk) && h("span", { className: "phone-only" }, tr`建议到电脑上审`))),
 		item.decision && decisionPanel(ctx, item.taskId, item.decision),
 		item.quickConfirm && quickConfirm(ctx, item),
-		item.delivery && deliveryActions(ctx, item));
+		item.delivery && deliveryActions(ctx, item),
+		item.session && sessionActions(ctx, item));
 }
 
 async function loadBatch(ctx, key, group) {

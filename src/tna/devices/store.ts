@@ -8,7 +8,8 @@ import { type TnaDb, TnaError } from "../db.ts";
 import type { AdminAudit } from "../enterprise/audit.ts";
 import type { Ctx } from "../types.ts";
 
-export const PLATFORMS = ["ios", "android", "macos", "windows", "linux", "web"] as const;
+/** cli：另一台电脑上的命令行（tna login --pair），让那里手开的会话也接到这台 TNA */
+export const PLATFORMS = ["ios", "android", "macos", "windows", "linux", "web", "cli"] as const;
 export type Platform = typeof PLATFORMS[number];
 
 export interface Device {

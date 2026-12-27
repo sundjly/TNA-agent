@@ -15,7 +15,8 @@ export interface SessionInput extends Identity {
 }
 export interface SessionMemory { manifestId?: string; count?: number; text?: string }
 
-export function sessionMemory(core: Core, ctx: Ctx, input: SessionInput): SessionMemory {
+/** 这份检出是哪个项目的哪个仓库：同一个目录最准，其次是同一个 origin */
+export function locateSession(core: Core, ctx: Ctx, input: Identity): { project: string; repo: string } | undefined {
 	const found = core.visibleProjects(ctx).flatMap((project) => project.repos.flatMap((repo) => {
 		const source = core.settings.repoSource?.(repo.id);
 		const at = source === undefined ? undefined : identify(source);
@@ -27,7 +28,12 @@ export function sessionMemory(core: Core, ctx: Ctx, input: SessionInput): Sessio
 	const hits = found.some((f) => f.same) ? found.filter((f) => f.same) : found;
 	// 一个仓库挂在好几个项目下就分不清是哪个的：宁可不给
 	const [hit] = hits;
-	if (!hit || hits.some((h) => h.project !== hit.project)) return {};
+	return !hit || hits.some((h) => h.project !== hit.project) ? undefined : { project: hit.project, repo: hit.repo };
+}
+
+export function sessionMemory(core: Core, ctx: Ctx, input: SessionInput): SessionMemory {
+	const hit = locateSession(core, ctx, input);
+	if (!hit) return {};
 	const actor = ctx.actor.id;
 	const files = core.settings.repoCheckout?.(hit.repo, "");
 	const { sections, manifest } = core.memory.compileFor(ctx, {

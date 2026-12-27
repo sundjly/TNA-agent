@@ -772,6 +772,8 @@ export interface InboxItem {
 	risk?: RiskLevel;
 	/** 正在等它的下游任务数（含传递） */
 	blocking: number;
+	/** 这件事牵着的需求点（S=1、M=3、L=8）：它所属的需求，加上在等它的别的需求。排序看它，界面上说明为什么排在前面 */
+	points?: number;
 	score: number;
 	/** 一行话：需要我做什么 */
 	ask: string;
@@ -784,6 +786,8 @@ export interface InboxItem {
 	/** 有这个字段 = 需要人处理的交付：可重试或放弃 */
 	delivery?: { repo: string; status: "conflict" | "failed" | "manual" };
 	release?: { repo: string; status: Release["status"] };
+	/** 有这个字段 = 人自己开的会话收工时报上来的，不是任务（taskId 为空）：只能看过（POST /sessions/:id/dismiss） */
+	session?: { id: string; repo: string; branch?: string; machine?: string };
 	/** 有这个字段 = 契约套用了模板且没有疑问，可以就地一键确认 */
 	quickConfirm?: { expectedVersion: number; template: string; criteria: string[]; constraints: string[] };
 	/** 可并入定时摘要（R-12）；R3 与已阻塞下游的决策恒为 false */

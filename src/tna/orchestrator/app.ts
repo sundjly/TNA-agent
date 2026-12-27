@@ -5,7 +5,7 @@ import { isOwnSession, type MemoryService, type WriteResult } from "../memory/se
 import type { AutonomyService } from "../review/autonomy.ts";
 import { checkInspection, groupHomogeneous } from "../review/card.ts";
 import { type FocusStore, focusState, localDay } from "../review/focus.ts";
-import { buildInbox, type InboxInput } from "../review/inbox.ts";
+import { buildInbox, type InboxInput, pointsAtStake } from "../review/inbox.ts";
 import type { PaceMonitor } from "../review/pace.ts";
 import type { TaskService } from "../task/service.ts";
 import type { TaskStore } from "../task/store.ts";
@@ -21,6 +21,7 @@ import { flagStep, setFilter } from "./triage.ts";
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { type SessionInput, type SessionMemory, sessionMemory } from "./session-memory.ts";
+import { dismissSession, reportSession, type SessionReport, sessionInbox } from "./session-notes.ts";
 import { anchorText, evidenceConfig } from "./evidence.ts";
 import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
@@ -206,6 +207,29 @@ export class TnaApp implements TnaCommands {
 	}
 	sessionMemory(ctx: Ctx, input: SessionInput): SessionMemory {
 		return sessionMemory(this.#core, ctx, input);
+	}
+	/** 人自己开的会话收工：有要看的进收件箱，改干净了就消掉 */
+	reportSession(ctx: Ctx, input: SessionReport): { id?: string } {
+		const { id, item } = reportSession(this.#core, ctx, input);
+		// 这不是任务事件，事件流和推送听不到：单独说一声。谁出错都不该让钩子那头失败
+		if (item) for (const fn of this.#noticed) {
+			try {
+				fn(ctx, item);
+			} catch {
+				// 提醒没发出去，收件箱里照样有
+			}
+		}
+		return id === undefined ? {} : { id };
+	}
+	dismissSession(ctx: Ctx, id: string): { ok: true } {
+		dismissSession(this.#core, ctx, id);
+		return { ok: true };
+	}
+	readonly #noticed = new Set<(ctx: Ctx, item: InboxItem) => void>();
+	/** 不由任务事件引起的收件箱变化 */
+	onInboxNotice(fn: (ctx: Ctx, item: InboxItem) => void): () => void {
+		this.#noticed.add(fn);
+		return () => void this.#noticed.delete(fn);
 	}
 	readableTask(ctx: Ctx, taskId: string): Task {
 		return this.#core.readable(ctx, taskId);
@@ -584,11 +608,20 @@ export class TnaApp implements TnaCommands {
 
 		extras.push(...messages.pendingAsks(core, ctx));
 		extras.push(...recallInbox(core, ctx));
+		extras.push(...sessionInbox(core, ctx));
 		extras.push(...(core.inboxExtras?.(ctx, (t) => projects.has(t.project) && mine(t)) ?? []));
 
 		const day = localDay(prefs.timeZone, now);
 		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);
-		const input: InboxInput = { tasks: seated, blocking: (id) => core.tasks.blockingCount(ctx, id), actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
+		// 收件箱要算两遍（第二遍扣掉今天已用的打断额度），下游链只查一次
+		const chains = new Map<string, Task[]>();
+		const chain = (id: string): Task[] => chains.get(id) ?? chains.set(id, core.tasks.blockingChain(ctx, id)).get(id)!;
+		const find = (id: string): Task | undefined => byId.get(id) ?? core.store.find(ctx, id);
+		const points = (id: string): number => {
+			const task = find(id);
+			return task ? pointsAtStake([task, ...chain(id)], find) : 0;
+		};
+		const input: InboxInput = { tasks: seated, blocking: (id) => chain(id).length, points, actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
 		const all = buildInbox(input);
 		const open = new Set([...all.items, ...all.digest].map((i) => i.id));
 		// 已处理掉的那些打断也占今天的额度
