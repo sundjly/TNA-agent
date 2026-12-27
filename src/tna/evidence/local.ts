@@ -1,5 +1,6 @@
 /** 只属于这一份检出、不进提交的记录：放在 git 目录下的 tna/。写坏的行跳过，绝不让检查崩掉 */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
@@ -23,11 +24,11 @@ export function identify(dir: string): Identity | undefined {
 	if (commonDir === undefined) return undefined;
 	const raw = git(dir, "config", "--get", "remote.origin.url");
 	if (!raw) return { commonDir };
-	// 查询串里可能有令牌
-	const url = /^https?:/i.test(raw) ? raw.replace(/[?#].*$/, "") : raw;
+	// 账号密码和查询串里可能有令牌。先去账号密码，里面可能带 # 和 ?；查询串有时用来分仓库，只留它的哈希
+	const [url, query] = /^(?!file:)[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw.replace(/^([^/]+:\/\/)[^/]*@/, "$1").replace(/#.*$/, "").split(/\?(.*)/s) as [string, string?] : [raw];
 	// 本机路径的 origin 认它指向的仓库；网络地址去掉协议、账号、端口和 .git
 	const remote = /^(?:(?!file:)[a-z][a-z0-9+.-]*:\/\/(?:[^/]*@)?([^/:@]+)(?::\d+)?\/|(?:[^/@]+@)?([^/:]{2,}):)(.+?)(?:\.git)?\/*$/i.exec(url);
-	const origin = remote ? `${(remote[1] ?? remote[2])!.toLowerCase()}/${remote[3]!.replace(/^\/+/, "")}` : common(resolve(dir, url.replace(/^file:\/\//, "")));
+	const origin = remote ? `${(remote[1] ?? remote[2])!.toLowerCase()}/${remote[3]!.replace(/^\/+/, "")}${query ? `?${createHash("sha256").update(query).digest("hex").slice(0, 12)}` : ""}` : common(resolve(dir, url.replace(/^file:\/\//, "")));
 	return { commonDir, ...(origin ? { origin } : {}) };
 }
 

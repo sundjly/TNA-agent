@@ -701,6 +701,10 @@ async function runDecided(dir: string, globals: Globals): Promise<number> {
 			if (!change || keep?.some((n) => !Number.isInteger(n) || n < 1)) throw new UsageError("用法：tna decided --keep 1,3 --change \"2: 你想要的\"，或者 --keep all");
 			// agent 替人记的，写明是转述的
 			const { kept, instruction } = answer(root, { keep: keep ?? "all", change }, env.CLAUDECODE ? `${by} (via Claude Code)` : by);
+			// 人答过了，收工时不必再进收件箱问一遍
+			const { readSeen, remember } = await import("./cli/guard.ts");
+			const { asked: held, ...seen } = readSeen(root);
+			if (held) remember(root, seen);
 			if (kept) say(`记下了 ${kept} 件，以后不再问，变了会告诉你（.tna/decisions.jsonl）`);
 			if (instruction) console.log(instruction);
 			if (instruction && env.CLAUDECODE) console.log(`\n${nextStep((await import("./cli/guard.ts")).hookCommand(version()).replace(/ check --hook$/, ""))}`);

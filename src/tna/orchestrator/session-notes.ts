@@ -1,7 +1,8 @@
 /**
  * 人自己开的会话（不是 TNA 派的运行）收工时有要人看的地方：在收件箱里记一条。
  * 只是告知：代码在那台机器上，这里看不到也不验证，所以它不是任务，没有契约、证据和验收。
- * 同一个会话从同一个提交算起只占一条；它后来改干净了，这一条自己消失。已经提交了的，后面几轮不再看它，所以留着等人看。人看过了的同一批，那个会话接着干活也不再提。
+ * 要人看的，同一个会话在同一段历史里只占一条（start）；确实改干净了才自己消失，说不准的都留着等人看。
+ * 没有测试看着的只是通知，一个会话只留最新一条，免得把要人看的挤掉。人看过了的同一批，那个会话接着干活也不再提。
  */
 import { TnaError } from "../db.ts";
 import type { Identity } from "../evidence/local.ts";
@@ -16,8 +17,10 @@ export const SESSION_NOTE_MIGRATIONS = [{
 CREATE UNIQUE INDEX tna_orch_session_notes_open ON tna_orch_session_notes (tenant_id, actor, repo, session) WHERE closed_at IS NULL;`,
 }, {
 	id: "orch-session-notes-2",
-	sql: `ALTER TABLE tna_orch_session_notes ADD COLUMN mark TEXT;
-ALTER TABLE tna_orch_session_notes ADD COLUMN start TEXT NOT NULL DEFAULT '';
+	sql: "ALTER TABLE tna_orch_session_notes ADD COLUMN mark TEXT;",
+}, {
+	id: "orch-session-notes-3",
+	sql: `ALTER TABLE tna_orch_session_notes ADD COLUMN start TEXT NOT NULL DEFAULT '';
 DROP INDEX tna_orch_session_notes_open;
 CREATE UNIQUE INDEX tna_orch_session_notes_open ON tna_orch_session_notes (tenant_id, actor, repo, session, start) WHERE closed_at IS NULL;`,
 }];
@@ -31,7 +34,7 @@ export interface SessionReport extends Identity {
 	outcome: SessionOutcome;
 	/** 一行结论，收工钩子当时对人说的那句 */
 	summary?: string;
-	/** 和哪个提交比出来的。后面几轮只看新的改动，说「干净」说的不是已经提交的那些 */
+	/** 那台机器给的编号：从哪个提交、哪段历史里比出来的。说「干净」只算这一个的 */
 	start?: string;
 	/** 要看的是哪几处的指纹。没给就分不清是不是看过的那一批，宁可再提一次 */
 	mark?: string;
@@ -72,9 +75,10 @@ export function reportSession(core: Core, ctx: Ctx, input: SessionReport): { id?
 			if (!same) db.run("UPDATE tna_orch_session_notes SET outcome=?, summary=?, branch=?, machine=?, mark=?, at=? WHERE tenant_id=? AND id=?", input.outcome, summary, branch, machine, mark, now, ctx.tenantId, open.id);
 			return same ? { id: open.id } : { id: open.id, item: itemOf(core, ctx, { ...open, outcome: input.outcome, summary, branch, machine, at: now }) };
 		}
-		const seen = mark === null ? undefined : db.get<{ id: string }>("SELECT id FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND start=? AND outcome=? AND mark=? AND closed_at IS NOT NULL",
-			ctx.tenantId, actor, at.repo, input.session, start, input.outcome, mark);
+		const seen = mark === null ? undefined : db.get<{ id: string }>("SELECT id FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND outcome=? AND mark=? AND closed_at IS NOT NULL",
+			ctx.tenantId, actor, at.repo, input.session, input.outcome, mark);
 		if (seen) return { id: seen.id };
+		if (input.outcome === "unwatched") db.run("DELETE FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND outcome='unwatched' AND closed_at IS NULL", ctx.tenantId, actor, at.repo, input.session);
 		const id = db.newId("sn");
 		db.run("INSERT INTO tna_orch_session_notes (tenant_id, id, actor, project, repo, session, outcome, summary, branch, machine, at, mark, start) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			ctx.tenantId, id, actor, at.project, at.repo, input.session, input.outcome, summary, branch, machine, now, mark, start);
@@ -104,6 +108,6 @@ export function sessionInbox(core: Core, ctx: Ctx): InboxItem[] {
 	if (ctx.actor.kind !== "human") return [];
 	const visible = new Set(core.visibleProjects(ctx).map((p) => p.id));
 	return core.settings.db.all<Row & Record<string, unknown>>(
-		"SELECT id, project, repo, outcome, summary, branch, machine, at FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND closed_at IS NULL AND at>? ORDER BY at DESC LIMIT 50",
+		"SELECT id, project, repo, outcome, summary, branch, machine, at FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND closed_at IS NULL AND at>? ORDER BY outcome='needs_you' DESC, at DESC LIMIT 200",
 		ctx.tenantId, ctx.actor.id, core.now() - KEEP_MS).filter((r) => visible.has(r.project)).map((r) => itemOf(core, ctx, r));
 }

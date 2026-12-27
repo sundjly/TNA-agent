@@ -15,6 +15,8 @@ export interface InboxInput {
 	tasks: Task[];
 	/** 正在等该任务的下游任务数（含传递） */
 	blocking: (taskId: string) => number;
+	/** 有没有人在等，连看不见的项目也算：决定急不急，不显示是谁、多少。缺省看 blocking */
+	waited?: (taskId: string) => boolean;
 	/** 这件事牵着的需求点：它所属的需求，加上在等它的别的需求。没给或 0 = 不属于任何定了规模的需求 */
 	points?: (taskId: string) => number;
 	actor: string;
@@ -65,12 +67,14 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 		const blocking = input.blocking(task.id);
 		const points = input.points?.(task.id) ?? 0;
 		const level = task.risk?.level;
-		const waited = Math.max(0, now - since) / 86_400_000;
+		const waited = input.waited?.(task.id) ?? blocking > 0;
+		const days = Math.max(0, now - since) / 86_400_000;
 		const item: InboxItem = {
 			id, category, taskId: task.id, title: task.title, project: task.project, blocking, ask, since,
 			// 阻塞成本按北极星的分子算：停着的需求点，加上干等着的任务数。没定规模的当 1 点，和以前一样
-			score: WEIGHT[level ?? UNKNOWN[category]] * (Math.max(1, points) + blocking) * (1 + waited),
-			digestible: level !== "R3" && !(category === "decision" && blocking > 0),
+			score: WEIGHT[level ?? UNKNOWN[category]] * (Math.max(1, points) + blocking) * (1 + days),
+			// 等的人在看不见的项目里：条目上没有数字可依，直接不让它进摘要
+			digestible: level !== "R3" && !(waited && (category === "decision" || blocking === 0)),
 		};
 		if (level) item.risk = level;
 		if (points > 0) item.points = points;

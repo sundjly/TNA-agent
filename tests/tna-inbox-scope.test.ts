@@ -45,5 +45,12 @@ test("机密项目里有大需求在等：没权限的人看到的点数、阻�
 		return { points: item.points, blocking: item.blocking, score: Math.round(item.score) };
 	};
 	assert.deepEqual(await seen("alice"), { points: 1, blocking: 0, score: 2 });
+	// 看不出是谁、多大，但有人在等这件事，免打扰时照样要打断
+	const clock = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString().slice(11, 16);
+	const set = await fetch(`${runtime.url}/api/v1/me/focus`, { method: "POST", headers: { authorization: `Bearer ${T}`, "x-actor": "alice", "content-type": "application/json" }, body: JSON.stringify({ quiet: { from: clock(-2), to: clock(2) }, digestAt: [], timeZone: "UTC" }) });
+	assert.equal(set.status, 200);
+	const quiet = await (await fetch(`${runtime.url}/api/v1/inbox`, { headers: { authorization: `Bearer ${T}`, "x-actor": "alice" } })).json() as { items: any[]; digest: any[]; quietUntil?: number };
+	assert.ok(quiet.quietUntil);
+	assert.deepEqual([quiet.items.length, quiet.digest.length], [1, 0]);
 	assert.deepEqual(await seen("bob"), { points: 9, blocking: 1, score: 20 });
 });

@@ -619,7 +619,8 @@ export class TnaApp implements TnaCommands {
 		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);
 		// 收件箱要算两遍（第二遍扣掉今天已用的打断额度），下游链只查一次
 		const chains = new Map<string, Task[]>();
-		const chain = (id: string): Task[] => chains.get(id) ?? chains.set(id, core.tasks.blockingChain(ctx, id).filter((t) => projects.has(t.project))).get(id)!;
+		const chain = (id: string): Task[] => chains.get(id) ?? chains.set(id, core.tasks.blockingChain(ctx, id)).get(id)!;
+		const visible = (id: string): Task[] => chain(id).filter((t) => projects.has(t.project));
 		// 看不见的项目里有谁在等、多大，不能从点数和排序里透出来
 		const find = (id: string): Task | undefined => {
 			const t = byId.get(id) ?? core.store.find(ctx, id);
@@ -627,9 +628,9 @@ export class TnaApp implements TnaCommands {
 		};
 		const points = (id: string): number => {
 			const task = find(id);
-			return task ? pointsAtStake([task, ...chain(id)], find) : 0;
+			return task ? pointsAtStake([task, ...visible(id)], find) : 0;
 		};
-		const input: InboxInput = { tasks: seated, blocking: (id) => chain(id).length, points, actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
+		const input: InboxInput = { tasks: seated, blocking: (id) => visible(id).length, waited: (id) => chain(id).length > 0, points, actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
 		const all = buildInbox(input);
 		const open = new Set([...all.items, ...all.digest].map((i) => i.id));
 		// 已处理掉的那些打断也占今天的额度
