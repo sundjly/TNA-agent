@@ -303,7 +303,7 @@ describe("会话开始带上记忆", () => {
 		await bent("m5", { start: "c0" });
 		await report({ outcome: "clean", start: "c1" });
 		assert.equal((await mine()).length, 1);
-		await bent("m5", { start: "c1" });
+		await bent("m7", { start: "c1" });
 		assert.equal((await mine()).length, 2);
 		await report({ outcome: "clean", start: "c0" });
 		await report({ outcome: "clean", start: "c1" });
@@ -314,6 +314,13 @@ describe("会话开始带上记忆", () => {
 		assert.deepEqual((await mine()).map((i) => i.category).sort(), ["exception", "notice"]);
 		await report({ outcome: "clean", start: "c0" });
 		await report({ outcome: "clean", start: "n59" });
+		// 那几处一直没提交、别的提交了几次：看着还是一条，看过一次就都看过；各自的「干净」只消自己的
+		for (const start of ["k0", "k1", "k2"]) await bent("m6", { start });
+		assert.equal((await mine()).length, 1);
+		await report({ outcome: "clean", start: "k2" });
+		assert.equal((await mine()).length, 1);
+		await seen();
+		assert.deepEqual(await mine(), []);
 		// 没看过的那条换了一批：还是一条，算新的
 		await bent("m3");
 		const [older] = await mine();
@@ -639,7 +646,9 @@ describe("会话开始带上记忆", () => {
 			["提交后留在别的分支，退回原处", false, (g) => { g("commit", "-qam", "x"); g("branch", "feat"); g("reset", "-q", "--hard", "HEAD~1"); }],
 			["改写了那个提交", false, (g) => { g("commit", "-qam", "x"); g("commit", "-q", "--amend", "-m", "y"); }],
 			["收进暂存", false, (g) => g("stash", "push", "-q")],
-			["收进暂存又拿出来", true, (g) => { g("stash", "push", "-q"); g("stash", "pop", "-q"); }],
+			["收进暂存又拿出来", false, (g) => { g("stash", "push", "-q"); g("stash", "pop", "-q"); }],
+			["收进暂存，在另一个工作树里拿出来", false, (g, at) => { g("stash", "push", "-q"); g("worktree", "add", "-q", `${at}-o`, "-b", "o"); git("-C", `${at}-o`, ...user, "stash", "pop", "-q"); }],
+			["整个退回去、建了分支和标签", true, (g) => { g("reset", "-q", "--hard"); g("branch", "x"); g("tag", "v"); }],
 			["没有移动记录可查", false, (_g, at) => rmSync(join(at, ".git/logs"), { recursive: true })],
 		];
 		for (const [name, same, moves] of cases) {

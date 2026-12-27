@@ -105,8 +105,8 @@ export async function onStop(input: HookInput, env: NodeJS.ProcessEnv = process.
 		try {
 			const { REPORT_MS, reportTurn } = await import("./session-report.ts");
 			const cleared = await Promise.race([reportTurn(root, input, turn, env), new Promise<boolean>((done) => { timer = setTimeout(done, REPORT_MS + 500, false); })]);
-			// 撤掉的又原样改回来，要当新的查
-			if (cleared) {
+			// 撤掉的又原样改回来，要当新的查；刚查过才判干净的不用
+			if (cleared && !dirty(root)) {
 				const { tree: _, ...rest } = readSeen(root);
 				remember(root, rest);
 			}

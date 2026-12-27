@@ -143,6 +143,9 @@ test("排序、摘要与打断上限", () => {
 	const r0 = reviewed("a");
 	const r3 = reviewed("z", (t) => { t.scope!.effects.push("payment"); });
 	const dec = reviewed("m", (t) => { t.state = "waiting"; t.decisionRequests = [request("m")]; });
+	// 等的人在看不见的项目里：免打扰扣不住，每天的上限照样管
+	const five = inbox([0, 1, 2, 3, 4].map((n) => ({ ...r0, id: `w${n}` })), { waited: () => true, interruptLimit: 2 });
+	assert.deepEqual([five.items.length, five.digest.length, five.items[0]!.digestible], [2, 3, false]);
 	const { items, digest } = inbox([r0, r3, dec], { blocking: (id) => (id === "m" ? 3 : 0), interruptLimit: 2, interruptsToday: 2 });
 	assert.deepEqual(items.map((i) => i.taskId), ["z", "m"]);
 	assert.ok(items.every((i) => !i.digestible));

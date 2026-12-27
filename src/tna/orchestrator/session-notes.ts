@@ -78,17 +78,22 @@ export function reportSession(core: Core, ctx: Ctx, input: SessionReport): { id?
 		const seen = mark === null ? undefined : db.get<{ id: string }>("SELECT id FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND outcome=? AND mark=? AND closed_at IS NOT NULL",
 			ctx.tenantId, actor, at.repo, input.session, input.outcome, mark);
 		if (seen) return { id: seen.id };
+		// 那几处一直没提交、别的提交了：还是同一批，另记一行（各自的「干净」各算各的），但不再提醒、也不多显示
+		const twin = mark !== null && db.get("SELECT id FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND outcome=? AND mark=? AND closed_at IS NULL",
+			ctx.tenantId, actor, at.repo, input.session, input.outcome, mark) !== undefined;
 		if (input.outcome === "unwatched") db.run("DELETE FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND outcome='unwatched' AND closed_at IS NULL", ctx.tenantId, actor, at.repo, input.session);
 		const id = db.newId("sn");
 		db.run("INSERT INTO tna_orch_session_notes (tenant_id, id, actor, project, repo, session, outcome, summary, branch, machine, at, mark, start) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			ctx.tenantId, id, actor, at.project, at.repo, input.session, input.outcome, summary, branch, machine, now, mark, start);
-		return { id, item: itemOf(core, ctx, { id, project: at.project, repo: at.repo, outcome: input.outcome, summary, branch, machine, at: now }) };
+		return twin ? { id, changed: true } : { id, item: itemOf(core, ctx, { id, project: at.project, repo: at.repo, outcome: input.outcome, summary, branch, machine, at: now }) };
 	});
 }
 
 /** 看过了。只有本人的，别人的和不存在的一样 */
 export function dismissSession(core: Core, ctx: Ctx, id: string): void {
-	const done = core.settings.db.run("UPDATE tna_orch_session_notes SET closed_at=? WHERE tenant_id=? AND id=? AND actor=? AND closed_at IS NULL", core.now(), ctx.tenantId, id, ctx.actor.id);
+	// 同一批的几行一起算看过
+	const done = core.settings.db.run(`UPDATE tna_orch_session_notes SET closed_at=? WHERE tenant_id=? AND actor=? AND closed_at IS NULL AND (id=? OR (mark IS NOT NULL AND (repo, session, outcome, mark) IN
+	(SELECT repo, session, outcome, mark FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND id=? AND closed_at IS NULL)))`, core.now(), ctx.tenantId, ctx.actor.id, id, ctx.tenantId, ctx.actor.id, id);
 	if (done.changes === 0) throw new TnaError("not_found", "没有这条会话记录，或者已经看过了");
 }
 
@@ -107,7 +112,11 @@ function itemOf(core: Core, ctx: Ctx, r: Row): InboxItem {
 export function sessionInbox(core: Core, ctx: Ctx): InboxItem[] {
 	if (ctx.actor.kind !== "human") return [];
 	const visible = new Set(core.visibleProjects(ctx).map((p) => p.id));
-	return core.settings.db.all<Row & Record<string, unknown>>(
-		"SELECT id, project, repo, outcome, summary, branch, machine, at FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND closed_at IS NULL AND at>? ORDER BY outcome='needs_you' DESC, at DESC LIMIT 200",
-		ctx.tenantId, ctx.actor.id, core.now() - KEEP_MS).filter((r) => visible.has(r.project)).map((r) => itemOf(core, ctx, r));
+	const batches = new Set<string>();
+	return core.settings.db.all<Row & { session: string } & Record<string, unknown>>(
+		"SELECT id, project, repo, session, outcome, summary, branch, machine, at, mark FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND closed_at IS NULL AND at>? ORDER BY outcome='needs_you' DESC, at DESC LIMIT 200",
+		ctx.tenantId, ctx.actor.id, core.now() - KEEP_MS).filter((r) => {
+		const batch = JSON.stringify([r.repo, r.session, r.outcome, r.mark]);
+		return visible.has(r.project) && (r.mark === null || (!batches.has(batch) && batches.add(batch)));
+	}).map((r) => itemOf(core, ctx, r));
 }

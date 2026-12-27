@@ -39,11 +39,13 @@ const headLog = (root: string): string[] => {
 		return [];
 	}
 };
-const placeOf = (root: string): Place => ({ log: headLog(root).at(-1) ?? "", stash: git(root, "rev-parse", "-q", "--verify", "refs/stash") ?? "" });
+/** 暂存的值会变回去：收进去、在别的工作树里拿出来，值和原来一样。它每动一次 refs 目录的时间都变，提交、建分支不变 */
+const stashOf = (root: string): string => `${git(root, "rev-parse", "-q", "--verify", "refs/stash") ?? ""} ${statSync(resolve(root, git(root, "rev-parse", "--git-common-dir")!, "refs"), { throwIfNoEntry: false })?.mtimeMs ?? ""}`;
+const placeOf = (root: string): Place => ({ log: headLog(root).at(-1) ?? "", stash: stashOf(root) });
 
 /** 从那时到现在只往前走过（提交、快进），也没动过暂存：那时的改动要么还在眼前，要么真的没了 */
 function straight(root: string, from: Place): boolean {
-	if (!from.log || placeOf(root).stash !== from.stash) return false;
+	if (!from.log || stashOf(root) !== from.stash) return false;
 	const log = headLog(root);
 	const at = log.indexOf(from.log);
 	const steps = log.slice(at + 1);

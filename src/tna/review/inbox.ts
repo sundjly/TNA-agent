@@ -63,12 +63,15 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 	const byId = new Map(input.tasks.map((t) => [t.id, t]));
 	const all: InboxItem[] = [];
 
+	/** 只是免打扰扣不住，每天的打断上限照样管 */
+	const capped = new Set<string>();
 	const push = (task: Task, category: InboxItem["category"], id: string, ask: string, since: number, decision?: InboxItem["decision"]) => {
 		const blocking = input.blocking(task.id);
 		const points = input.points?.(task.id) ?? 0;
 		const level = task.risk?.level;
 		const waited = input.waited?.(task.id) ?? blocking > 0;
 		const days = Math.max(0, now - since) / 86_400_000;
+		if (waited && blocking === 0 && category !== "decision" && level !== "R3") capped.add(id);
 		const item: InboxItem = {
 			id, category, taskId: task.id, title: task.title, project: task.project, blocking, ask, since,
 			// 阻塞成本按北极星的分子算：停着的需求点，加上干等着的任务数。没定规模的当 1 点，和以前一样
@@ -121,11 +124,11 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 	all.sort((a, b) => b.score - a.score || a.since - b.since || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
 	// 不可并入摘要的条目照常打断，但同样占用当日额度
-	let slots = input.interruptLimit - input.interruptsToday - all.filter((i) => !i.digestible).length;
+	let slots = input.interruptLimit - input.interruptsToday - all.filter((i) => !i.digestible && !capped.has(i.id)).length;
 	const items: InboxItem[] = [];
 	const digest: InboxItem[] = [];
 	for (const item of all) {
-		if (!item.digestible || (!input.hold?.(item) && slots-- > 0)) items.push(item);
+		if ((!item.digestible && !capped.has(item.id)) || (!input.hold?.(item) && slots-- > 0)) items.push(item);
 		else digest.push(item);
 	}
 	return { items, digest };
