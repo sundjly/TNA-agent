@@ -1,29 +1,38 @@
 /**
  * Claude Code 的 SessionStart 钩子：把这个项目记下的记忆带进人自己开的会话。
- * 登录过别处的 TNA（tna login）就问那里，和 tna inbox 看的是同一个；否则问本机在跑的。
- * 没登录也没在运行、认不出项目、出错都什么也不说，只有服务在却问不到时说一声；绝不启动服务。单独成文件：开会话时少加载一些。
+ * 配对过别处的 TNA（tna login --pair，或登录时给了 --sessions）就问那里；否则问本机在跑的。
+ * 都没有、认不出项目、出错都什么也不说，只有服务在却问不到时说一声；绝不启动服务。单独成文件：开会话时少加载一些。
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { ts } from "../../../web/tna/i18n.js";
 import { AGENT_MARK } from "../agents/proc.ts";
 import { identify, type Identity } from "../evidence/local.ts";
 import type { SessionMemory } from "../orchestrator/session-memory.ts";
-import { ApiError, Client, targetOf } from "./client.ts";
+import { ApiError, Client, type Remote, targetOf } from "./client.ts";
 import { running } from "./daemon.ts";
 import { openHome } from "./home.ts";
 
 /** 人在等着：从进程启动算起，问不到就算了。平时一秒内，机器忙时要留够；没在运行的不会等到这里 */
 export const SESSION_BUDGET_MS = 4000;
 
+/** 登录了别处，而且答应过让手开的会话也问那里。只登录公司的那台不算：不然它会收到这台电脑上每个仓库的地址 */
+function shares(path: string): boolean {
+	try {
+		return (JSON.parse(readFileSync(path, "utf8")) as Remote).sessions === true;
+	} catch {
+		return false;
+	}
+}
+
 /**
- * 人自己开的会话该问哪个 TNA、怎么报上这份检出。undefined = 没登录别处也没在本机运行，或认不出这份检出。
+ * 人自己开的会话该问哪个 TNA、怎么报上这份检出。undefined = 没有可问的，或认不出这份检出。
  * far：问的是别处那台。两个钩子（开会话带记忆、收工进收件箱）用同一套认法。
  */
 export function sessionTarget(cwd: unknown, env: NodeJS.ProcessEnv): { client: Client; url: string; far: boolean; at: Identity } | undefined {
 	const dir = env.TNA_HOME ?? join(homedir(), ".tna");
-	const far = existsSync(join(dir, "remote.json"));
+	const far = shares(join(dir, "remote.json"));
 	if (!far && !existsSync(join(dir, "run.json"))) return undefined;
 	const home = openHome(env);
 	// 访问令牌是给脚本的，用不了这两个接口：这里只认登录和本机

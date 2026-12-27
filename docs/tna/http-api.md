@@ -197,7 +197,7 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 | `GET /manifests/:id/why/:memoryId` | — | `{ included, cause?, detail }` |
 | `GET /manifests/:id/open/:cite` | — | `{ rendered }`：清单里某个编号的全文；外部内容带数据围栏；剔除过、现在读不到的按不存在 |
 | `POST /memories/session` | `{ commonDir, origin?, session, run }` | `{ manifestId?, count?, text? }`：给会话开始钩子用。认不出项目或没有内容时是 `{}`。访问令牌不能调 |
-| `POST /sessions/report` | `{ commonDir, origin?, session, outcome: "needs_you"\|"unwatched"\|"clean", summary?, branch?, machine? }` | `{ id? }`：给收工钩子用。人自己开的会话有要看的地方就在本人的收件箱里记一条（`InboxItem.session`，`taskId` 为空），同一个会话只占一条；`clean` 把它消掉。认不出项目时是 `{}`。访问令牌不能调 |
+| `POST /sessions/report` | `{ commonDir, origin?, session, outcome: "needs_you"\|"unwatched"\|"clean", summary?, mark?, branch?, machine? }` | `{ id? }`：给收工钩子用。人自己开的会话有要看的地方就在本人的收件箱里记一条（`InboxItem.session`，`taskId` 为空），同一个会话只占一条；`clean` 把它消掉；`mark` 是那几处的指纹，看过的同一个 `mark` 不再提。认不出项目时是 `{}`。访问令牌不能调 |
 | `POST /sessions/:id/dismiss` | — | `{ ok: true }`：看过了。只能动本人的 |
 
 自己开的会话的清单（`taskId` 以 `session:` 开头）没有任务，只有本人能看和剔除。

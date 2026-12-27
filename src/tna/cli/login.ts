@@ -52,5 +52,5 @@ export async function pairLogin(url: string, code: string, name = `${hostname()}
 	}).catch(() => { throw new ApiError(0, "unavailable", `连不上 ${url}`); });
 	const body = await res.json().catch(() => ({})) as { credential?: string; error?: { message?: string } };
 	if (!res.ok || !body.credential) throw new ApiError(res.status, "unauthenticated", body.error?.message ?? "配对没有成功：对面的 TNA 可能太旧，不认命令行配对");
-	return { url, kind: "bearer", credential: body.credential };
+	return { url, kind: "bearer", credential: body.credential, sessions: true };
 }

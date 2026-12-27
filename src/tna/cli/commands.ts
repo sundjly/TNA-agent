@@ -198,7 +198,7 @@ const LOCAL: Row[] = [
 	["key [provider]", "", "存一把模型密钥，自带的 pi 就能干活；不写服务商就列出现状，--token - 从标准输入读，--remove 删掉", "Save a model API key so the built-in pi agent can work. Without a provider it lists what is set up; --token - reads the key from standard input, --remove deletes it"],
 	["sandbox [mode]", "", "agent 隔离：on、off 或查看现状（Docker Sandboxes）", "Agent isolation: on, off, or show the current state (Docker Sandboxes)"],
 	["doctor", "", "检查这台机器能不能用；--probe 真的问每个 agent 一句，--fix 把新装的加进配置", "Check this machine; --probe asks every agent a question, --fix adds newly installed ones"],
-	["login <url>", "", "登录别处的 TNA：团队的，或自己那台常开的机器（--pair <配对码>，码在那台机器上用 tna device pair 拿）；--token - 从标准输入读凭证", "Sign in to a TNA elsewhere: your team's, or your own always-on machine (--pair <code>, from tna device pair on that machine); --token - reads a credential from standard input"],
+	["login <url>", "", "登录别处的 TNA：团队的，或自己那台常开的机器（--pair <配对码>，码在那台机器上用 tna device pair 拿）；--sessions 让手开的会话也问它、收工报给它（用 --pair 时本来就是）；--token - 从标准输入读凭证", "Sign in to a TNA elsewhere: your team's, or your own always-on machine (--pair <code>, from tna device pair on that machine); --sessions lets sessions you open yourself use and report to it too (always on with --pair); --token - reads a credential from standard input"],
 	["logout", "", "忘掉别处的登录，回到本机", "Forget the sign-in elsewhere and go back to this machine"],
 	["mcp", "", "让别的 agent 通过 MCP 委派", "Let other agents delegate through MCP"],
 	["serve <file>", "", "按配置文件启动服务端（团队部署）", "Run the server from a configuration file (team deployment)"],

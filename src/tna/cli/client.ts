@@ -16,7 +16,13 @@ export class ApiError extends Error {
 	}
 }
 
-export interface Remote { url: string; kind: "bearer" | "session"; credential: string }
+export interface Remote {
+	url: string;
+	kind: "bearer" | "session";
+	credential: string;
+	/** 这台电脑上手开的会话也问它、收工报给它。配对自己的机器才缺省打开：公司的那台不该知道你还有哪些仓库 */
+	sessions?: true;
+}
 export interface Target { url: string; where: "env" | "team" | "local"; remote?: Remote }
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);

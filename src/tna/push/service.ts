@@ -71,7 +71,7 @@ export class PushService {
 		this.#off = () => { off(); unnotice?.(); };
 	}
 
-	/** 和任务事件一样的规矩：在收件箱里（没被免打扰和每日上限扣下）才推 */
+	/** 在收件箱里、没被免打扰扣下才推。每日打断上限只管任务，不管这一类 */
 	#notice(ctx: Ctx, id: string): void {
 		const { items } = this.#app.inbox(ctx);
 		const item = items.find((i) => i.id === id);

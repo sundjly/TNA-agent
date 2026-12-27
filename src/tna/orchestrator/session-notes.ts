@@ -1,7 +1,7 @@
 /**
  * 人自己开的会话（不是 TNA 派的运行）收工时有要人看的地方：在收件箱里记一条。
  * 只是告知：代码在那台机器上，这里看不到也不验证，所以它不是任务，没有契约、证据和验收。
- * 同一个会话只占一条；它后来改干净了，这一条自己消失。
+ * 同一个会话只占一条；它后来改干净了，这一条自己消失。人看过了的同一批，那个会话接着干活也不再提。
  */
 import { TnaError } from "../db.ts";
 import type { Identity } from "../evidence/local.ts";
@@ -9,12 +9,12 @@ import type { Ctx, InboxItem } from "../types.ts";
 import type { Core } from "./context.ts";
 import { locateSession } from "./session-memory.ts";
 
-export const SESSION_NOTE_MIGRATION = {
+export const SESSION_NOTE_MIGRATIONS = [{
 	id: "orch-session-notes-1",
 	sql: `CREATE TABLE tna_orch_session_notes (tenant_id TEXT NOT NULL, id TEXT NOT NULL, actor TEXT NOT NULL, project TEXT NOT NULL, repo TEXT NOT NULL, session TEXT NOT NULL,
 	outcome TEXT NOT NULL, summary TEXT NOT NULL, branch TEXT, machine TEXT, at INTEGER NOT NULL, closed_at INTEGER, PRIMARY KEY (tenant_id, id)) STRICT;
 CREATE UNIQUE INDEX tna_orch_session_notes_open ON tna_orch_session_notes (tenant_id, actor, repo, session) WHERE closed_at IS NULL;`,
-};
+}, { id: "orch-session-notes-2", sql: "ALTER TABLE tna_orch_session_notes ADD COLUMN mark TEXT;" }];
 
 /** needs_you：改了测试的期望，退回一轮还在；unwatched：有改动没有测试看着；clean：查过了没有问题 */
 export const SESSION_OUTCOMES = ["needs_you", "unwatched", "clean"] as const;
@@ -25,12 +25,14 @@ export interface SessionReport extends Identity {
 	outcome: SessionOutcome;
 	/** 一行结论，收工钩子当时对人说的那句 */
 	summary?: string;
+	/** 要看的是哪几处的指纹。没给就分不清是不是看过的那一批，宁可再提一次 */
+	mark?: string;
 	branch?: string;
 	/** 哪台机器 */
 	machine?: string;
 }
 
-interface Row { id: string; project: string; repo: string; outcome: SessionOutcome; summary: string; branch: string | null; machine: string | null; at: number }
+interface Row { id: string; project: string; repo: string; outcome: SessionOutcome; summary: string; branch: string | null; machine: string | null; at: number; mark?: string | null }
 
 /** 放了两周还没看的不再占着收件箱 */
 const KEEP_MS = 14 * 86_400_000;
@@ -44,24 +46,29 @@ export function reportSession(core: Core, ctx: Ctx, input: SessionReport): { id?
 	const actor = ctx.actor.id;
 	const now = core.now();
 	return db.tx(() => {
-		const open = db.get<Row & Record<string, unknown>>("SELECT id, project, repo, outcome, summary, branch, machine, at FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND closed_at IS NULL",
+		const open = db.get<Row & Record<string, unknown>>("SELECT id, project, repo, outcome, summary, branch, machine, at, mark FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND closed_at IS NULL",
 			ctx.tenantId, actor, at.repo, input.session);
 		if (input.outcome === "clean") {
-			if (open) db.run("UPDATE tna_orch_session_notes SET closed_at=? WHERE tenant_id=? AND id=?", now, ctx.tenantId, open.id);
+			// 看过的也一起忘掉：改干净之后再犯，是新的一回
+			db.run("DELETE FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=?", ctx.tenantId, actor, at.repo, input.session);
 			return {};
 		}
 		const summary = line(input.summary, 300);
 		const branch = line(input.branch, 120) || null;
 		const machine = line(input.machine, 60) || null;
+		const mark = input.mark ?? null;
 		if (open) {
-			const same = open.outcome === input.outcome && open.summary === summary;
+			const same = open.outcome === input.outcome && open.summary === summary && (open.mark ?? null) === mark;
 			// 同一件事不重新排到前面，也不再提醒一次
-			if (!same) db.run("UPDATE tna_orch_session_notes SET outcome=?, summary=?, branch=?, machine=?, at=? WHERE tenant_id=? AND id=?", input.outcome, summary, branch, machine, now, ctx.tenantId, open.id);
+			if (!same) db.run("UPDATE tna_orch_session_notes SET outcome=?, summary=?, branch=?, machine=?, mark=?, at=? WHERE tenant_id=? AND id=?", input.outcome, summary, branch, machine, mark, now, ctx.tenantId, open.id);
 			return same ? { id: open.id } : { id: open.id, item: itemOf(core, ctx, { ...open, outcome: input.outcome, summary, branch, machine, at: now }) };
 		}
+		const seen = mark === null ? undefined : db.get<{ id: string }>("SELECT id FROM tna_orch_session_notes WHERE tenant_id=? AND actor=? AND repo=? AND session=? AND outcome=? AND mark=? AND closed_at IS NOT NULL",
+			ctx.tenantId, actor, at.repo, input.session, input.outcome, mark);
+		if (seen) return { id: seen.id };
 		const id = db.newId("sn");
-		db.run("INSERT INTO tna_orch_session_notes (tenant_id, id, actor, project, repo, session, outcome, summary, branch, machine, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-			ctx.tenantId, id, actor, at.project, at.repo, input.session, input.outcome, summary, branch, machine, now);
+		db.run("INSERT INTO tna_orch_session_notes (tenant_id, id, actor, project, repo, session, outcome, summary, branch, machine, at, mark) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+			ctx.tenantId, id, actor, at.project, at.repo, input.session, input.outcome, summary, branch, machine, now, mark);
 		return { id, item: itemOf(core, ctx, { id, project: at.project, repo: at.repo, outcome: input.outcome, summary, branch, machine, at: now }) };
 	});
 }

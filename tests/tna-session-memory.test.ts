@@ -9,8 +9,10 @@ import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { processIdentity } from "../src/tna/agents/proc.ts";
 import { announce } from "../src/tna/cli/daemon.ts";
-import { editSettings, install, onStop } from "../src/tna/cli/guard.ts";
+import type { CheckReport } from "../src/tna/cli/check.ts";
+import { editSettings, install, markOf, onStop } from "../src/tna/cli/guard.ts";
 import { localToken, openHome } from "../src/tna/cli/home.ts";
+import { reportTurn } from "../src/tna/cli/session-report.ts";
 import { startTna, type TnaRuntime } from "../src/tna/main.ts";
 import { parseServerConfig } from "../src/tna/server-config.ts";
 
@@ -190,7 +192,8 @@ describe("会话开始带上记忆", () => {
 		assert.equal(login.code, 0, login.err);
 		assert.ok(login.out.includes(`身份是 ${me}`), login.out);
 		const saved = readFileSync(join(laptop.TNA_HOME, "remote.json"), "utf8");
-		assert.match(saved, /"kind":"bearer","credential":"tna_dev_/);
+		assert.match(saved, /"kind":"bearer","credential":"tna_dev_[^"]+","sessions":true/);
+		assert.match(login.out, /没在它那里登记的仓库也发.*tna logout/);
 		assert.equal(existsSync(join(laptop.TNA_HOME, "run.json")), false, "那台电脑上没有 TNA 在跑");
 		const { devices } = (await api("GET", "/devices")).body as { devices: { id: string; platform: string }[] };
 		assert.deepEqual(devices.map((d) => d.platform), ["cli"]);
@@ -269,6 +272,28 @@ describe("会话开始带上记忆", () => {
 		// 后来查干净了：自己消失
 		assert.deepEqual((await report({ outcome: "clean" })).body, {});
 		assert.deepEqual(await mine(), []);
+
+		// 看过的同一批不再提；换了一批（哪怕那句话一字不差）、升级了、别的会话、改干净后再犯，都要提
+		const bent = (mark?: string, more = {}) => report({ outcome: "needs_you", summary: "1 处期望值被改了", ...(mark ? { mark } : {}), ...more });
+		const seen = async () => { for (const i of await mine()) await api("POST", `/sessions/${i.session.id}/dismiss`); };
+		const once = await bent("m1");
+		assert.equal((await mine()).length, 1);
+		await seen();
+		assert.equal((await bent("m1")).body.id, once.body.id);
+		assert.deepEqual(await mine(), []);
+		for (const again of [() => bent("m2"), () => bent("m1", { outcome: "unwatched" }), () => bent("m1", { session: "s-11" }), () => bent(), async () => { await report({ outcome: "clean" }); return bent("m1"); }]) {
+			await again();
+			assert.equal((await mine()).length, 1, String(again));
+			await seen();
+		}
+		// 没看过的那条换了一批：还是一条，算新的
+		await bent("m3");
+		const [older] = await mine();
+		await new Promise((done) => setTimeout(done, 5));
+		await bent("m4");
+		const [newer, ...none] = await mine();
+		assert.deepEqual([newer!.id, none.length, newer!.since > older!.since], [older!.id, 0, true]);
+		await seen();
 	});
 
 	test("收工钩子把结论报上来：没测到的进通知，凑绿退过一轮还在的要人看，改干净了消掉；TNA 没在运行就不报", async () => {
@@ -301,10 +326,12 @@ describe("会话开始带上记忆", () => {
 		await stop(false, { TNA_HOME: join(dir, "nowhere") });
 		assert.deepEqual(await notes(), [], "没装过 TNA：不报");
 		writeFileSync(join(work, "README.md"), "x\n");
-		// 登录的那台连不上（上一个测试里关掉了）：先记在本机，下次收工补报，哪怕那一轮没有新结论
+		// 配对的那台连不上（上一个测试里关掉了）：先记在本机。那是要给它的，不补给本机这台
 		await stop(false, { TNA_HOME: join(dir, "laptop") });
-		assert.deepEqual(await notes(), []);
 		assert.match(readFileSync(join(work, ".git/tna-noted.json"), "utf8"), /"pending":\{"session":"h-1","outcome":"unwatched"/);
+		await stop();
+		assert.deepEqual(await notes(), []);
+		writeFileSync(join(work, "README.md"), "y\n");
 		await stop();
 		assert.doesNotMatch(readFileSync(join(work, ".git/tna-noted.json"), "utf8"), /pending/);
 		const [unwatched] = await notes();
@@ -324,6 +351,65 @@ describe("会话开始带上记忆", () => {
 		await stop();
 		assert.deepEqual(await notes(), []);
 		assert.equal(existsSync(join(dir, "nowhere")), false);
+	});
+
+	test("登录团队的 TNA 缺省不问也不报：它不该知道这台电脑上有哪些仓库；没报上的只补给同一台", async () => {
+		const got: { to: string; path: string; body: any }[] = [];
+		let up = false;
+		const serve = async (to: string) => {
+			const server = createServer((req, res) => {
+				let text = "";
+				req.on("data", (d) => { text += d; }).on("end", () => {
+					got.push({ to, path: req.url!, body: JSON.parse(text || "{}") });
+					res.writeHead(up ? 200 : 503, { "content-type": "application/json" }).end(up ? '{"id":"sn_1"}' : '{"error":{"code":"x","message":"x"}}');
+				});
+			});
+			await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+			return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+		};
+		const [team, second] = [await serve("team"), await serve("second")];
+		const TNA_HOME = join(dir, "worker");
+		mkdirSync(TNA_HOME);
+		const login = (url: string, sessions?: true) => writeFileSync(join(TNA_HOME, "remote.json"), JSON.stringify({ url, kind: "bearer", credential: "c", ...(sessions ? { sessions } : {}) }));
+		const mine = repo("side-project");
+		git("-C", mine, "remote", "add", "origin", "git@github.com:me/secret-startup.git");
+		const turn = (outcome?: "unwatched" | "clean") => reportTurn(mine, { cwd: mine, session_id: "t" }, outcome && { outcome, summary: "3 行没有测试看着", mark: "m" }, { TNA_HOME });
+		const heard = () => got.splice(0).map((g) => [g.to, g.path, g.body.outcome]);
+		try {
+			login(team.url);
+			await turn("unwatched");
+			assert.equal((await start(mine, "startup", { TNA_HOME })).out, "");
+			assert.deepEqual(heard(), []);
+
+			login(team.url, true);
+			await turn("unwatched");
+			const [first] = got;
+			assert.deepEqual([first!.body.origin, first!.body.mark, "commonDir" in first!.body && first!.body.commonDir], ["github.com/me/secret-startup", "m", "github.com/me/secret-startup"], "不发本机路径");
+			assert.deepEqual(heard(), [["team", "/api/v1/sessions/report", "unwatched"]]);
+			// 没报上就换了一台：不补给它，在那边也没有要消掉的
+			login(second.url, true);
+			await turn();
+			await turn("clean");
+			assert.deepEqual(heard(), []);
+			// 还是原来那台：补上，之后不再补
+			login(team.url, true);
+			up = true;
+			await turn();
+			await turn();
+			assert.deepEqual(heard(), [["team", "/api/v1/sessions/report", "unwatched"]]);
+			await turn("clean");
+			assert.deepEqual(heard(), [["team", "/api/v1/sessions/report", "clean"]]);
+			assert.equal((await cli(["login", team.url, "--sessions", "--token", "x"], "", { TNA_HOME })).code, 2);
+		} finally {
+			for (const { server } of [team, second]) { server.closeAllConnections(); server.close(); }
+		}
+	});
+
+	test("要看的那几处的指纹：挪了行还是同一批，换了一处就不是", () => {
+		const report = (from: string, line: number) => ({ base: "HEAD", tree: String(line), files: [], result: { old: "fail", dropped: [], idle: [], unreached: [], missed: [{ path: "a.js", line, from, to: "x" }] } }) as unknown as CheckReport;
+		assert.equal(markOf(report("n > 1", 3), "s"), markOf(report("n > 1", 30), "s"));
+		assert.notEqual(markOf(report("n > 1", 3), "s"), markOf(report("n > 2", 3), "s"));
+		assert.notEqual(markOf(report("n > 1", 3), "s"), markOf(report("n > 1", 3), "s2"));
 	});
 
 	test("guard 装上开会话的钩子；--no-memory 不装；--off 卸掉；只有旧钩子的安装再运行一次就补上", async () => {

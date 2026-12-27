@@ -4,6 +4,7 @@
  * 另装一个提问钩子记下人交代过什么（ledger.ts），退回去时先把那句话摆出来。
  * 再装一个会话开始钩子：本机 TNA 在运行就把这个项目记下的记忆带进去。
  */
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ts } from "../../../web/tna/i18n.js";
@@ -107,8 +108,19 @@ export async function onStop(input: HookInput, env: NodeJS.ProcessEnv = process.
 	}
 }
 
+/**
+ * 要人看的是哪几处的指纹：人看过了的同一批不再提一次，数目碰巧一样的另一批要提。
+ * 不含行号，别处的改动把它挤下去几行还是同一处；掺了会话编号，外人没法拿猜的代码去对。
+ */
+export function markOf(report: CheckReport, session: string): string {
+	const r = report.result;
+	const spots = [...tampered(report), ...(r?.missed ?? [])].map((m) => ["kind" in m ? m.kind : "", m.path, m.from, m.to].join("\0"));
+	const files = [...(r?.unreached ?? []), ...(r?.idle ?? [])];
+	return createHash("sha256").update(JSON.stringify([session, r?.old ?? "", r?.regressed === true, report.drifted ?? [], spots.sort(), files.sort()])).digest("hex").slice(0, 32);
+}
+
 /** 这一轮收工的结论，和当时对人说的那一行 */
-interface Turned { outcome: Outcome; summary?: string }
+interface Turned { outcome: Outcome; summary?: string; /** 见 markOf */ mark?: string }
 
 async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean, soft: boolean, turned: (turn: Turned) => void = () => {}): Promise<Said> {
 	// TNA 自己派出去的 agent 另有一套完整的验证
@@ -119,13 +131,13 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 	const session = typeof input.session_id === "string" ? input.session_id : "";
 	const stuck = input.stop_hook_active === true;
 	const followup = stuck && sentBack(root, session);
-	const log = (tree: string, found: ReturnType<typeof judge>, summary?: string) => {
+	const log = (tree: string, found: ReturnType<typeof judge>, about?: CheckReport) => {
 		if (!found && !followup) return;
 		let { outcome, reason } = found ?? { outcome: "not_checked" as const, reason: "没有可查的改动" };
 		if (stuck && outcome === "sent_back") outcome = "needs_you";
 		if (followup && outcome === "clean") outcome = "fixed";
 		logTurn(root, { session, tree, outcome, ...(reason ? { reason } : {}), ...(followup ? { followup: true as const } : {}) });
-		turned({ outcome, ...(summary ? { summary } : {}) });
+		turned({ outcome, ...(about ? { summary: verdict(about).text, mark: markOf(about, session) } : {}) });
 	};
 	const seen = readSeen(root);
 	const head = git(root, "rev-parse", "HEAD")!;
@@ -144,7 +156,7 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 			if (!stuck && seen.manual && seen.report?.base === base) report = seen.report;
 			else {
 				remember(root, { ...seen, head });
-				if (followup && seen.report) log(report.tree, judge(seen.report, strict, soft), verdict(seen.report).text);
+				if (followup && seen.report) log(report.tree, judge(seen.report, strict, soft), seen.report);
 				// 被拦下之后只作了解释、没有改：人得知道还剩什么
 				return stuck && seen.report && sendBack(seen.report, strict, soft) ? left : undefined;
 			}
@@ -152,7 +164,7 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 		const r = report.result;
 		const noCommand = !r && report.diff?.length === 0 ? NO_COMMAND : undefined;
 		remember(root, { head, tree: report.tree, report, ...(noCommand ? { problem: noCommand } : {}) });
-		log(report.tree, judge(report, strict, soft), r || report.diff ? verdict(report).text : undefined);
+		log(report.tree, judge(report, strict, soft), r || report.diff ? report : undefined);
 		// 同一个毛病不必每一轮都说
 		if (noCommand) return seen.problem === noCommand ? undefined : tell(ts(`没有查成：${noCommand}`));
 		if (!r && !report.diff) return undefined;
