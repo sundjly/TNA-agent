@@ -107,6 +107,27 @@ jobs:
       - name: Test
         run: node --test --test-shard=${{ matrix.shard }}/6 --test-timeout=600000 --test-reporter=spec "tests/**/*.test.ts"
 
+  # 用仓库自己的 tna check 查这个 PR：测试有没有被改松来换绿灯，哪些新写的行没有测试盯着。
+  # 只标出来，不拦合并；想拦就给脚本加 --fail
+  self-check:
+    name: tna check (this PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          # 要和目标分支比，浅克隆里找不到分叉点
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: node scripts/pi-env-patch.ts apply
+      - run: node scripts/self-check.ts
+
   web:
     name: web (browser)
     runs-on: ubuntu-24.04
