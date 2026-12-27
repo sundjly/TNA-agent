@@ -9,6 +9,7 @@ import { SERVER_REVIEW_EN, UI_REVIEW_EN } from "./locale-review-en.js";
 
 /** 界面自己的文案 */
 export const UI_EN = {
+	"{0}，没连着": "{0}, not connected",
 	"两条都对时，后写那条只适用于哪里（可不填）": "If both are right, where does the newer one apply? (optional)", "这次同时带上了两条可能矛盾的记忆：「{0}」与「{1}」。": "This run was given two memories that may contradict each other: \"{0}\" and \"{1}\".", "去选一条": "Choose one",
 	"追回": "Recall", "原来就错了，还是从今以后不适用？": "Was it wrong all along, or does it just not apply from now on?", "请选一个": "Choose one", "原来就是错的：追查用过它的任务": "It was wrong: trace the tasks that used it", "以后不适用：过去做完的不动": "Not from now on: leave finished work alone", "先选一下：原来就错，还是以后不适用": "First choose: was it wrong, or does it just no longer apply?", "仍然没问题": "Still fine", "已开修复任务": "Fix task opened", "带着更正重跑": "Rerun with the correction", "agent 读过或说用过": "The agent opened it or says it used it", "装过，没有用过的迹象": "In context, no sign of use", "经由学到的记忆传过来": "Reached through a learned memory", "{0} 验收于 {1}": "Accepted by {0}, {1}", "{0} · {1} · {2}": "{0} · {1} · {2}", "看修复任务": "See the fix task", "开修复任务": "Open a fix task", "一个任务逃逸了缺陷": "A task let a defect escape", "一条记忆被指出是错的": "A memory was reported as wrong", "一条记忆不再适用": "A memory no longer applies", "只追了 {0} 层，再往后的没有查。": "Followed {0} {0|level|levels} only; nothing beyond that was checked.", "没有你能看到的受影响任务。": "No affected tasks that you can see.", "另有 {0} 个任务你看不到。": "{0} more {0|task|tasks} you can't see.", "从这些任务里学到的记忆": "Memories learned from these tasks", "已退回待确认": "Back to needs review", "请看一眼": "Please check", "另有 {0} 条你看不到。": "{0} more you can't see.", "去记忆库处理": "Handle them in Memory", "那个任务里作过的决定": "Decisions made in that task", "靠这些任务攒出来的自动验收授权": "Auto-accept grants earned with these tasks", "去驾驶舱决定要不要收回": "Decide in the Cockpit whether to withdraw",
 	"这个登录链接已经失效，请重新运行 tna。": "This sign-in link no longer works. Run tna again.",
@@ -289,6 +290,29 @@ export const UI_EN = {
 
 /** 服务端生成的文案：错误、风险原因、收件箱标题、事件说明。键要和 src/tna 里的原文一致，句式里的 {n} 可以是任何内容 */
 export const SERVER_EN = {
+	// 接入的机器（tna runner）
+	"这台机器上没有能用的 agent": "This machine has no usable agent", "{0} 不再接活了": "{0} stopped taking work",
+	"这台机器还没有接进来，先报到": "This machine isn't connected yet; it has to register first",
+	"{0} 上的运行不见了（那边重启过）": "The run on {0} is gone (the runner there was restarted)",
+	"没有这次运行，或者它已经结束了": "No such run, or it has already ended",
+	"没能把工作区给 {0}：{1}": "Couldn't send the workspace to {0}: {1}", "没能把 {0} 上的改动收回来：{1}": "Couldn't bring the changes back from {0}: {1}",
+	"记录运行失败：{0}": "Couldn't record the run: {0}",
+	"{0} 没连着：在那台机器上运行 tna runner，再重试": "{0} isn't connected. Run tna runner on that machine, then retry",
+	"{0} 断开了": "{0} disconnected", "等 {0} 连上来": "Waiting for {0} to connect",
+	"这次运行已经派出去了": "This run has already been handed out", "没有这个接入的 agent：{0}": "No such connected agent: {0}",
+	"{0} 不是这个团队接进来的": "{0} was connected by a different team", "运行已经结束": "The run has already ended",
+	"接入的机器不跑验收命令": "Connected machines don't run acceptance commands", "改动从这台的工作区里看": "Changes are read from the workspace on this machine",
+	"建不出同步用的仓库：{0}": "Couldn't create the repository used for syncing: {0}",
+	"工作区有 {0} MB，超过接入的机器一次能同步的 {1} MB": "The workspace is {0} MB, over the {1} MB a connected machine can sync at once",
+	"提交 id 不合法": "Invalid commit id", "同步的内容过大": "The synced content is too large",
+	"同步的内容和报上来的提交对不上": "The synced content doesn't match the commit that was reported",
+	"同步的内容接不上这边的记录": "The synced content doesn't follow from what this side has",
+	"不是提交 id": "is not a commit id", "只能是小写字母、数字和 -，最长 24": "may only contain lowercase letters, digits and -, up to 24 characters",
+	"不认识的步骤": "is not a known step", "不认识的事件": "is not a known event", "不认识的结果": "is not a known outcome",
+	"这个 TNA 没有配置本机 agent，接不了别的机器": "This TNA has no local agents configured, so other machines can't connect to it",
+	"只有管理员能把机器接进来": "Only an admin can connect a machine",
+	"{0} 上的 tna runner 停了": "tna runner on {0} was stopped", "{0} 上的工作区没了，重开时从头同步": "The workspace on {0} is gone; the next run syncs it from scratch",
+	"{0} 没能把改动交回去：{1}": "{0} couldn't hand its changes back: {1}",
 	"你自己开的会话收工了：它改了测试的期望，要你看一眼": "A session you opened yourself has stopped: it changed what the tests expect, and needs a look from you",
 	"你自己开的会话收工了：有改动没有测试看着": "A session you opened yourself has stopped: some of its changes have no test watching them",
 	"没有这条会话记录，或者已经看过了": "No such session note, or it has already been marked seen",

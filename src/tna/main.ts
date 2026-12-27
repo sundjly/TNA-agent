@@ -8,6 +8,7 @@ import { AuditLog } from "../audit/log.ts";
 import { JwtAuthenticator, RemoteJwks } from "../gateway/auth.ts";
 import type { RunTool } from "./agents/bridge.ts";
 import { AgentExecutor } from "./agents/executor.ts";
+import { RunnerHub } from "./agents/runner-hub.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
 import { Boxes } from "./agents/sandbox.ts";
 import { type AuthConfig, createDevices, createTnaServer } from "./api/server.ts";
@@ -54,11 +55,16 @@ interface ExecutorPort { port: Executor; git: WorkspaceGit }
 /** 网关执行端：独当一面，或作为列表里的一个 agent */
 type GatewayPort = Executor & { close(): Promise<void> };
 
-function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[], boxes: Boxes | undefined, gateway: GatewayPort | undefined): ExecutorPort {
+function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[], boxes: Boxes | undefined, gateway: GatewayPort | undefined): ExecutorPort & { runners: RunnerHub } {
 	mkdirSync(dirname(agents.auditFile), { recursive: true });
 	const audit = AuditLog.open(agents.auditFile);
 	closers.push(() => audit.close());
+	// 别的机器接进来的 agent：工作区、复查、验收都还在这台上，所以和本机执行端共用一份
+	const runners: RunnerHub = new RunnerHub({
+		stateDir: join(agents.stateDir ?? `${agents.workspaceRoot}.tna-state`, "runner-hub"), workspaceRoot: agents.workspaceRoot, repos: config.repos, git: () => executor.git,
+	});
 	const executor = new AgentExecutor({
+		runners,
 		agents: agents.list, defaultAgent: agents.default, policy: config.policy, repos: config.repos, audit,
 		workspaceRoot: agents.workspaceRoot, approvalTimeoutMs: agents.approvalTimeoutMs, stallTimeoutMs: agents.stallTimeoutMs, web: agents.web,
 		tools: (spec) => tools(spec.runId),
@@ -66,7 +72,7 @@ function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agent
 		...(gateway ? { remotes: { [GATEWAY_AGENT]: gateway } } : {}),
 	});
 	closers.push(() => executor.close());
-	return { port: executor, git: executor.git };
+	return { port: executor, git: executor.git, runners };
 }
 
 /** 网关的依赖只在用到时加载：本机 agent 模式不需要装它们 */
@@ -116,7 +122,9 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 		const boxes = agents?.sandbox ? new Boxes(join(agents.stateDir ?? `${agents.workspaceRoot}.tna-state`, "boxes")) : undefined;
 		const gateway = config.gateway && await gatewayPort(config, config.gateway);
 		if (gateway) closers.push(() => gateway.port.close());
-		const { port, git } = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId), boxes, gateway?.port) : gateway!;
+		const local = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId), boxes, gateway?.port) : undefined;
+		const { port, git } = local ?? gateway!;
+		const runners = local?.runners;
 		const client = (source: ModelSource) => {
 			if (!("agent" in source)) return new OpenAiModelClient(source);
 			return new AgentModelClient(agents!.list.find((a) => a.id === source.agent)!, source.model);
@@ -125,16 +133,20 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 		const previews = new LivePreviews(evidence, config.previews);
 		closers.push(() => previews.close());
 		const { drafter, attribution, approvals, verifier } = config.models;
-		const catalog = agents && {
+		const fixed = agents && [
+			...agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })).map((a, i) => {
+				// 改过设置来源或精简启动的 Claude Code 未必读 CLAUDE.md，当作它什么都不自己读
+				const { kind, args } = agents.list[i]!;
+				return args.some((x) => x === "--bare" || x.startsWith("--setting-sources")) ? a : { ...a, kind };
+			}),
+			...(config.gateway ? [{ id: GATEWAY_AGENT, name: config.gateway.name, ...(config.gateway.model ? { model: config.gateway.model } : {}), remote: true }] : []),
+		];
+		// 接进来的机器随时来去：每次读名单都现算。和本机配置同名的不列（以本机的为准）
+		const catalog = agents && fixed && {
 			default: agents.default,
-			list: [
-				...agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })).map((a, i) => {
-					// 改过设置来源或精简启动的 Claude Code 未必读 CLAUDE.md，当作它什么都不自己读
-					const { kind, args } = agents.list[i]!;
-					return args.some((x) => x === "--bare" || x.startsWith("--setting-sources")) ? a : { ...a, kind };
-				}),
-				...(config.gateway ? [{ id: GATEWAY_AGENT, name: config.gateway.name, ...(config.gateway.model ? { model: config.gateway.model } : {}), remote: true }] : []),
-			],
+			get list() {
+				return [...fixed, ...runners!.catalog().filter((a) => !fixed.some((b) => b.id === a.id))];
+			},
 		};
 		const app: TnaApp = createTna({
 			db,
@@ -198,6 +210,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			enterprise: config.enterprise,
 			log,
 			review: { workspace: (ctx, id) => app.workspace(ctx, id), workspacePath: (ref) => evidence.workspacePath(ref), previews, push },
+			...(runners ? { runners } : {}),
 		});
 		await app.start();
 		integrations.start();

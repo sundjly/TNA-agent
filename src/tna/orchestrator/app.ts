@@ -451,7 +451,7 @@ export class TnaApp implements TnaCommands {
 
 	agents(): ReturnType<TnaCommands["agents"]> {
 		const { agents } = this.#core.settings;
-		return (agents?.list ?? []).map(({ id, name, model, models }) => ({ id, name, ...(model ? { model } : {}), ...(models?.length ? { models } : {}), default: id === agents!.default }));
+		return (agents?.list ?? []).map(({ id, name, model, models, offline }) => ({ id, name, ...(model ? { model } : {}), ...(models?.length ? { models } : {}), default: id === agents!.default, ...(offline ? { offline: true } : {}) }));
 	}
 
 	#executor(choice: ExecutorChoice): ExecutorChoice {

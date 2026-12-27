@@ -7,6 +7,7 @@ import { type Document, isMap, isSeq, parseDocument, stringify } from "yaml";
 import { ts } from "../../../web/tna/i18n.js";
 import type { Tuning } from "../agents/pi-keys.ts";
 import type { DetectedAgent } from "../agents/detect.ts";
+import type { AgentConfig } from "../agents/types.ts";
 import type { DetectedPreview, DetectedProject } from "./project.ts";
 
 export const TOKEN_ENV = "TNA_LOCAL_TOKEN";
@@ -48,6 +49,9 @@ const HEADER = `# TNA 本机配置，改完重启生效。
 
 /** Claude 分得清快慢强弱，其余 agent 用各自登录时选好的模型 */
 const TUNING: Record<string, object> = { claude: { model: "sonnet", fastModel: "haiku", planModel: "opus", models: ["opus", "haiku"] } };
+
+/** 不经配置文件直接用（`tna runner`）：和写进配置再读出来的是同一份；pi 要密钥文件，不在这里 */
+export const agentConfigOf = (a: DetectedAgent): AgentConfig => ({ id: a.id, name: a.name, kind: a.kind, command: a.path, args: a.args, passEnv: [], env: {}, ...TUNING[a.id] });
 
 /** 写进配置的样子 */
 function agentNode(a: DetectedAgent): object {

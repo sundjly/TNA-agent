@@ -443,3 +443,18 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 **独立端口。** 本机模式的主端口始终只听回环，共享令牌只在那里有效。打开手机访问后另开一个端口（首次选定后不变）：只认设备凭证，只接受内网、链路本地与 Tailscale（`100.64.0.0/10`）来源，Host 只认内网 IP、`.local`、单段主机名、`*.ts.net` 与配置的公开地址；没有 `/hooks`、`/mcp`、`/auth/cli`。`proxy` 模式只听回环，由 `tailscale serve` 或自己的反向代理接入。`relay` 模式不开端口，只经中转。应用的接口在局域网里也走加密隧道，内嵌的网页界面仍是明文 http，见 [relay.md](relay.md#谁看得到什么)。
 
 **手机应用的推送。** 每台手机自己开，经 Expo 转给苹果和谷歌，这条路没有端到端加密，缺省只含类别、任务编号、待办数和服务器编号；`push.includeTitle: true` 才带标题，`push.mobileApp: false` 整个关掉。
+
+## 15. 接入的机器
+
+`tna runner` 自己用的接口：别的机器上的 agent 连过来领活。只限管理员；访问令牌用不了（领到的活里有提示词和整份工作区）。同一个人的同一台设备算同一台机器。没配本机 agent 的部署一律 503。
+
+| 方法与路径 | 请求 | 响应 |
+|---|---|---|
+| `POST /runners/hello` | `{ machine, agents: { id, name, kind, model?, planModel?, models? }[] }`；`id` 是那台机器上的名字（小写字母、数字、`-`） | `{ runner, agents: { id, name }[], pollMs }`；`agents[].id` 是它们在名单里的编号（`<id>-at-<runner>`）。重复报到只更新 |
+| `POST /runners/poll` | `{ running: string[] }`：那边正在跑的运行编号 | 长轮询，最多挂 20 秒：`{ jobs, commands, release, gone }`。`jobs` 是新派的活（`runId`、`sessionRef`、`repo`、`prompt`、`agent`、`setup?` 等）；`commands` 是 `{ runId, kind: "abort" }` 或 `{ runId, kind: "approval", approvalId, allow, actor }`；`release` 是可以删掉工作区的会话；`gone` 是这边已经不认的运行。名单里没有这台机器时 404，重新报到 |
+| `POST /runners/runs/:runId/workspace` | `{ have? }`：那边手上这个会话最新的提交 | `{ commit, base?, bundle }`：工作区现在的内容。`bundle` 是 base64 的 git bundle；有 `base` 时只含它之后的部分 |
+| `POST /runners/runs/:runId/events` | `{ seq, events }`：`seq` 是这一批第一条的序号，重发的部分不会记两遍。事件有 `usage`、`command`、`denied`、`approval`、`progress`、`effect`、`step` | `{}`；`{ gone: true }` = 这次运行这边不认了，停下；`{ retry: true }` = 这边刚重启，过一会儿再发 |
+| `POST /runners/runs/:runId/result` | `{ outcome, workspace?: { base?, commit, bundle } }`；`outcome` 是 `completed`（带 `finalText`）、`aborted`、`lost` 或 `failed`（带 `reason`） | 同上。改动先收进这边的工作区再记结果；收不进来按失败记 |
+| `POST /runners/leave` | — | `{ left }`：从名单里拿掉，手上的活算丢了 |
+
+`GET /me` 的 `agents` 里，接入的 agent 那台机器没连着时带 `offline: true`。

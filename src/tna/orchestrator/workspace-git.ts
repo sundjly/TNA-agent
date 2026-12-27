@@ -204,6 +204,8 @@ export interface Snapshot {
 	/** 把一个提交连同它需要的对象放进 dir 这个新的裸仓库（refs/tna/base） */
 	export(commit: string, dir: string): Promise<void>;
 	push(commit: string, branch: string): Promise<void>;
+	/** 把快照内容连同对象放进 dir 这个独立的裸仓库（已经建好），返回内容的树 id：给接入的机器来回同步用 */
+	keep(dir: string): Promise<string>;
 	/** 远端分支当前内容的树 id */
 	remoteTree(branch: string): Promise<string>;
 	/** 把这些文件恢复成起点的样子（起点没有的就删掉）；只改工作区，不影响已经算好的 diff */
@@ -369,6 +371,13 @@ export class WorkspaceGit {
 					await shell.writeAlternates(join(dir, "objects/info/alternates"), objects);
 					await git(["update-ref", "refs/tna/base", commit], bare);
 					await git(["-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", gitDir, "+refs/tna/base:refs/tna/base"], { GIT_DIR: dir });
+				},
+				keep: async (dir) => {
+					if (!objects) throw new TnaError("unavailable", NO_RELAY);
+					const epoch = { GIT_AUTHOR_NAME: "TNA", GIT_AUTHOR_EMAIL: "tna@localhost", GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_NAME: "TNA", GIT_COMMITTER_EMAIL: "tna@localhost", GIT_COMMITTER_DATE: "@0 +0000" };
+					await git(["update-ref", "refs/tna/keep", await git(["commit-tree", tree, "-m", "tna sync"], { ...bare, ...epoch })], bare);
+					await git(["-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", gitDir, "+refs/tna/keep:refs/tna/kept"], { GIT_DIR: dir });
+					return tree;
 				},
 				push: async (commit, branch) => {
 					const dest = source ?? record.originUrl;

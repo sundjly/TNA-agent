@@ -17,6 +17,7 @@ import { AdminAudit } from "../enterprise/audit.ts";
 import { Enterprise, type EnterpriseOptions } from "../enterprise/index.ts";
 import { looksLikeToken, TOKEN_ROUTES } from "../enterprise/tokens.ts";
 import { handleRpc, SUPPORTED_PROTOCOLS, ToolError } from "../mcp/server.ts";
+import { type RunnerPort, runnerRoutes } from "./routes-runners.ts";
 import { errorBody, HttpError, notFound, parseJson, readBody, Reply, requireJsonType, sendJson } from "./http.ts";
 import { type ApiRequest, type Idempotent, matchPath, type Route } from "./router.ts";
 import { memoryQuality } from "./metrics/collect.ts";
@@ -77,6 +78,8 @@ export interface TnaServerOptions {
 	review?: ReviewServices;
 	/** 与推送共用一份；缺省自建 */
 	devices?: Devices;
+	/** 别的机器接进来干活；没配本机 agent 就没有 */
+	runners?: RunnerPort;
 }
 
 export interface TnaServer {
@@ -124,6 +127,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...integrationRoutes(options.integrations),
 		...reviewRoutes(app, db, options.review, pages),
 		...deviceRoutes(app, devices, remote),
+		...runnerRoutes(app, options.runners, Math.min(20_000, handlerMs / 2)),
 		...sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller), (r) => (r.caller.sid === undefined ? undefined : gate.oidc?.logoutUrl(r.caller.sid)), (r, challenge) => gate.grantCli(r.caller, challenge)),
 	];
 	const routes = learning ? withCalibration(base, learning.calibration, now) : base;

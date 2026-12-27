@@ -475,6 +475,7 @@ const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; m
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
 	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, tonight: { people: { type: "string" }, fixes: { type: "string" }, usd: { type: "string" }, model: { type: "string" } }, morning: { open: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
+	runner: { leave: { type: "boolean" }, name: { type: "string" } },
 };
 
 /** 退出码：0 没有问题，1 有要回头看的，2 没有查成 */
@@ -856,6 +857,38 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			const { relay } = await new Client({ url: await localUrl(home), where: "local" }, home).json("POST", "/remote/relay", { body: { url, key } }) as { relay: { state: string; error?: string } };
 			say(relay.state === "online" ? "这台电脑已经连上它。运行 tna device pair 配对手机，在哪都能用。" : "这台电脑会自己接着连它：新地址要过一两分钟才生效。用 tna remote 查看，连上后运行 tna device pair 配对手机。");
 			return 0;
+		}
+		case "runner": {
+			// 只接到登录的那台：本机的 TNA 直接用本机的 agent，用不着这个
+			const target = targetOf(home, {}, () => "");
+			if (target.where !== "team") throw new UsageError("先登录常开的那台 TNA：到它上面运行 tna device pair，再在这里运行 tna login <https 地址> --pair <配对码>");
+			const client = new Client(target, home);
+			if (globals.leave === true) {
+				const { left } = await client.json("POST", "/runners/leave") as { left: boolean };
+				return say(left ? "这台机器不再接活了，已经从可选的 agent 里拿掉" : "这台机器本来就没有接进去"), 0;
+			}
+			const [{ runRunner }, { detectAgents }, { agentConfigOf }, { PolicyEngine }, { hostname }] = await Promise.all([import("./cli/runner.ts"), import("./agents/detect.ts"), import("./cli/home.ts"), import("../policy/engine.ts"), import("node:os")]);
+			// pi 用的是存在本机的模型密钥，不经这条路
+			const found = (await detectAgents()).filter((a) => !a.pi);
+			const usable = found.filter((a) => !a.outdated && a.signedIn !== false);
+			for (const a of found) if (!usable.includes(a)) say(a.outdated ? `${a.name} 版本太旧（${a.version}，至少要 ${a.minVersion}），不接` : `${a.name} 还没登录（${a.loginHint}），不接`);
+			if (!usable.length) throw new UsageError("这台机器上没有装好并登录的 agent（Claude Code、Codex、OpenCode、Gemini CLI、Goose 都行）");
+			const stop = new AbortController();
+			const onSignal = () => stop.abort();
+			process.once("SIGINT", onSignal);
+			process.once("SIGTERM", onSignal);
+			say(`正在接入 ${new URL(target.url).host}`);
+			try {
+				await runRunner({
+					call: (path, body, signal) => client.json("POST", path, { ...(body === undefined ? {} : { body }), ...(signal ? { signal } : {}) }),
+					dir: join(home.dir, "runner"), machine: String(globals.name ?? hostname()).slice(0, 64) || "machine", agents: usable.map(agentConfigOf),
+					policy: PolicyEngine.fromYaml(readFileSync(join(import.meta.dirname, "../../config/policy.yaml"), "utf8")), say, signal: stop.signal,
+				});
+			} finally {
+				process.off("SIGINT", onSignal);
+				process.off("SIGTERM", onSignal);
+			}
+			return say("已断开。这台机器还留在可选的 agent 里，派给它的活要等它再连上；不想留着：tna runner --leave"), 0;
 		}
 		case "logout": return forgetRemote(home), say("已回到本机"), 0;
 		case "login": {
