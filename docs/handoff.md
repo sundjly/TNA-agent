@@ -16,6 +16,8 @@ Node ≥22.19，git；不再需要全局 pi。零凭据 demo 使用 mock-model�
 
 ## 铁律与读代码顺序
 
+给 agent 的规则入口在根目录 [`AGENTS.md`](../AGENTS.md)：每条规则配了守卫测试，新规则加在那里。本节和下面两节是它的背景与细节。事故复盘按故障模式写在 [`postmortem/`](postmortem/README.md)，下面「会咬人的坑」这张表原样保留，不回填。
+
 1. `src/protocol/types.ts`：纯自有 v2 类型；客户端消费 snapshot + 增量，不再 replay/gap/resume。
 2. `config/policy.yaml`：策略唯一事实来源。bash 路径规则不生效，命令黑名单不是安全边界；read 仍豁免 deny_paths/审批，但凭据文件已被 `deny_reads` 默认拒绝（B1；多硬链接常规文件读写保守拒），出站 DLP 生产默认 block（B3）。
 3. `src/runtime/harness-host.ts`：SQLite、懒打开/resume、选中 perimeter 扩展的运行时断言。所有 durable 依赖只在 runtime 与 translate。
@@ -77,7 +79,7 @@ Node ≥22.19，git；不再需要全局 pi。零凭据 demo 使用 mock-model�
 
 ## 流程约定
 
-实现 → subagent review → 修复 → 验证 → commit。历史 F13 未 review 与 F19 reviewer 改坏源文件的事实保留在 review-log，不改写历史。与已知绿灯矛盾的 review 先核对工作区，再核对结论，但不能因此忽略守卫缺口。
+实现 → subagent review → 修复 → 验证 → commit（[`AGENTS.md`](../AGENTS.md) 规则 P1、P2）。历史 F13 未 review 与 F19 reviewer 改坏源文件的事实保留在 review-log，不改写历史。与已知绿灯矛盾的 review 先核对工作区，再核对结论，但不能因此忽略守卫缺口。
 
 ## 企业化交接规格（对照 Paseo）
 

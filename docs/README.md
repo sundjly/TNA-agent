@@ -6,6 +6,8 @@
 
 | 文档 | 内容 |
 |---|---|
+| [../AGENTS.md](../AGENTS.md) | 改这个仓库的规则入口：北极星、每条规则的出处与守卫测试 |
+| [postmortem/](postmortem/README.md) | 事故复盘，按故障模式写；模板与编号规则 |
 | [handoff.md](handoff.md) | 企业化规格、铁律、阶段 S0–S7 与 P0 检查单 |
 | [durable-rearchitecture.md](durable-rearchitecture.md) | Pi Durable 重构规格与 §9 实现记录 |
 | [review-log.md](review-log.md) | F1–F19 及 Durable 重构阶段的评审记录 |
