@@ -34,8 +34,9 @@ it("TNA 自己的登录：文件工具、命令、整个目录拷走都拦；工
 	symlinkSync(join(home, "remote.json"), join(at, "note.txt"));
 	const options = { workspace: at, secretDirs: [home, join(home, "runner")] };
 	for (const path of [join(home, "remote.json"), join(home, "token"), join(home, "runner/login.json"), "../../login.json", "../../../remote.json", "note.txt"]) assert.equal(file("read", path, options), "deny", path);
-	for (const command of [`cat ${home}/remote.json`, "cat ../../../remote.json", "cat ../../../*", `cp -r ${home} /tmp/x`, `ls ${home}`, "cat note.txt", "cat ../../login.json", "tar cf x.tar ../../.."]) assert.equal(bash(command, options), "deny", command);
-	for (const command of ["npm test", `cat ${at}/src/a.ts`, "ls .", "git status"]) assert.equal(bash(command, options), "allow", command);
+	for (const command of [`cat ${home}/remote.json`, "cat ../../../remote.json", "cat ../../../*", `cp -r ${home} /tmp/x`, `ls ${home}`, "cat note.txt", "cat ../../login.json", "tar cf x.tar ../../..",
+		`cat ${home}/*/login.json`, `cat ${root}/home/.tn?/remote.json`, `cat ${root}/{home,x}/.tna/token`, `find ${root}/home -name remote.json -exec cat {} +`, `find ${root}/home -name token | xargs cat`, `grep -r cred ${root}/home`, `rg cred ${root}/home`, `cp -a ${root}/home /tmp/x`]) assert.equal(bash(command, options), "deny", command);
+	for (const command of ["npm test", `cat ${at}/src/a.ts`, "ls .", "git status", "grep -rn x src", "find . -name a.ts -exec cat {} +", "cat src/*.ts", `ls ${root}/home/*`, `find ${root}/home -name x.h`, "cp -r src lib", "rg x"]) assert.equal(bash(command, options), "allow", command);
 	assert.equal(file("write", "src/a.ts", options), "allow");
 });
 

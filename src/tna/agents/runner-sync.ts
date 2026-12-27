@@ -6,7 +6,7 @@
  * 传的是 git bundle，只带对方没有的那部分；对方丢了记录就从头给一份。
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TnaError } from "../db.ts";
 import { hostGit } from "../orchestrator/workspace-git.ts";
@@ -18,6 +18,18 @@ export const MAX_HISTORY_BYTES = 2 * 1024 * 1024 * 1024;
 export const SHA = /^[0-9a-f]{40,64}$/;
 /** 内容相同、父提交相同就是同一个提交：重发不会多出一个 */
 const EPOCH = { GIT_AUTHOR_NAME: "TNA", GIT_AUTHOR_EMAIL: "tna@localhost", GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_NAME: "TNA", GIT_COMMITTER_EMAIL: "tna@localhost", GIT_COMMITTER_DATE: "@0 +0000" };
+
+/** 开头不是 bundle 的不碰：git fetch 遇到 `gitdir: …` 这样的文件会跟过去，取的就成了这台机器上另一个仓库 */
+function onlyBundle(file: string): void {
+	const head = Buffer.alloc(16);
+	const fd = openSync(file, "r");
+	try {
+		readSync(fd, head, 0, 16, 0);
+	} finally {
+		closeSync(fd);
+	}
+	if (!/^# v[23] git bundle\n$/.test(head.toString("latin1"))) throw new TnaError("invalid_input", "同步的内容不是 git bundle");
+}
 
 export class SyncRepo {
 	readonly dir: string;
@@ -84,6 +96,7 @@ export class SyncRepo {
 		const file = given ? bundle : join(this.dir, `in-${randomBytes(6).toString("hex")}.bundle`);
 		try {
 			if (!given) writeFileSync(file, bundle, { mode: 0o600 });
+			onlyBundle(file);
 			// 树里带 .git、.. 的条目由 checkout 里的 read-tree 拒掉。fsckObjects 只是多一层：不少版本的 git 从 bundle 取对象时不理它
 			await this.#git(["-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", file, "+refs/tna/out:refs/tna/in"]);
 			if (await this.#git(["rev-parse", "refs/tna/in"]) !== commit) throw new TnaError("invalid_input", "同步的内容和报上来的提交对不上");
@@ -111,6 +124,7 @@ export class SyncRepo {
 	 */
 	async receive(file: string, commit: string): Promise<void> {
 		if (!SHA.test(commit)) throw new TnaError("invalid_input", "提交 id 不合法");
+		onlyBundle(file);
 		await this.#git(["-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", file, `+refs/tna/base:refs/tna/base/${commit}`]);
 		if (await this.#git(["rev-parse", `refs/tna/base/${commit}`]) !== commit) throw new TnaError("invalid_input", "同步的内容和报上来的提交对不上");
 	}

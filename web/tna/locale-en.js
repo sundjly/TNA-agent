@@ -297,6 +297,7 @@ export const SERVER_EN = {
 	"这份凭证只能领活和交活，别的事请在自己登录的地方做": "This credential can only take work and hand it back. Do anything else where you are signed in yourself",
 	"有一步要人批，但没能送到人那里：{0}": "A step needed approval but couldn't be delivered to anyone: {0}",
 	"命令共 {0} 字，这里只显示开头 {1} 字，剩下的到那台机器上看：{2}": "The command is {0} characters long and only the first {1} are shown; read the rest on that machine: {2}",
+	"同步的内容不是 git bundle": "The synced content is not a git bundle",
 	"没有说明原因": "No reason was given",
 	"{0} 上没有 {1}，或者派来的编号不合法": "{0} doesn't have {1}, or the ids it was sent are invalid",
 	"这台机器上没有能用的 agent": "This machine has no usable agent", "{0} 不再接活了": "{0} stopped taking work",

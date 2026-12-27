@@ -154,6 +154,27 @@ describe("交结果", () => {
 		assert.equal(files.length, outcome.kind === "completed" ? 60 : 0, outcome.kind);
 	});
 
+	it("传来的不是 git bundle：不收，指向这台机器上别的仓库的也一样", async () => {
+		const x = await setup();
+		const e = await rogue(x);
+		const run = x.side.executor.start(spec("r1", [], { agent: e.agent }), recorder().hooks);
+		await e.take("r1");
+		const elsewhere = join(x.dir, "elsewhere");
+		mkdirSync(elsewhere);
+		git(elsewhere, "init", "-q");
+		writeFileSync(join(elsewhere, "s.txt"), "机密\n");
+		git(elsewhere, "add", "-A");
+		git(elsewhere, "commit", "-qm", "x");
+		const commit = git(elsewhere, "rev-parse", "HEAD");
+		git(elsewhere, "update-ref", "refs/tna/out", commit);
+		const fake = Buffer.from(`gitdir: ${elsewhere}/.git\n`);
+		assert.deepEqual(await e.post("/runners/runs/r1/upload", { commit, offset: 0, data: fake.toString("base64") }), { size: fake.length });
+		assert.deepEqual(await e.post("/runners/runs/r1/result", { outcome: done, workspace: { commit, size: fake.length } }), { rejected: true });
+		const outcome = await run.result;
+		assert.match(outcome.kind === "failed" ? outcome.reason : "", /不是 git bundle/);
+		assert.equal(existsSync(join(x.workspace, "s.txt")), false);
+	});
+
 	it("只出计划的运行交回来的改动不收", async () => {
 		const x = await setup();
 		const e = await rogue(x);
