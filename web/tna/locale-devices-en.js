@@ -1,6 +1,6 @@
 /** 手机与设备：设置、配对页、服务端提示的英文 */
 export const UI_DEVICES_EN = {
-	"iPhone 或 iPad": "iPhone or iPad", "安卓手机": "Android phone", "Windows 电脑": "Windows computer", "Linux 电脑": "Linux computer", "手机浏览器": "Browser",
+	"iPhone 或 iPad": "iPhone or iPad", "安卓手机": "Android phone", "Windows 电脑": "Windows computer", "Linux 电脑": "Linux computer", "另一台电脑的命令行": "Command line on another computer", "手机浏览器": "Browser",
 	"局域网": "Local network", "公开地址": "Public address",
 	"手机与设备": "Phones and devices", "让手机连到这台电脑": "Let phones reach this computer", "只接受配对过的设备。这台电脑睡着时连不上": "Only paired devices can connect. They can't connect while this computer is asleep",
 	"在外面也要用": "Use it away from home", "用 Tailscale 或自己的域名": "Use Tailscale or your own domain", "两边都装上 Tailscale 就行，同一条配对在家里和外面都能用。": "Install Tailscale on both ends. One pairing then works at home and away.",

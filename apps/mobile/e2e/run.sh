@@ -21,6 +21,8 @@ if [ "$platform" = android ]; then
 		for app in $stuck; do adb shell am force-stop "$app"; done
 		sleep 3
 	done
+	# 默认的缓冲太小，走完一遍早先的就被冲掉了；断线还是闪退要靠它分辨
+	adb logcat -G 16M || true
 	adb install -r "$package"
 	for port in $(stand ports "$dir"); do adb reverse "tcp:$port" "tcp:$port"; done
 else
@@ -28,6 +30,19 @@ else
 fi
 link=$(stand link "$dir")
 cd "$shots"
+# 模拟器断线了：换一台新的测试台，应用重装，从头再走一遍，只一次。走到一半的配对和批准接不回去，不能只重试那一步
+again() {
+	echo "::warning::模拟器断线，不是应用的问题：从头再走一遍（e2e/dropped.ts）"
+	stand down "$dir" || true
+	trap - EXIT
+	timeout 120 adb wait-for-device
+	timeout 120 adb shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done'
+	adb reverse --remove-all || true
+	for app in io.github.sundjly.tna dev.mobile.maestro dev.mobile.maestro.test; do adb uninstall "$app" > /dev/null 2>&1 || true; done
+	# 第一遍的日志留着：断线的原因还没找到
+	rm -rf "$shots/dropped" && mkdir "$shots/dropped" && mv "$shots/debug" "$shots/logcat.txt" "$shots/dropped/"
+	E2E_AGAIN=1 exec "$here/run.sh" "$platform" "$package" "$shots"
+}
 flow() {
 	maestro test --env "LINK=$link" --debug-output "$shots/debug" "$here/$1" && return
 	# 截图要登录才下得到，日志里也留一份屏幕上有什么
@@ -35,7 +50,9 @@ flow() {
 	node "$here/failure.ts" "$shots/debug" || true
 	if [ "$platform" = android ]; then
 		adb shell dumpsys webviewupdate | grep -i current || true
-		adb logcat -d > logcat.txt || true
+		# 刚断线时要等它回来才读得到；读不到就不算断线，照样失败
+		timeout 120 adb wait-for-device || true
+		adb logcat -b all -d > logcat.txt || true
 		# 应用闪退的堆栈单独有一份
 		adb logcat -b crash -d | cut -c1-300 | tail -60 || true
 		grep -E " (chromium|cr_|ReactNativeJS|ReactNative|WebView|DEBUG|ActivityManager: (ANR|Process .* has died))|(ActivityManager|ActivityTaskManager|PackageManager|AndroidRuntime).*io.github.sundjly.tna" logcat.txt | cut -c1-400 | tail -60 || true
@@ -43,6 +60,7 @@ flow() {
 		xcrun simctl io booted screenshot failed.png || true
 		xcrun simctl spawn booted log show --last 5m --predicate 'process == "TNA"' > app.log 2>&1 || true
 	fi
+	if [ "$platform" = android ] && [ -z "${E2E_AGAIN:-}" ] && node "$here/dropped.ts" "$shots/debug" "$shots/logcat.txt"; then again; fi
 	exit 1
 }
 flow flow.yaml

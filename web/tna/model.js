@@ -554,6 +554,7 @@ export function foldEvents(events) {
 /** 收件箱条目该打开哪一页 */
 export const inboxRoute = (item) =>
 	item.recall ? { view: "recall", id: item.recall }
+	: item.session ? { view: "inbox" }
 	: item.category === "review" ? { view: "review", id: item.taskId }
 		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
 			: item.id.startsWith("route:") ? { view: "inbox" }
@@ -570,12 +571,12 @@ const SETTLED = ["accepted", "cancelled", "failed"];
 export function sidebarGroups(tasks, items, project = "") {
 	const byId = new Map(tasks.map((t) => [t.id, t]));
 	const asked = new Map();
-	// 「归到哪」挂在候选任务上只为过权限，不代表那个任务在等人
-	for (const item of items) if (item.category !== "notice" && !item.id.startsWith("route:") && !asked.has(item.taskId)) asked.set(item.taskId, item);
+	// 自己开的会话不是任务，各占一行。「归到哪」挂在候选任务上只为过权限，不代表那个任务在等人
+	for (const item of items) if (item.category !== "notice" && !item.id.startsWith("route:") && !asked.has(item.taskId || item.id)) asked.set(item.taskId || item.id, item);
 	const mine = (x) => !project || x.project === project;
 	const rest = tasks.filter((t) => !asked.has(t.id) && !t.parent && mine(t)).sort((a, b) => b.updatedAt - a.updatedAt);
 	return {
-		needs: [...asked.values()].filter(mine).map((item) => ({ id: item.taskId, title: byId.get(item.taskId)?.title ?? item.title, project: item.project, status: askLabel(item), route: inboxRoute(item) })),
+		needs: [...asked.values()].filter(mine).map((item) => ({ id: item.taskId || item.id, title: byId.get(item.taskId)?.title ?? item.title, project: item.project, status: askLabel(item), route: inboxRoute(item) })),
 		working: rest.filter((t) => !SETTLED.includes(t.state)).map((t) => ({
 			id: t.id, title: t.title, project: t.project, status: stateLabel(t.state), moving: t.ball === "agent" || t.ball === "system", route: { view: "task", id: t.id },
 		})),

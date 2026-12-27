@@ -33,7 +33,7 @@ export function ItemRow({ snapshot, item, last }: { snapshot: Snapshot; item: In
 				</View>
 				<T weight="600" numberOfLines={3}>{lead}</T>
 				<T size={14} tone="muted" numberOfLines={2}>{sub}</T>
-				<T size={13} tone="muted">{[project, tr`已等 ${formatDuration(Date.now() - item.since)}`, item.blocking > 0 && tr`阻塞 ${item.blocking} 个任务`].filter(Boolean).join(" · ")}</T>
+				<T size={13} tone="muted">{[project, tr`已等 ${formatDuration(Date.now() - item.since)}`, (item.points ?? 0) > 0 && tr`关系到 ${item.points} 个需求点`, item.blocking > 0 && tr`阻塞 ${item.blocking} 个任务`].filter(Boolean).join(" · ")}</T>
 			</View>
 			<Icon name="next" size={14} color={theme.muted} />
 		</Row>

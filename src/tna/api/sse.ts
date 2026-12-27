@@ -30,6 +30,7 @@ export class StreamHub {
 	readonly #limits: StreamLimits;
 	readonly #connections = new Set<Connection>();
 	readonly #unsubscribe: () => void;
+	readonly #unnotice: () => void;
 	readonly #log: (line: string) => void;
 
 	constructor(app: TnaAppPort, limits: StreamLimits, log: (line: string) => void) {
@@ -37,6 +38,11 @@ export class StreamHub {
 		this.#limits = limits;
 		this.#log = log;
 		this.#unsubscribe = app.store.subscribe((e) => this.#publish(e));
+		// 收件箱里多了或少了一条不属于任务的：没有事件可发，让这个人的页面重读一遍
+		this.#unnotice = app.onInboxNotice((ctx) => {
+			const key = `${ctx.tenantId}\0${ctx.actor.id}`;
+			for (const conn of this.#connections) if (conn.key === key) this.#write(conn, `id: ${conn.last}\nevent: reset\ndata: {}\n\n`);
+		});
 	}
 
 	get size(): number {
@@ -130,6 +136,7 @@ export class StreamHub {
 
 	close(): void {
 		this.#unsubscribe();
+		this.#unnotice();
 		for (const conn of [...this.#connections]) this.#end(conn);
 	}
 }

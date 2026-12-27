@@ -131,7 +131,8 @@ export const UI_EN = {
 
 	// 收件箱
 	"远端内容有冲突": "the remote has conflicting content", "分支还没推上去": "the branch still isn't pushed", "无法确认有没有推上去，请到远端看一下": "it's unclear whether it was pushed, so check the remote", "还在推送，结果稍后出现在收件箱。": "Still pushing. The result will show up in your inbox.", "重试没有成功：{0}。": "The retry didn't work: {0}.", "请看任务详情": "see the task for details", "已推送成功。": "Pushed.", "写一下是怎么处理的": "Write how you handled it", "已记下，不再自动推送。": "Noted. It won't be pushed automatically again.", "已人工处理": "Handled manually", "怎么处理的": "How you handled it",
-	"阻塞 {0} 个任务": "Blocks {0} {0|task|tasks}", "已等 {0}": "Waited {0}", "{0} · {1} 个同类任务（{2}）": "{0} · {1} similar {1|task|tasks} ({2})", "一起看结论": "See results together", "已接受": "Accepted", "未接受：{0}": "Not accepted: {0}", "不在本批：{0}": "Not in this batch: {0}", "接受这 {0} 个": "Accept these {0}", "按类别看": "Filter by category", "批量结果": "batch result", "{0} 件等你 · 今日打断 {1}/{2}": "{0} for you · {1}/{2} interruptions today", "没有要你处理的事。在下面写一句话可以交办新任务。": "Nothing needs you. Write a line below to hand over new work.", "可以一起处理": "Can be handled together", "定时摘要（{0}）": "Digest ({0})",
+	"在 {0} 上。到那个仓库里运行 tna check 看细节": "On {0}. Run tna check in that repository for details", "到那个仓库里运行 tna check 看细节": "Run tna check in that repository for details", "看过了": "Seen",
+	"关系到 {0} 个需求点": "{0} requirement {0|point|points} at stake", "阻塞 {0} 个任务": "Blocks {0} {0|task|tasks}", "已等 {0}": "Waited {0}", "{0} · {1} 个同类任务（{2}）": "{0} · {1} similar {1|task|tasks} ({2})", "一起看结论": "See results together", "已接受": "Accepted", "未接受：{0}": "Not accepted: {0}", "不在本批：{0}": "Not in this batch: {0}", "接受这 {0} 个": "Accept these {0}", "按类别看": "Filter by category", "批量结果": "batch result", "{0} 件等你 · 今日打断 {1}/{2}": "{0} for you · {1}/{2} interruptions today", "没有要你处理的事。在下面写一句话可以交办新任务。": "Nothing needs you. Write a line below to hand over new work.", "可以一起处理": "Can be handled together", "定时摘要（{0}）": "Digest ({0})",
 
 	// 审阅
 	"已查看": "Viewed", "接受前要看": "Look before accepting", "改动前": "Before", "改动后": "After", "成功": "Succeeded", "Agent 自报，未核实": "Reported by the agent, not verified", "看内容": "Show content", "  →  退出码 {0}": "  →  exit code {0}", "\n…（已截断）": "\n… (truncated)", "这个任务没有验收标准。": "This task has no acceptance criteria.", "各任务的差异": "Differences by task", "{0} 类改动": "{0} {0|kind|kinds} of change",
@@ -288,6 +289,9 @@ export const UI_EN = {
 
 /** 服务端生成的文案：错误、风险原因、收件箱标题、事件说明。键要和 src/tna 里的原文一致，句式里的 {n} 可以是任何内容 */
 export const SERVER_EN = {
+	"你自己开的会话收工了：它改了测试的期望，要你看一眼": "A session you opened yourself has stopped: it changed what the tests expect, and needs a look from you",
+	"你自己开的会话收工了：有改动没有测试看着": "A session you opened yourself has stopped: some of its changes have no test watching them",
+	"没有这条会话记录，或者已经看过了": "No such session note, or it has already been marked seen",
 	"{0} 的记忆 {1} 被原话作者 {2} 删除了，靠它的约定从现在起不再带给 agent": "Memory {1} in {0} was deleted by {2}, whose words it recorded. Agents are no longer given that rule",
 	"模型判断": "judged by the model", "{0}（只适用于：{1}）": "{0} (applies only to: {1})",
 	"这个任务的历次意见太多，提示词放不下：最早的 {0} 条没有带给 agent。要保留的请再说一次，或另开任务": "This task has too many past instructions to fit in the prompt: the oldest {0} were not passed to the agent. Repeat any you still need, or start a new task", "上一个会话的对话太长，接不下去了，这是一个新会话。工作区里是已经做了的改动：先看 git status 和 git diff，接着做。": "The previous session's conversation grew too long to continue, so this is a new session. The changes made so far are in the workspace: check git status and git diff, then carry on.",

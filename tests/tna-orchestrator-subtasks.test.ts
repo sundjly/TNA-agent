@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TnaError, type TnaErrorCode } from "../src/tna/db.ts";
+import { SIZE_POINTS } from "../src/tna/types.ts";
 import { alice, as, harness, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
 
 const code = (expected: TnaErrorCode) => (err: unknown) => err instanceof TnaError && err.code === expected;
@@ -40,6 +41,9 @@ it("分解：子任务继承并收窄契约，父任务不执行，全部就绪�
 	assert.deepEqual(p.contract!.criteria.map((c) => c.status), ["pass", "pass", "pass"]);
 	const inbox = h.app.inbox(alice);
 	assert.deepEqual(inbox.items.map((i) => i.taskId), [parent]);
+	// 排序看的是停着的需求点：这张审阅卡关系到整个需求
+	assert.ok(p.size);
+	assert.equal(inbox.items[0]!.points, SIZE_POINTS[p.size]);
 
 	assert.throws(() => h.accept(children[0]!), code("invalid_transition"));
 	h.accept(parent);

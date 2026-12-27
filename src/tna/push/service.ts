@@ -16,6 +16,8 @@ export interface PushApp {
 	store: { subscribe(listener: (e: TaskEvent) => void): () => void };
 	inbox(ctx: Ctx): InboxResult;
 	readableTask(ctx: Ctx, taskId: string): Task;
+	/** 不由任务事件引起的收件箱变化 */
+	onInboxNotice?(fn: (ctx: Ctx, item?: InboxItem) => void): () => void;
 }
 
 interface Row { endpoint: string; p256dh: string; auth: string; lang: string }
@@ -64,7 +66,18 @@ export class PushService {
 		this.publicKey = config.vapid?.publicKey;
 		this.#devices = options.devices;
 		if (options.devices && config.expo !== false) this.#expo = new ExpoPush(options.devices, this.#fetch, this.#log);
-		this.#off = app.store.subscribe((e) => this.#onEvent(e));
+		const off = app.store.subscribe((e) => this.#onEvent(e));
+		const unnotice = app.onInboxNotice?.((ctx, item) => { if (item) this.#notice(ctx, item.id); });
+		this.#off = () => { off(); unnotice?.(); };
+	}
+
+	/** 在收件箱里、没被免打扰扣下才推。每日打断上限只管任务，不管这一类 */
+	#notice(ctx: Ctx, id: string): void {
+		const { items } = this.#app.inbox(ctx);
+		const item = items.find((i) => i.id === id);
+		if (!item || item.category === "notice") return;
+		for (const row of this.#rows(ctx.tenantId, ctx.actor.id)) this.#track(this.#send(ctx.tenantId, row, item));
+		this.#track(this.#sendNative(ctx, item, items.length));
 	}
 
 	/** 手机应用能不能登记推送 */

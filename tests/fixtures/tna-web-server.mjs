@@ -645,7 +645,14 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 				ask: `分支 tna/${d.taskId} 还没推上去（已尝试 1 次，稍后自动重试；任务仍是已验收）：${d.detail}`, since: d.at, digestible: false, delivery: { repo: d.repo, status: d.status },
 			};
 		}));
+		// 人自己开的会话报上来的：不是任务
+		items.push(...(hooks.sessionNotes ?? []));
 		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8, ...hooks.inbox };
+	});
+	route("POST", "/sessions/:id/dismiss", ({ params: [id] }) => {
+		if (!hooks.sessionNotes?.some((n) => n.session.id === id)) throw missing();
+		hooks.sessionNotes = hooks.sessionNotes.filter((n) => n.session.id !== id);
+		return { ok: true };
 	});
 	route("POST", "/decisions/:taskId/:requestId/resolve", ({ params: [id, requestId], body, actor }) => {
 		const t = get(id);

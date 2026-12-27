@@ -1,5 +1,5 @@
 /** 收件箱（技术方案 §7.4）。纯函数。 */
-import type { InboxItem, RiskLevel, Task } from "../types.ts";
+import { type InboxItem, type RiskLevel, SIZE_POINTS, type Task } from "../types.ts";
 
 export interface InboxNotice {
 	id: string;
@@ -15,6 +15,10 @@ export interface InboxInput {
 	tasks: Task[];
 	/** 正在等该任务的下游任务数（含传递） */
 	blocking: (taskId: string) => number;
+	/** 有没有人在等，连看不见的项目也算：决定急不急，不显示是谁、多少。缺省看 blocking */
+	waited?: (taskId: string) => boolean;
+	/** 这件事牵着的需求点：它所属的需求，加上在等它的别的需求。没给或 0 = 不属于任何定了规模的需求 */
+	points?: (taskId: string) => number;
 	actor: string;
 	now: number;
 	/** 每人每日打断上限 */
@@ -30,6 +34,28 @@ const TERMINAL = new Set<Task["state"]>(["accepted", "cancelled"]);
 /** 尚未评估风险时各类条目的取值 */
 const UNKNOWN: Record<InboxItem["category"], RiskLevel> = { decision: "R1", review: "R3", exception: "R2", notice: "R1" };
 
+/**
+ * 一件事牵着多少需求点：传进来的是它自己和在等它的任务，各自往上找到所属的需求，同一个需求只算一次。
+ * 还没确认契约的需求用起草时建议的规模；不属于需求的零散任务不计。
+ */
+export function pointsAtStake(tasks: readonly Task[], find: (id: string) => Task | undefined): number {
+	const roots = new Map<string, Task>();
+	for (let t of tasks) {
+		for (let hops = 0; t.relations.parent !== undefined && hops < 32; hops++) {
+			const up = find(t.relations.parent);
+			if (!up) break;
+			t = up;
+		}
+		roots.set(t.id, t);
+	}
+	let points = 0;
+	for (const r of roots.values()) {
+		const size = r.kind === "requirement" && !TERMINAL.has(r.state) ? r.size ?? r.draft?.suggestedSize : undefined;
+		if (size) points += SIZE_POINTS[size];
+	}
+	return points;
+}
+
 const responsible = (t: Task, actor: string): boolean => t.ownership.delegator === actor || t.ownership.reviewers.includes(actor);
 
 export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: InboxItem[] } {
@@ -37,16 +63,24 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 	const byId = new Map(input.tasks.map((t) => [t.id, t]));
 	const all: InboxItem[] = [];
 
+	/** 只是免打扰扣不住，每天的打断上限照样管 */
+	const capped = new Set<string>();
 	const push = (task: Task, category: InboxItem["category"], id: string, ask: string, since: number, decision?: InboxItem["decision"]) => {
 		const blocking = input.blocking(task.id);
+		const points = input.points?.(task.id) ?? 0;
 		const level = task.risk?.level;
-		const waited = Math.max(0, now - since) / 86_400_000;
+		const waited = input.waited?.(task.id) ?? blocking > 0;
+		const days = Math.max(0, now - since) / 86_400_000;
+		if (waited && blocking === 0 && category !== "decision" && level !== "R3") capped.add(id);
 		const item: InboxItem = {
 			id, category, taskId: task.id, title: task.title, project: task.project, blocking, ask, since,
-			score: WEIGHT[level ?? UNKNOWN[category]] * (1 + blocking) * (1 + waited),
-			digestible: level !== "R3" && !(category === "decision" && blocking > 0),
+			// 阻塞成本按北极星的分子算：停着的需求点，加上干等着的任务数。没定规模的当 1 点，和以前一样
+			score: WEIGHT[level ?? UNKNOWN[category]] * (Math.max(1, points) + blocking) * (1 + days),
+			// 等的人在看不见的项目里：条目上没有数字可依，直接不让它进摘要
+			digestible: level !== "R3" && !(waited && (category === "decision" || blocking === 0)),
 		};
 		if (level) item.risk = level;
+		if (points > 0) item.points = points;
 		if (decision) item.decision = decision;
 		all.push(item);
 	};
@@ -90,11 +124,11 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 	all.sort((a, b) => b.score - a.score || a.since - b.since || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
 	// 不可并入摘要的条目照常打断，但同样占用当日额度
-	let slots = input.interruptLimit - input.interruptsToday - all.filter((i) => !i.digestible).length;
+	let slots = input.interruptLimit - input.interruptsToday - all.filter((i) => !i.digestible && !capped.has(i.id)).length;
 	const items: InboxItem[] = [];
 	const digest: InboxItem[] = [];
 	for (const item of all) {
-		if (!item.digestible || (!input.hold?.(item) && slots-- > 0)) items.push(item);
+		if ((!item.digestible && !capped.has(item.id)) || (!input.hold?.(item) && slots-- > 0)) items.push(item);
 		else digest.push(item);
 	}
 	return { items, digest };
