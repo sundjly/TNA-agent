@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { dropped } from "../e2e/dropped.ts";
+import { kept } from "../e2e/dropped.ts";
 
 // 前两段照抄自两次真实的失败
 const OFFLINE = "[ERROR] maestro.orchestra.Orchestra.executeCommands: [Command execution] CommandFailed: Command failed (host:transport:emulator-5554): device offline";
@@ -14,20 +14,24 @@ const FALSE = "[ERROR] maestro.orchestra.Orchestra.executeCommands: [Command exe
 const QUIET = "12-27 08:44:09.475   560  1747 I ActivityManager: Force stopping io.github.sundjly.tna appid=10209 user=0: from pid 4565\n12-27 08:44:13.019   560   592 I ActivityManager: Start proc 4749:io.github.sundjly.tna/u0a209 for next-top-activity\n12-27 08:44:20.000   560   592 I ActivityManager: Process com.google.android.apps.messaging (pid 99) has died: cch";
 const CRASH = "12-27 08:44:30.100  4749  4749 E AndroidRuntime: FATAL EXCEPTION: main\n12-27 08:44:30.100  4749  4749 E AndroidRuntime: Process: io.github.sundjly.tna, PID: 4749";
 
+const lost = (maestro: string, logcat: string): boolean => kept(maestro, logcat) === undefined;
 test("是断线才算断线", () => {
-	assert.equal(dropped(OFFLINE, QUIET), true);
-	assert.equal(dropped(DIED, QUIET), true);
-	assert.equal(dropped(FALSE, QUIET), false, "断言不成立");
-	assert.equal(dropped(`${FALSE}\n${DIED}`, QUIET), false, "断言先不成立，之后才断线");
+	assert.equal(lost(OFFLINE, QUIET), true);
+	assert.equal(lost(DIED, QUIET), true);
+	// 每一步做什么会原样写进日志，不是报错
+	assert.equal(lost(`[ INFO] runCommands: Assert that "Element not found" is visible\n${DIED}`, QUIET), true);
+	assert.equal(lost(FALSE, QUIET), false, "断言不成立");
+	assert.equal(lost(`maestro.MaestroException$AssertionFailure: Assertion is false: "x" is visible\n${DIED}`, QUIET), false);
+	assert.equal(lost(`${FALSE}\n${DIED}`, QUIET), false, "断言先不成立，之后才断线");
 	for (const line of [
 		CRASH,
 		"I ActivityManager: Process io.github.sundjly.tna (pid 4749) has died: fg TOP",
 		"E ActivityManager: ANR in io.github.sundjly.tna (io.github.sundjly.tna/.MainActivity)",
 		"F DEBUG   : Cmdline: io.github.sundjly.tna",
 		"E chromium: [ERROR:aw_browser_terminator.cc(166)] Renderer process (5012) crash detected (code -1).",
-	]) assert.equal(dropped(DIED, `${QUIET}\n${line}`), false, line);
-	assert.equal(dropped(DIED, ""), false, "系统日志读不到，说不清");
-	assert.equal(dropped("", QUIET), false, "没有断线的迹象");
+	]) assert.equal(lost(DIED, `${QUIET}\n${line}`), false, line);
+	assert.equal(lost(DIED, ""), false, "系统日志读不到，说不清");
+	assert.equal(lost("", QUIET), false, "没有断线的迹象");
 });
 
 /** 每一遍 maestro 该怎样结束：ok，或失败时日志里写什么 */
