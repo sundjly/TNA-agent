@@ -124,7 +124,7 @@ const unpaired = (css: string): string[] => parseRules(css).flatMap(({ decls }) 
 /** g. 界面根上缺的全局设置 */
 function missingGlobals(sources: string[]): string[] {
 	const root = sources.flatMap(parseRules).filter((rule) => /(?:^|,)\s*(?::root|html|body)(?![\w-])/.test(rule.selector)).flatMap((rule) => rule.decls);
-	return [["-webkit-font-smoothing", "antialiased"], ["text-autospace", "normal"]]
+	return [["-webkit-font-smoothing", "antialiased"], ["-moz-osx-font-smoothing", "grayscale"], ["text-autospace", "normal"]]
 		.filter(([prop, value]) => !root.some((d) => d.prop === prop && d.value === value))
 		.map(([prop, value]) => `${prop}: ${value}`);
 }
@@ -197,7 +197,7 @@ for (const file of MOBILE) test(`${file}：不写数字字号`, () => none(file,
 
 const GOOD = `
 :root { --font-ui: system-ui, sans-serif; --mono: monospace; --fw-regular: 400; --fw-strong: 600; --fs-body: 14px; --lh-body: 22px; --fs-micro: 11px; --lh-micro: 16px; }
-body { font: var(--fw-regular) var(--fs-body)/var(--lh-body) var(--font-ui); -webkit-font-smoothing: antialiased; text-autospace: normal; }
+body { font: var(--fw-regular) var(--fs-body)/var(--lh-body) var(--font-ui); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-autospace: normal; }
 /* font-size: 99px; --fs-huge */
 @media (max-width: 1px) { .a { font-size: var(--fs-micro); line-height: 1; font-weight: var(--fw-strong) !important; font-family: var(--mono) } }
 .b::after { content: "; font-size: 9px }"; font: inherit; }
@@ -232,8 +232,9 @@ test("自检：角色、定义、取值的违规各报一条", () => {
 test("自检：缺行高、缺全局声明各报一条", () => {
 	assert.equal(unpaired(".x { font-size: var(--fs-body); } .y { line-height: var(--lh-body); }").length, 1);
 	assert.equal(unpaired("@media print { .x { font: var(--fs-body) var(--mono); } }").length, 1);
-	assert.deepEqual(missingGlobals(["body { -webkit-font-smoothing: antialiased; }"]), ["text-autospace: normal"]);
-	assert.deepEqual(missingGlobals([":root { text-autospace: normal; } .x { -webkit-font-smoothing: antialiased; }"]), ["-webkit-font-smoothing: antialiased"]);
+	assert.deepEqual(missingGlobals(["body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }"]), ["text-autospace: normal"]);
+	assert.deepEqual(missingGlobals(["body { -webkit-font-smoothing: antialiased; text-autospace: normal; }"]), ["-moz-osx-font-smoothing: grayscale"]);
+	assert.deepEqual(missingGlobals([":root { text-autospace: normal; } .x { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }"]), ["-webkit-font-smoothing: antialiased", "-moz-osx-font-smoothing: grayscale"]);
 });
 
 test("自检：等宽文字关掉中英间距", () => {

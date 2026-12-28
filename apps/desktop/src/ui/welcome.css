@@ -2,7 +2,7 @@
 :root { --font-ui: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; --fs-aux: 13px; --lh-aux: 20px; --fs-body: 15px; --lh-body: 24px; --fs-title: 16px; --lh-title: 24px; --fs-head: 24px; --lh-head: 32px; --fw-regular: 400; --fw-strong: 600; }
 @media (prefers-color-scheme: dark) { :root { --bg: #161618; --fg: #ececee; --mute: #a0a0a8; --line: #333338; --card: #1f1f22; --accent: #ececee; --on-accent: #161618; --bad: #ff8a80; } }
 * { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg); -webkit-user-select: none; -webkit-font-smoothing: antialiased; text-autospace: normal; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg); -webkit-user-select: none; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-autospace: normal; }
 body.over { outline: 3px dashed var(--mute); outline-offset: -14px; }
 main { width: min(460px, 100vw - 48px); padding: 32px 0; }
 .logo { width: 56px; height: 56px; display: block; margin-bottom: 20px; }

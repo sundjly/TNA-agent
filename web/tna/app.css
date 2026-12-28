@@ -85,7 +85,7 @@
 	--dock: 0px;
 	/* 字：角色令牌。字号和行高成对用；强调只有两档字重。 */
 	--font-ui: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-	--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, "Noto Sans Mono CJK SC", monospace;
+	--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace, "Noto Sans Mono CJK SC";
 	--fs-micro: 11px; --lh-micro: 16px;
 	--fs-meta: 12px; --lh-meta: 18px;
 	--fs-aux: 13px; --lh-aux: 20px;
@@ -123,7 +123,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { background: var(--bg); }
-body { margin: 0; color: var(--text); font: var(--fw-regular) var(--fs-body)/var(--lh-body) var(--font-ui); text-autospace: normal; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
+body { margin: 0; color: var(--text); font: var(--fw-regular) var(--fs-body)/var(--lh-body) var(--font-ui); text-autospace: normal; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 h1 { font-size: var(--fs-title); font-weight: var(--fw-strong); line-height: var(--lh-title); margin: 0; }
 h2 { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--fw-strong); margin: 0 0 var(--s2); }
 h3 { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--fw-strong); margin: 0 0 var(--s2); }
