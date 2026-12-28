@@ -46,10 +46,10 @@ export async function browserLogin(url: string, open: (link: string) => void, wa
  * 接到自己那台常开机器上的 TNA：在那台机器上 `tna device pair` 拿配对码，这里登记成一台设备，凭证只留在本机。
  * 之后这里的命令行和手开的会话都问那一台。地址必须是 https（见 checkUrl），所以不用像手机在局域网里那样再核对对面是谁。
  */
-export async function pairLogin(url: string, code: string, name = `${hostname()} · tna`): Promise<Remote> {
+export async function pairLogin(url: string, code: string, name = `${hostname()} · tna`, platform: "cli" | "runner" = "cli"): Promise<Remote> {
 	const res = await fetch(`${url}/auth/device`, {
 		method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000), headers: { "content-type": "application/json" },
-		body: JSON.stringify({ code, name: name.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 60) || "tna", platform: "cli" }),
+		body: JSON.stringify({ code, name: name.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 60) || "tna", platform }),
 	}).catch(() => { throw new ApiError(0, "unavailable", `连不上 ${url}`); });
 	const body = await res.json().catch(() => ({})) as { credential?: string; error?: { message?: string } };
 	if (!res.ok || !body.credential) throw new ApiError(res.status, "unauthenticated", body.error?.message ?? "配对没有成功：对面的 TNA 可能太旧，不认命令行配对");

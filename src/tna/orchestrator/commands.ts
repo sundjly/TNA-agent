@@ -165,7 +165,8 @@ export interface TnaCommands {
 	/** 换一个 agent 接着做：正在跑的先停下，工作区与历史决定带过去 */
 	setExecutor(ctx: Ctx, taskId: string, executor: ExecutorChoice, reason: string): Task;
 	/** 可选的执行 agent；空 = 部署只有一个固定的执行端 */
-	agents(): { id: string; name: string; model?: string; models?: string[]; default: boolean }[];
+	/** offline：接入的机器这会儿没连着，派给它的活要等它连上 */
+	agents(): { id: string; name: string; model?: string; models?: string[]; default: boolean; offline?: boolean }[];
 	reportDefect(ctx: Ctx, taskId: string, description: string): Task;
 
 	inbox(ctx: Ctx): InboxResult;

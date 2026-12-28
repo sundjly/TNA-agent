@@ -138,12 +138,14 @@ function parseVerdict(text: string, criteria: ReadonlySet<string>): { conclusion
 
 /**
  * 标识是「模型」「供应商/模型」或「agent/…/模型」。换个 agent 或供应商跑同一个模型不算独立；
- * 同一个 agent 有一方没写明模型时，可能就是同一个，也不算。
+ * 同一个 agent 有一方没写明模型时，可能就是同一个，也不算；它在哪台机器上跑不影响这个判断。
  */
 export function sameModel(a: string, b: string): boolean {
 	const model = (id: string) => id.slice(id.lastIndexOf("/") + 1);
 	if (model(a) === model(b)) return true;
-	return a.split("/")[0] === b.split("/")[0] && (!a.includes("/") || !b.includes("/"));
+	// 接入的机器上的 agent 叫「agent-at-机器」：换台机器跑还是同一个 agent
+	const agent = (id: string) => id.split("/")[0]!.replace(/-at-[a-z0-9-]+$/, "");
+	return agent(a) === agent(b) && (!a.includes("/") || !b.includes("/"));
 }
 
 export async function verify(input: VerifierInput): Promise<VerifierReport> {

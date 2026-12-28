@@ -9,6 +9,7 @@ import { SERVER_REVIEW_EN, UI_REVIEW_EN } from "./locale-review-en.js";
 
 /** 界面自己的文案 */
 export const UI_EN = {
+	"{0}，没连着": "{0}, not connected",
 	"两条都对时，后写那条只适用于哪里（可不填）": "If both are right, where does the newer one apply? (optional)", "这次同时带上了两条可能矛盾的记忆：「{0}」与「{1}」。": "This run was given two memories that may contradict each other: \"{0}\" and \"{1}\".", "去选一条": "Choose one",
 	"追回": "Recall", "原来就错了，还是从今以后不适用？": "Was it wrong all along, or does it just not apply from now on?", "请选一个": "Choose one", "原来就是错的：追查用过它的任务": "It was wrong: trace the tasks that used it", "以后不适用：过去做完的不动": "Not from now on: leave finished work alone", "先选一下：原来就错，还是以后不适用": "First choose: was it wrong, or does it just no longer apply?", "仍然没问题": "Still fine", "已开修复任务": "Fix task opened", "带着更正重跑": "Rerun with the correction", "agent 读过或说用过": "The agent opened it or says it used it", "装过，没有用过的迹象": "In context, no sign of use", "经由学到的记忆传过来": "Reached through a learned memory", "{0} 验收于 {1}": "Accepted by {0}, {1}", "{0} · {1} · {2}": "{0} · {1} · {2}", "看修复任务": "See the fix task", "开修复任务": "Open a fix task", "一个任务逃逸了缺陷": "A task let a defect escape", "一条记忆被指出是错的": "A memory was reported as wrong", "一条记忆不再适用": "A memory no longer applies", "只追了 {0} 层，再往后的没有查。": "Followed {0} {0|level|levels} only; nothing beyond that was checked.", "没有你能看到的受影响任务。": "No affected tasks that you can see.", "另有 {0} 个任务你看不到。": "{0} more {0|task|tasks} you can't see.", "从这些任务里学到的记忆": "Memories learned from these tasks", "已退回待确认": "Back to needs review", "请看一眼": "Please check", "另有 {0} 条你看不到。": "{0} more you can't see.", "去记忆库处理": "Handle them in Memory", "那个任务里作过的决定": "Decisions made in that task", "靠这些任务攒出来的自动验收授权": "Auto-accept grants earned with these tasks", "去驾驶舱决定要不要收回": "Decide in the Cockpit whether to withdraw",
 	"这个登录链接已经失效，请重新运行 tna。": "This sign-in link no longer works. Run tna again.",
@@ -289,6 +290,40 @@ export const UI_EN = {
 
 /** 服务端生成的文案：错误、风险原因、收件箱标题、事件说明。键要和 src/tna 里的原文一致，句式里的 {n} 可以是任何内容 */
 export const SERVER_EN = {
+	// 接入的机器（tna runner）
+	"{0} 所在的机器不再接活了：在那台机器上运行 tna runner 接回来，或者给这个任务换一个 agent": "The machine behind {0} no longer takes work. Run tna runner there to connect it again, or pick another agent for this task",
+	"拒绝 {0}：{1}": "Denied {0}: {1}",
+	"先换一份只能领活的凭证（POST /runners/enroll）": "Get a take-work-only credential first (POST /runners/enroll)",
+	"这份凭证只能领活和交活，别的事请在自己登录的地方做": "This credential can only take work and hand it back. Do anything else where you are signed in yourself",
+	"有一步要人批，但没能送到人那里：{0}": "A step needed approval but couldn't be delivered to anyone: {0}",
+	"命令共 {0} 字，这里只显示开头 {1} 字，剩下的到那台机器上看：{2}": "The command is {0} characters long and only the first {1} are shown; read the rest on that machine: {2}",
+	"同步的内容不是 git bundle": "The synced content is not a git bundle",
+	"没有说明原因": "No reason was given",
+	"{0} 上没有 {1}，或者派来的编号不合法": "{0} doesn't have {1}, or the ids it was sent are invalid",
+	"这台机器上没有能用的 agent": "This machine has no usable agent", "{0} 不再接活了": "{0} stopped taking work",
+	"这台机器还没有接进来，先报到": "This machine isn't connected yet; it has to register first",
+	"{0} 上的运行不见了（那边重启过）": "The run on {0} is gone (the runner there was restarted)",
+	"没有这次运行，或者它已经结束了": "No such run, or it has already ended",
+	"没能把工作区给 {0}：{1}": "Couldn't send the workspace to {0}: {1}", "没能把 {0} 上的改动收回来：{1}": "Couldn't bring the changes back from {0}: {1}",
+	"记录运行失败：{0}": "Couldn't record the run: {0}",
+	"{0} 没连着：在那台机器上运行 tna runner，再重试": "{0} isn't connected. Run tna runner on that machine, then retry",
+	"{0} 断开了": "{0} disconnected", "等 {0} 连上来": "Waiting for {0} to connect",
+	"这次运行已经派出去了": "This run has already been handed out", "没有这个接入的 agent：{0}": "No such connected agent: {0}",
+	"{0} 不是这个团队接进来的": "{0} was connected by a different team", "运行已经结束": "The run has already ended",
+	"接入的机器不跑验收命令": "Connected machines don't run acceptance commands", "改动从这台的工作区里看": "Changes are read from the workspace on this machine",
+	"建不出同步用的仓库：{0}": "Couldn't create the repository used for syncing: {0}",
+	"工作区有 {0} MB，超过接入的机器一次能同步的 {1} MB": "The workspace is {0} MB, over the {1} MB a connected machine can sync at once",
+	"提交 id 不合法": "Invalid commit id", "同步的内容过大": "The synced content is too large",
+	"同步的内容和报上来的提交对不上": "The synced content doesn't match the commit that was reported",
+	"同步的内容接不上这边的记录": "The synced content doesn't follow from what this side has",
+	"不是提交 id": "is not a commit id", "只能是小写字母、数字和 -，最长 24": "may only contain lowercase letters, digits and -, up to 24 characters",
+	"不认识的步骤": "is not a known step", "不认识的事件": "is not a known event", "不认识的结果": "is not a known outcome",
+	"这个 TNA 没有配置本机 agent，接不了别的机器": "This TNA has no local agents configured, so other machines can't connect to it",
+	"只有管理员能把机器接进来": "Only an admin can connect a machine",
+	"{0} 上的 tna runner 停了": "tna runner on {0} was stopped", "{0} 上的工作区没了，重开时从头同步": "The workspace on {0} is gone; the next run syncs it from scratch",
+	"{0} 没能把改动交回去：{1}": "{0} couldn't hand its changes back: {1}",
+	"仓库的历史有 {0} MB，超过能给接入的机器的 {1} MB": "The repository's history is {0} MB, over the {1} MB that can be sent to a connected machine",
+	"没拿到 {0} 的 git 历史，这次的工作区只有快照：{1}": "Couldn't get the git history of {0}; this workspace is a snapshot only: {1}",
 	"你自己开的会话收工了：它改了测试的期望，要你看一眼": "A session you opened yourself has stopped: it changed what the tests expect, and needs a look from you",
 	"你自己开的会话收工了：有改动没有测试看着": "A session you opened yourself has stopped: some of its changes have no test watching them",
 	"没有这条会话记录，或者已经看过了": "No such session note, or it has already been marked seen",
@@ -389,7 +424,7 @@ export const SERVER_EN = {
 	"pi 启动失败：{0}": "pi didn't start: {0}",
 	"pi 意外退出（{0}）{1}": "pi exited unexpectedly ({0}) {1}",
 	"运行 tna key openrouter": "Run tna key openrouter",
-	"这是模型的登录信息，agent 不能读写": "These are model credentials. Agents can't read or write them",
+	"这里放着登录信息，agent 不能读写": "Sign-in credentials are kept here. Agents can't read or write them",
 	"运行 claude，再输入 /login": "Run claude, then type /login", "运行 codex login": "Run codex login", "运行 opencode auth login": "Run opencode auth login", "运行 gemini 并登录": "Run gemini and sign in", "运行 goose configure": "Run goose configure", "只回答问题，不要使用工具": "Just answer the question, without using tools", "模型没有给出回答": "The model gave no answer", "不支持的请求：{0}": "Unsupported request: {0}", "这个 agent 没有先请求许可就执行了操作，已停止；请在它的设置里打开逐项许可": "This agent acted without asking first, so it was stopped. Turn on per-action permissions in its settings", "agent 启动失败：{0}": "The agent failed to start: {0}", "退出码 {0}": "exit code {0}", "agent 意外退出（{0}）{1}": "The agent exited unexpectedly ({0}){1}", "这个 agent 不支持续接会话": "This agent can't resume a session", "找不到之前的会话": "The earlier session can't be found", "agent 提前停止：{0}": "The agent stopped early: {0}", "agent 协议错误：{0}": "Agent protocol error: {0}", "请求过大": "The request is too large", "请求必须是 JSON 对象": "The request must be a JSON object", "没有这个工具": "No such tool", "不支持的方法": "Unsupported method", "达到本次运行的费用上限": "Reached the cost limit for this run", "Claude Code 报错：{0}": "Claude Code reported an error: {0}", "Claude Code 启动失败：{0}": "Claude Code failed to start: {0}", "Claude Code 意外退出（{0}）{1}": "Claude Code exited unexpectedly ({0}){1}", "Codex 没有先请求许可就执行了操作，已停止；请检查它的审批设置": "Codex acted without asking first, so it was stopped. Check its approval settings", "未知错误": "unknown error", "Codex 报错：{0}": "Codex reported an error: {0}", "Codex 启动失败：{0}": "Codex failed to start: {0}", "Codex 意外退出（{0}）{1}": "Codex exited unexpectedly ({0}){1}", "Codex 协议错误：{0}": "Codex protocol error: {0}", "没有配置这个 agent：{0}": "This agent isn't configured: {0}", "TNA 重启，运行被中断": "TNA restarted and the run was interrupted", "运行完成": "Run finished", "运行结束：{0}{1}": "Run ended: {0}{1}", "回调失败": "Callback failed", "agent 超过 {0} 分钟没有任何动静": "The agent showed no activity for {0} minutes", "仓库 {0} 没有配置本地路径，本机 agent 需要它": "Repository {0} has no local path, which a local agent needs", "{0}；已还原": "{0}; reverted", "还原 {0}：{1}": "Reverted {0}: {1}", "这次运行已经结束": "This run has already ended", "策略拒绝（{0}）：{1}。不要换写法重试；确实需要的话，在最终报告里说明原因交给人决定。": "Denied by policy ({0}): {1}. Don't rephrase and retry. If it's really needed, explain why in the final report and leave it to a person.", "{0} 拒绝了这一步，请换别的做法，或在最终报告里说明": "{0} rejected this step. Try another way, or explain in the final report", "没有人在时限内批准这一步，按拒绝处理；跳过它，并在最终报告里说明": "Nobody approved this step in time, so it counts as rejected. Skip it and explain in the final report", "{0} 不在这次运行的审批人里": "{0} isn't an approver for this run", "没有配置默认 agent：{0}": "The default agent isn't configured: {0}", "软链接层数过多": "Too many symbolic links", "解析不了路径：{0}": "Can't resolve the path: {0}", "agent 不能改自己的配置：{0}": "The agent can't change its own configuration: {0}", "不能直接改 .git 内部文件": "Files inside .git can't be changed directly", "{0}工作区之外的路径：{1}": "{0} a path outside the workspace: {1}", "读取": "Reading", "写入": "Writing", "裁决失败，按拒绝处理：{0}": "Couldn't decide, so it was denied: {0}", "现在只出计划，不能改动任何东西": "This run only plans, so nothing can be changed", "自主等级 L1：每一步改动都要人批准": "Autonomy L1: a person approves every change", "这个部署不允许 agent 联网": "This deployment doesn't allow agents to use the web", "没有说明要读哪个文件": "Didn't say which file to read", "没有说明要改哪个文件": "Didn't say which file to change", "没有说明要执行什么命令": "Didn't say which command to run", "在工作区之外执行命令：{0}": "Running a command outside the workspace: {0}", "没有放行的工具：{0}": "This tool isn't allowed: {0}", "策略服务不可用，按拒绝处理：{0}\n": "The policy service is unavailable, so this was denied: {0}\n", "返回 {0}": "returned {0}", "答复格式不对": "malformed reply", "找不到命令 {0}": "Can't find the command {0}", "agent 输出了一行过长的内容": "The agent printed a line that was too long", "对端返回错误": "The other side returned an error", "agent 进程已退出": "The agent process has exited", "agent 没有及时回应 {0}": "The agent didn't respond to {0} in time", "契约确认后才能更换 agent": "The agent can only be switched after the contract is confirmed", "模型名不合法": "Invalid model name", "没有契约，无法指定执行 agent": "There's no contract, so an agent can't be chosen", "没有说明换成哪个 agent": "Say which agent to switch to",
 	// 命令行
 	"{0} 没有经过策略检查就执行了操作，已停止。检查它的设置里是否关掉了钩子": "{0} acted without a policy check, so the run was stopped. See whether its settings turn hooks off", "删除 {0}：agent 自己的配置不能由它写": "Deleted {0}: an agent can't write its own configuration",

@@ -8,8 +8,11 @@ import { type TnaDb, TnaError } from "../db.ts";
 import type { AdminAudit } from "../enterprise/audit.ts";
 import type { Ctx } from "../types.ts";
 
-/** cli：另一台电脑上的命令行（tna login --pair），让那里手开的会话也接到这台 TNA */
-export const PLATFORMS = ["ios", "android", "macos", "windows", "linux", "web", "cli"] as const;
+/**
+ * cli：另一台电脑上的命令行（tna login --pair），让那里手开的会话也接到这台 TNA。
+ * runner：那台电脑上的 tna runner。凭证只能领活和交活：那里的 agent 就算读到它，也替不了人批准和验收
+ */
+export const PLATFORMS = ["ios", "android", "macos", "windows", "linux", "web", "cli", "runner"] as const;
 export type Platform = typeof PLATFORMS[number];
 
 export interface Device {
@@ -86,6 +89,8 @@ export class Devices {
 CREATE UNIQUE INDEX IF NOT EXISTS tna_devices_push ON tna_devices (tenant_id, push_token) WHERE push_token IS NOT NULL;
 CREATE TABLE IF NOT EXISTS tna_device_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;`,
 		}]);
+		// parent：由哪台设备接进来的。那台被移除，它也跟着作废
+		db.migrate([{ id: "devices-2", sql: "ALTER TABLE tna_devices ADD COLUMN parent TEXT" }]);
 		db.run("INSERT OR IGNORE INTO tna_device_meta (name, value) VALUES ('server', ?)", randomBytes(9).toString("base64url"));
 		this.serverId = this.meta("server")!;
 	}
@@ -122,22 +127,32 @@ CREATE TABLE IF NOT EXISTS tna_device_meta (name TEXT PRIMARY KEY, value TEXT NO
 			this.#failures.push(now);
 			throw new TnaError("invalid_input", "配对码不对或已经过期，请在电脑上重新生成");
 		}
-		const name = input.name.trim();
-		if (!/^[^\p{Cc}\p{Cf}]{1,60}$/u.test(name)) throw new TnaError("invalid_input", "设备名称为空、过长或含有特殊字符");
 		const { ctx } = found;
-		const out = this.#db.tx(() => {
+		const out = { ...this.#add(ctx, input.name, input.platform), tenantId: ctx.tenantId };
+		// 登记成功才算用掉：名字不合法之类的错误可以改了再试
+		this.#pairings.delete(key);
+		return out;
+	}
+
+	/** 已经登录的电脑给它上面的 tna runner 换一份只能领活的凭证 */
+	enrollRunner(ctx: Ctx, name: string, parent?: string): { device: Device; credential: string } {
+		return this.#add(ctx, name, "runner", parent);
+	}
+
+	#add(ctx: Ctx, given: string, platform: Platform, parent?: string): { device: Device; credential: string } {
+		const now = this.#db.clock.now();
+		const name = given.trim();
+		if (!/^[^\p{Cc}\p{Cf}]{1,60}$/u.test(name)) throw new TnaError("invalid_input", "设备名称为空、过长或含有特殊字符");
+		return this.#db.tx(() => {
 			const active = this.#db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_devices WHERE tenant_id=? AND owner=? AND revoked_at IS NULL AND last_seen_at>?", ctx.tenantId, ctx.actor.id, now - IDLE_MS)!.n;
 			if (active >= MAX_ACTIVE) throw new TnaError("conflict", "配对的设备太多，请先移除不用的");
 			const id = this.#db.newId("dev");
 			const credential = `tna_${id}.${randomBytes(32).toString("base64url")}`;
-			this.#db.run("INSERT INTO tna_devices (tenant_id, id, owner, name, platform, hash, created_at, last_seen_at) VALUES (?,?,?,?,?,?,?,?)",
-				ctx.tenantId, id, ctx.actor.id, name, input.platform, digest(credential).toString("hex"), now, now);
-			this.#audit.record(ctx, "device.paired", id, { name, platform: input.platform });
-			return { device: this.get(ctx.tenantId, id)!, credential, tenantId: ctx.tenantId };
+			this.#db.run("INSERT INTO tna_devices (tenant_id, id, owner, name, platform, hash, created_at, last_seen_at, parent) VALUES (?,?,?,?,?,?,?,?,?)",
+				ctx.tenantId, id, ctx.actor.id, name, platform, digest(credential).toString("hex"), now, now, parent ?? null);
+			this.#audit.record(ctx, "device.paired", id, { name, platform });
+			return { device: this.get(ctx.tenantId, id)!, credential };
 		});
-		// 登记成功才算用掉：名字不合法之类的错误可以改了再试
-		this.#pairings.delete(key);
-		return out;
 	}
 
 	get(tenantId: string, id: string): Device | undefined {
@@ -155,6 +170,7 @@ CREATE TABLE IF NOT EXISTS tna_device_meta (name TEXT PRIMARY KEY, value TEXT NO
 			const { changes } = this.#db.run("UPDATE tna_devices SET revoked_at=?, revoked_by=?, push_token=NULL WHERE tenant_id=? AND id=? AND revoked_at IS NULL", this.#db.clock.now(), ctx.actor.id, ctx.tenantId, id);
 			if (changes === 0) throw new TnaError("conflict", "这台设备已经移除过");
 			this.#audit.record(ctx, "device.revoked", id);
+			for (const child of this.#db.all<{ id: string }>("SELECT id FROM tna_devices WHERE tenant_id=? AND parent=? AND revoked_at IS NULL", ctx.tenantId, id)) this.revoke(ctx, child.id);
 		});
 	}
 

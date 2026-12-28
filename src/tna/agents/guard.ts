@@ -5,7 +5,7 @@
  * 挡不住存心绕过的人（解释器一行流、base64）。兜底有两层：运行结束后按实际改动复查，
  * 命中禁改路径的一律还原；交付只由 TNA 做，agent 手里没有任何凭据。
  */
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../../policy/engine.ts";
@@ -34,6 +34,8 @@ export interface GuardOptions {
 	writeRoots?: string[];
 	/** 不许碰的文件：部署把密钥放在别处时用 */
 	secretFiles?: string[];
+	/** TNA 自己的家：目录本身和直接放在里面的文件都不许碰，免得被 `cat 目录/*`、`cp -r 目录` 带走 */
+	secretDirs?: readonly string[];
 	/** 只出计划：任何会改东西的动作都拒绝 */
 	readOnly?: boolean;
 	/** 每个会改东西的动作都要人批（L1） */
@@ -49,7 +51,7 @@ const AGENT_CONFIG = ["**/.claude/settings*.json", "**/.claude/hooks/**", "**/.m
 	.map((glob) => ({ glob, re: pathGlobToRegex(glob) }));
 
 /** 模型的登录与 TNA 自己的令牌：agent 干活用不到，读了只会外泄 */
-const LOGINS = [/(^|\/)\.tna\/(keys\.json|token)$/, /(^|\/)\.claude\/\.credentials\.json$/, /(^|\/)\.codex\/auth\.json$/, /(^|\/)opencode\/auth\.json$/];
+const LOGINS = [/(^|\/)\.tna\/(keys\.json|token|remote\.json|runner\/login\.json)$/, /(^|\/)\.claude\/\.credentials\.json$/, /(^|\/)\.codex\/auth\.json$/, /(^|\/)opencode\/auth\.json$/];
 
 const allow: Verdict = { decision: "allow" };
 const deny = (rule: string, reason: string): Verdict => ({ decision: "deny", rule, reason });
@@ -317,18 +319,36 @@ function canonical(path: string, depth = 0): string {
 	}
 }
 
-const inside = (root: string, path: string): boolean => path === root || path.startsWith(root + sep);
+const inside = (root: string, path: string): boolean => path === root || path.startsWith(root === sep ? sep : root + sep);
+
+const LOGIN_DENIED = deny("logins-off-limits", "这里放着登录信息，agent 不能读写");
+const DEEP = new Set(["tar", "rg", "rsync", "ag"]);
+const DEEP_WITH_FLAG = new Set(["cp", "scp", "grep", "egrep", "fgrep", "zip"]);
+
+/** 带通配的路径会不会展开成某个路径：一段对一段，通配开头的不配点文件，拿不准的写法往会算 */
+function shellGlob(pattern: string): (path: string) => boolean {
+	const segments = pattern.split(sep).map((segment) => ({
+		wild: /^[*?[]/.test(segment),
+		re: new RegExp(`^${segment.replace(/\*+|\?|\[[^\]]*\]|\{[^}]*\}|[.+^$()|[\]{}\\]/g, (m) => (/^[*{]/.test(m) && m !== "{" ? ".*" : m === "?" || (m.startsWith("[") && m.length > 1) ? "." : `\\${m}`))}$`),
+	}));
+	return (path) => {
+		const names = path.split(sep);
+		return names.length === segments.length && names.every((name, i) => segments[i]!.re.test(name) && !(segments[i]!.wild && name.startsWith(".")));
+	};
+}
 
 export class RunGuard {
 	readonly #options: GuardOptions;
 	readonly #root: string;
 	readonly #readRoots: string[];
 	readonly #writeRoots: string[];
+	readonly #secretDirs: ReadonlySet<string>;
 
 	constructor(options: GuardOptions) {
 		this.#options = options;
 		this.#root = realpathSync(options.workspace);
 		this.#writeRoots = (options.writeRoots ?? []).map((r) => canonical(r));
+		this.#secretDirs = new Set((options.secretDirs ?? []).flatMap((dir) => [resolve(dir), canonical(resolve(dir))]));
 		this.#readRoots = [...(options.readRoots ?? []).map((r) => canonical(r)), ...this.#writeRoots];
 	}
 
@@ -363,7 +383,7 @@ export class RunGuard {
 			const verdict = this.#evaluate(access === "read" ? "read" : "write", rel);
 			if (verdict.decision === "deny") return verdict;
 			if (verdict.decision === "require_approval") approval ??= verdict;
-			if (LOGINS.some((p) => p.test(target)) || this.#options.secretFiles?.includes(target)) return deny("logins-off-limits", "这是模型的登录信息，agent 不能读写");
+			if (LOGINS.some((p) => p.test(target)) || this.#options.secretFiles?.includes(target) || this.#secret(target)) return LOGIN_DENIED;
 			if (access === "write") {
 				const hit = AGENT_CONFIG.find((p) => p.re.test(rel));
 				if (hit) return deny("agent-config-off-limits", `agent 不能改自己的配置：${hit.glob}`);
@@ -377,6 +397,27 @@ export class RunGuard {
 		return approval ?? allow;
 	}
 
+	/** 放登录的目录本身、直接放在里面的，还有能展开到它们的通配 */
+	#secret(target: string): boolean {
+		if (this.#secretDirs.has(target) || this.#secretDirs.has(dirname(target))) return true;
+		if (!/[*?[{]/.test(target)) return false;
+		const matches = shellGlob(target);
+		return [...this.#secretDirs].some((dir) => matches(dir) || (existsSync(dir) && readdirSync(dir).some((name) => matches(join(dir, name)))));
+	}
+
+	/** 从上层目录整个翻下去、又会把内容带出来的：`grep -r x ~`、`cp -r ~ x`、`find ~ -exec cat {} +` */
+	#sweeps(text: string, cwd?: string): boolean {
+		if (!this.#secretDirs.size) return false;
+		const { parts } = lexCommand(text);
+		const feeds = parts.some(({ words }) => basename(words[0] ?? "") === "xargs");
+		return parts.some(({ words: [program = "", ...args] }) => {
+			const name = basename(program);
+			const deep = name === "find" ? feeds || args.some((a) => /^-(exec|execdir|ok|okdir)$/.test(a))
+				: DEEP.has(name) || (DEEP_WITH_FLAG.has(name) && args.some((a) => /^(-[a-zA-Z]*[rRa][a-zA-Z]*|--(recursive|archive|dereference-recursive))$/.test(a)));
+			return deep && args.some((arg) => !arg.startsWith("-") && [...this.#secretDirs].some((dir) => inside(this.#absolute(arg, cwd), dir) || inside(canonical(this.#absolute(arg, cwd)), dir)));
+		});
+	}
+
 	#bash(command: string, cwd?: string): Judged {
 		const { policy, repo, team } = this.#options;
 		const verdicts: Verdict[] = [];
@@ -386,6 +427,7 @@ export class RunGuard {
 			const named = policy.evaluate({ tool: "bash", command: text }, { repo, team });
 			// 名单按程序名拦，只读的查询也会中：看一眼集群状态不值得打断人
 			verdicts.push(named.decision === "require_approval" && named.rule === "irreversible-operations" && cloudReadOnly(text) ? allow : named);
+			if (this.#sweeps(text, cwd)) return LOGIN_DENIED;
 			const { reads, writes } = commandPaths(text);
 			// 命令读系统目录很正常，只查凭据；写到工作区外一律拒绝
 			for (const path of reads) verdicts.push(this.#path("read", path, cwd, false));

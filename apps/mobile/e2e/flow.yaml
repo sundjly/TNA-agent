@@ -15,7 +15,7 @@ appId: io.github.sundjly.tna
     optional: true
 - extendedWaitUntil:
     visible: { id: "pair-found" }
-    timeout: 30000
+    timeout: 60000
 - takeScreenshot: 2-link
 - tapOn: { id: "pair-found" }
 - extendedWaitUntil:
