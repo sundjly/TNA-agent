@@ -117,7 +117,9 @@ npx tna-cli try
 npx tna-cli guard
 ```
 
-这会在 `.claude/settings.local.json` 里加收工、提问、会话开始三个钩子，只影响你这台电脑。本机 TNA 在运行、又认得这个仓库时，新会话会带上 TNA 为这个项目记下的记忆；没在运行就什么都不做，`--no-memory` 不装它。提问钩子把最近 200 句话记在本仓库的 `.git` 里，退回去时好引用你要的是什么；`guard --no-prompts` 不装它。`npx tna-cli check --stats` 看有几轮不用你管。测试被动了手脚，Claude Code 会回去一次，恢复它们或者说清为什么。没有测试看着的行只告诉你，不拦；想连这些也拦，安装时加 `--strict`。同一轮最多拦一次，同一份改动不重复查。`npx tna-cli guard --off` 卸掉。用别的 agent，就让它收工前运行 `npx tna-cli check --for-agent`。
+这会在 `.claude/settings.local.json` 里加收工、提问、会话开始三个钩子，只影响你这台电脑。本机 TNA 在运行、又认得这个仓库时，新会话会带上 TNA 为这个项目记下的记忆；没在运行就什么都不做，`--no-memory` 不装它。提问钩子把最近 200 句话记在本仓库的 `.git` 里，退回去时好引用你要的是什么；`guard --no-prompts` 不装它。`npx tna-cli check --stats` 看有几轮不用你管。测试被动了手脚，Claude Code 会回去一次，恢复它们或者说清为什么。没有测试看着的行只告诉你，不拦；想连这些也拦，安装时加 `--strict`。同一轮最多拦一次，同一份改动不重复查。`npx tna-cli guard --off` 卸掉。
+
+别的 agent 没有钩子可挂。`npx tna-cli skills <目录>` 把两个 skill 放进它的 skill 目录（目录在哪看它的文档，不写就是 `.claude/skills`）：一个教它说做完之前先查一遍，一个教它把一整件事交给 TNA。`guard` 也会给 Claude Code 放上。skill 是 agent 自己决定听不听的嘱咐，不是关卡；不支持 skill 的 agent，就让它收工前运行 `npx tna-cli check --for-agent`。
 
 拦下来之后真的有用吗？让 Sonnet 和 Haiku 各改一次运费规则，两个都顺手改了旧断言。被退回后，Haiku 把没必要改的那条恢复了，Sonnet 逐条说明了为什么期望值要变，都没有为了凑测试去改实现。只各试过一次。
 
@@ -343,6 +345,8 @@ npx tna-cli key openrouter
 ```bash
 npm ci && npm test
 ```
+
+要改这个仓库（自己改，或者让 agent 改），先读 [AGENTS.md](AGENTS.md)：规则、每条的出处、守着它的测试。
 
 ```bash
 npm run tna:demo

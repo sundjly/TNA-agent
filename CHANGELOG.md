@@ -12,6 +12,22 @@
 - `tna logout` 连带在那台机器上移除这台电脑。仓库地址里的令牌（查询串、密码里带 `@` 的）不会再跟着带出去。
 - 把另一台电脑上的 agent 接进去：在那台运行 `tna runner https://… --pair <配对码>`（已经 `tna login` 的直接 `tna runner`），那台电脑上装好的 Claude Code、Codex 等出现在「由谁执行」里（如 `claude-at-macbook`）。活在那台电脑上做（工作区带着仓库的 git 历史，按仓库只下载一次），改动同步回来，复查、验收、审阅、交付照旧在常开的那台。连接由那台电脑发起，在路由器后面也行；它用的凭证只能领活和交活，批准不了也验收不了。只在同一台机器上用真的进程走通过，见 [docs/tna/README.md](docs/tna/README.md#把这台电脑上的-agent-接进去)。
 
+### 让别的 agent 也会用
+
+- `npx tna-cli skills`：把两个 skill 放进 agent 的 skill 目录（缺省 `.claude/skills`，别的 agent 照它的文档写目录）。`tna-check` 教它收工前自己查一遍测试靠不靠得住，`tna-delegate` 教它把一整件事交给 TNA。以前没有钩子的 agent 只能靠你每次交代一句。确认契约、验收、否决仍然只由人来做，skill 不教这三步。`--off` 拿掉；你改过的那份不覆盖也不删。
+- `tna guard` 装钩子时顺手把 skill 放进 `.claude/skills`，`--no-skills` 不放，`--off` 一并拿掉。
+
+### 发布更可信
+
+- 发版之后从公网再核对一遍：npm 上的包和这次构建的是不是同一个文件、空目录里 `npx` 跑不跑得起来、镜像不登录拉不拉得到、Release 上的每个文件下载回来是不是逐字节一样、桌面更新源指向的安装包大小和校验和对不对。对不上，这次发版显示为失败。
+
+### 这个仓库自己
+
+- 根目录 `AGENTS.md`：改这个仓库的 agent 的规则入口，每条规则写明出处和守着它的测试；`CLAUDE.md` 只指向它。
+- 依赖方向 `api → orchestrator → {task, memory, review} → {db, types}` 现在有测试守着。
+- CI 对每个 PR 用仓库自己的 `tna check` 查一遍，只标出来，不拦合并。
+- `docs/postmortem/`：事故复盘的模板、编号规则和索引，由测试保证不重号、不落后。
+
 ## 1.0.0-rc.1
 
 1.0.0 的试用版，功能已齐，等真实使用的反馈。把编码 agent 的使用单位从「会话」换成「任务」：先约定怎样算做完，再放手让它们并行，最后只看证据。

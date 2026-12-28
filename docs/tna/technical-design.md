@@ -40,6 +40,8 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 
 依赖方向固定：`api → orchestrator → {task, memory, review} → {db, types}`。三个领域模块互不引用，只由编排器组合。界面不直接调用执行端，也不直接读记忆表。
 
+这条由 `tests/tna-layering.test.ts` 扫 import 守着：领域模块只能引用自己、`types.ts` 和 `db.ts`（`review/` 另可用 `zoned.ts`），编排器不往上引用 `api/`、`cli/`、`mcp/`、`integrations/` 等。现有的越界具名列在测试的 `EXCEPTIONS` 里，只许减：`review/risk.ts` 读 `evidence/counter.ts` 的反证结论，`review/` 与前端共用 `web/tna/constraints.js`，`memory/` 复用 `src/modelgw/secrets.ts` 的密钥扫描。`evidence/` 不在这三层里，它带类型引用 `review/diff.ts` 与 `orchestrator/ports.ts`。
+
 | 目录 | 职责 |
 |---|---|
 | `types.ts` / `db.ts` | 领域契约；共享存储、事务、哈希、错误类别 |
@@ -313,6 +315,15 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 - 认可与规则（`evidence/approval.ts`、`cli/approve.ts`）：`--ok`、`--trust`、`--untrust` 要求标准输入和输出都是终端并确认 `y/N`，没有旁路。一行算数的条件：起点提交里原样就有（本机取起点与默认分支的合并基点，CI 取起点本身），或本机 `tna/here.jsonl` 记着它的编号与内容哈希（CI 不看）。CI 里其余的只列出、不算数，除非起点提交的 `.tna/policy.json` 写了 `"ci": "accept-approvals"`。一行认可盖一处改动；逐处按全部 `bentTests` 结果对（反证引擎只留 20 处，这里不用它的截断值）。
 - 原测试在新代码上通不过时，认过的几处之外测试里的别的改动（`counter.ts` 的 `loosening`，加上测试配置与清单的改动）按文件各列一项 `changed`，也要认：否则认过一次之后，后续没有断言行的改动会跟着过关。全部认完才不再算通不过。
 - 规则只放行“抹掉写死的值后前后一模一样、且没有放宽”的 `value`，原测试仍能通过时不用规则。规则与认可都只影响是否算动了手脚，结论里照样列出，`guard` 同样认。`.tna/approved.jsonl` 与 `policy.json` 本身不算被查的改动，也不让工作区算“有改动”。
+
+**给没有钩子的 agent：skill**（`skills/`、`cli/skills.ts`）。`guard` 的强制力只在 Claude Code 上有；别的 agent 以前靠人每次交代一句「收工前跑一下 `check --for-agent`」。
+
+- 随包带两个 skill，各是一份 `SKILL.md`，正文只教命令行：`tna-check`（收工前自查，按退出码 0、1、2 分别怎么办）与 `tna-delegate`（交办、看契约、等、传话、看审阅卡）。
+- `tna skills [dir]` 把它们放进一个 agent 的 skill 目录，缺省 `.claude/skills`；`guard` 装钩子时一并放（`--no-skills` 不放，`--off` 一并拿掉）。「自己放的」只认三件事同时成立：旁边有 `.tna-skill` 记号、内容和记号里的哈希对得上、文件没进 git。自己放的跟着新版本更新、`--off` 时删掉；其余的（人改过的、团队提交进仓库的、别处来的同名文件）既不覆盖也不删，也不在旁边留记号，`tna skills` 这时退出码是 1。放进去的是本机的副本，没被忽略的记进 `.git/info/exclude`，拿掉时把那几行一并拿掉：工作区不能因此变脏，否则 `check` 会改拿 HEAD 当对比基线，分支上已提交的改动就不查了。`dir` 从当前目录算起；`guard --off` 拿掉 `.claude/skills` 里自己放的那两份，不管当初是 `guard` 还是 `tna skills` 放的。
+- 边界与 §8.2 一致：`tna-delegate` 不教 agent 运行 `confirm`、`accept`、`reject`，只让它把命令交给人；`decide` 只传人当面选的那一项。这是嘱咐，不是强制：本机的 agent 以人的身份运行命令行，拦不住它自己敲 `tna accept`；拦得住的是没点名看过必看区块时的验收（非终端里会被拒），以及不可逆操作的两次确认。
+- skill 什么时候被用由 agent 判断，不保证触发，替代不了 Stop 钩子。
+- 正文里的每条命令由 `tests/tna-skill-files.test.ts` 用 `parseCall` 逐条解析，提到的旗标必须是用到的命令认得的；改了命令行参数，skill 要跟着改。
+- 没有实测过的：在一个没接 MCP、没有钩子的 agent 里，只靠 skill 走通一次委派和验收。
 
 **自己开的会话**（`cli/session-start.ts`、`orchestrator/session-memory.ts`）。把记忆带进人自己开的 Claude Code 会话。
 
