@@ -28,12 +28,12 @@ export function ItemRow({ snapshot, item, last }: { snapshot: Snapshot; item: In
 			<View style={{ flex: 1, gap: 3 }}>
 				<View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
 					{item.category !== "notice" && <Dot color={theme.needs} />}
-					<T size={13} tone={item.category === "notice" ? "muted" : "needs"} weight="600">{categoryLabel(item.category)}</T>
+					<T size="meta" tone={item.category === "notice" ? "muted" : "needs"} weight="strong">{categoryLabel(item.category)}</T>
 					{item.risk && <Risk level={item.risk} />}
 				</View>
-				<T weight="600" numberOfLines={3}>{lead}</T>
-				<T size={14} tone="muted" numberOfLines={2}>{sub}</T>
-				<T size={13} tone="muted">{[project, tr`已等 ${formatDuration(Date.now() - item.since)}`, (item.points ?? 0) > 0 && tr`关系到 ${item.points} 个需求点`, item.blocking > 0 && tr`阻塞 ${item.blocking} 个任务`].filter(Boolean).join(" · ")}</T>
+				<T weight="strong" numberOfLines={3}>{lead}</T>
+				<T size="aux" tone="muted" numberOfLines={2}>{sub}</T>
+				<T size="meta" tone="muted">{[project, tr`已等 ${formatDuration(Date.now() - item.since)}`, (item.points ?? 0) > 0 && tr`关系到 ${item.points} 个需求点`, item.blocking > 0 && tr`阻塞 ${item.blocking} 个任务`].filter(Boolean).join(" · ")}</T>
 			</View>
 			<Icon name="next" size={14} color={theme.muted} />
 		</Row>
@@ -44,10 +44,10 @@ export function ItemRow({ snapshot, item, last }: { snapshot: Snapshot; item: In
 export function StatusLine({ snapshot }: { snapshot: Snapshot }) {
 	const go = useGo();
 	const { status, at, inbox, server } = snapshot;
-	if (status === "live") return inbox?.quietUntil ? <T size={13} tone="muted">{tr`免打扰到 ${formatTime(inbox.quietUntil)}`}</T> : null;
-	if (status === "connecting") return <T size={13} tone="muted">{tr`正在连接…`}</T>;
-	if (status === "removed") return <View><T size={14} tone="bad">{tr`${server.name} 不认这台手机了：可能在电脑上移除了它，或者太久没用。重新配对就好。`}</T><Button kind="link" title={tr`重新配对`} onPress={() => go.navigate("Pair")} style={{ alignSelf: "flex-start" }} /></View>;
-	return <T size={13} tone="bad">{at ? tr`连不上，下面是 ${formatTime(at)} 的内容。会自动重试。` : tr`连不上。请确认电脑开着。人在外面时，要先在电脑上打开「在外面也要用」。`}</T>;
+	if (status === "live") return inbox?.quietUntil ? <T size="meta" tone="muted">{tr`免打扰到 ${formatTime(inbox.quietUntil)}`}</T> : null;
+	if (status === "connecting") return <T size="meta" tone="muted">{tr`正在连接…`}</T>;
+	if (status === "removed") return <View><T size="aux" tone="bad">{tr`${server.name} 不认这台手机了：可能在电脑上移除了它，或者太久没用。重新配对就好。`}</T><Button kind="link" title={tr`重新配对`} onPress={() => go.navigate("Pair")} style={{ alignSelf: "flex-start" }} /></View>;
+	return <T size="meta" tone="bad">{at ? tr`连不上，下面是 ${formatTime(at)} 的内容。会自动重试。` : tr`连不上。请确认电脑开着。人在外面时，要先在电脑上打开「在外面也要用」。`}</T>;
 }
 
 export function InboxScreen() {
@@ -72,7 +72,7 @@ export function InboxScreen() {
 			refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void refresh()} tintColor={theme.muted} />}
 			renderSectionHeader={({ section }) => (
 				<View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6, gap: 2 }}>
-					{section.title ? <T size={14} weight="600" tone="muted">{section.title}</T> : null}
+					{section.title ? <T size="aux" weight="strong" tone="muted">{section.title}</T> : null}
 					{section.first ? <StatusLine snapshot={section.snapshot} /> : null}
 				</View>
 			)}

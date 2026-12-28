@@ -86,14 +86,14 @@ export function PairScreen({ route, navigation }: NativeStackScreenProps<Screens
 		<KeyboardAvoidingView style={{ flex: 1, backgroundColor: theme.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
 			<ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20, gap: 20, paddingTop: first ? insets.top + 40 : 20, paddingBottom: insets.bottom + 24 }}>
 				<View style={{ gap: 8 }}>
-					<T size={26} weight="700" accessibilityRole="header">{first ? tr`连接你的电脑` : tr`再连一台`}</T>
+					<T size="head" weight="strong" accessibilityRole="header">{first ? tr`连接你的电脑` : tr`再连一台`}</T>
 					<T tone="muted">{tr`在电脑上打开 TNA 的「设置 → 手机与设备」，或在终端运行 tna device pair，就会出现二维码。`}</T>
 				</View>
 				{busy ? <View style={{ height: 160, alignItems: "center", justifyContent: "center", gap: 12 }}><ActivityIndicator /><T tone="muted">{tr`正在连接…`}</T></View>
 					: found ? (
 						<View style={{ gap: 12 }}>
-							<T weight="600">{tr`连接到 ${found.name ?? new URL(shown(found.urls[0]!)).hostname}？`}</T>
-							<T size={14} tone="muted">{found.urls.map(shown).join("\n")}</T>
+							<T weight="strong">{tr`连接到 ${found.name ?? new URL(shown(found.urls[0]!)).hostname}？`}</T>
+							<T size="aux" tone="muted">{found.urls.map(shown).join("\n")}</T>
 							<Button testID="pair-found" kind="primary" title={tr`连接`} onPress={() => void connect(found)} />
 							<Button title={tr`取消`} onPress={() => setFound(undefined)} />
 						</View>
@@ -101,7 +101,7 @@ export function PairScreen({ route, navigation }: NativeStackScreenProps<Screens
 				{error ? <Notice>{error}</Notice> : null}
 				{!busy && !found && (
 					<View style={{ gap: 14 }}>
-						<T size={15} weight="600">{tr`或手动输入`}</T>
+						<T weight="strong">{tr`或手动输入`}</T>
 						<Field testID="pair-address" label={tr`地址`} placeholder="192.168.1.5:8789" value={address} onChangeText={setAddress} autoCapitalize="none" autoCorrect={false} keyboardType="url" textContentType="URL" />
 						<Field testID="pair-code" label={tr`配对码`} placeholder="ABCDE-23456" value={code} onChangeText={setCode} autoCapitalize="characters" autoCorrect={false} />
 						<Button testID="pair-connect" title={tr`连接`} disabled={!address.trim()} onPress={manual} />

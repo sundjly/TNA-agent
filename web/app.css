@@ -9,7 +9,16 @@
 	--ok: #4ade80;
 	--warn: #fbbf24;
 	--danger: #f87171;
-	--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+	/* 字：角色令牌。字号和行高成对用；强调只有两档字重。 */
+	--font-ui: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+	--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, "Noto Sans Mono CJK SC", monospace;
+	--fs-micro: 11px; --lh-micro: 16px;
+	--fs-meta: 12px; --lh-meta: 18px;
+	--fs-aux: 13px; --lh-aux: 20px;
+	--fs-body: 14px; --lh-body: 22px;
+	--fs-title: 16px; --lh-title: 24px;
+	--fw-regular: 400;
+	--fw-strong: 600;
 }
 
 * {
@@ -24,7 +33,35 @@ body {
 	flex-direction: column;
 	background: var(--bg);
 	color: var(--text);
-	font: 14px/1.6 system-ui, -apple-system, "PingFang SC", sans-serif;
+	font: var(--fw-regular) var(--fs-body)/var(--lh-body) var(--font-ui);
+	-webkit-font-smoothing: antialiased;
+	text-autospace: normal;
+}
+
+h2,
+h3 {
+	text-wrap: balance;
+}
+p,
+li {
+	text-wrap: pretty;
+}
+strong {
+	font-weight: var(--fw-strong);
+}
+
+/* 等宽文字所见即所得：关掉继承来的中英间距。新增等宽规则要把选择器补进来 */
+code,
+pre,
+kbd,
+textarea,
+.mono,
+.tool,
+.msg p code,
+.msg li code,
+.codeblock-lang,
+.codeblock pre {
+	text-autospace: no-autospace;
 }
 
 header {
@@ -72,11 +109,13 @@ header {
 	color: var(--muted);
 }
 .small {
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 }
 .mono {
 	font-family: var(--mono);
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 }
 
 main {
@@ -100,8 +139,9 @@ main {
 #audit-pane > summary {
 	margin: 0;
 	padding: 10px 16px;
-	font-size: 13px;
-	font-weight: 600;
+	font-size: var(--fs-aux);
+	line-height: var(--lh-aux);
+	font-weight: var(--fw-strong);
 	color: var(--muted);
 	border-bottom: 1px solid var(--border);
 	display: flex;
@@ -129,7 +169,8 @@ main {
 }
 .msg .who {
 	display: block;
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 	color: var(--muted);
 	margin-bottom: 2px;
 }
@@ -148,7 +189,8 @@ main {
 	padding: 8px 10px;
 	margin-bottom: 10px;
 	font-family: var(--mono);
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 }
 .tool .head {
 	display: flex;
@@ -175,7 +217,8 @@ main {
 
 .status {
 	color: var(--warn);
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 	margin-bottom: 10px;
 }
 
@@ -299,7 +342,7 @@ select {
 	background: transparent;
 	color: var(--muted);
 	border-left: 1px solid var(--border);
-	font-weight: 400;
+	font-weight: var(--fw-regular);
 	padding: 10px 0;
 }
 #tabs button:first-child {
@@ -307,7 +350,7 @@ select {
 }
 #tabs button.active {
 	color: var(--accent);
-	font-weight: 600;
+	font-weight: var(--fw-strong);
 }
 
 /* W8：streaming 呼吸点；prefers-reduced-motion 时静止 */
@@ -345,7 +388,7 @@ button {
 	border-radius: 6px;
 	padding: 7px 16px;
 	font: inherit;
-	font-weight: 600;
+	font-weight: var(--fw-strong);
 	cursor: pointer;
 	white-space: nowrap; /* W8-r1：不换行防逐字竖排/折行，挤压交给可收缩的兄弟项 */
 }
@@ -358,7 +401,7 @@ a.ghost {
 a.ghost {
 	border-radius: 6px;
 	padding: 7px 16px;
-	font-weight: 600;
+	font-weight: var(--fw-strong);
 	text-decoration: none;
 	white-space: nowrap;
 }
@@ -389,6 +432,9 @@ button.danger {
 #approval h3 {
 	margin: 0 0 10px;
 	color: var(--warn);
+	font-size: var(--fs-title);
+	line-height: var(--lh-title);
+	font-weight: var(--fw-strong);
 }
 #approval p {
 	margin: 6px 0;
@@ -444,7 +490,8 @@ button.danger {
 	#notify,
 	#lang,
 	#login {
-		font-size: 12px;
+		font-size: var(--fs-meta);
+		line-height: var(--lh-meta);
 		padding: 6px 10px;
 	}
 	#login {
@@ -463,7 +510,8 @@ button.danger {
 	textarea,
 	input,
 	select {
-		font-size: 16px;
+		font-size: var(--fs-title);
+		line-height: var(--lh-title);
 	}
 	#usage {
 		display: none;
@@ -476,10 +524,11 @@ button.danger {
 	border: 1px solid var(--warn);
 	border-radius: 6px;
 	padding: 8px 10px;
-	font-size: 13px;
+	font-size: var(--fs-aux);
+	line-height: var(--lh-aux);
 }
 
-:root { --ok: #409a62; --deny: #d25a5a; --pending: #b58b2f; --info: #5e84bd; --space: 12px; --font: 14px; }
+:root { --ok: #409a62; --deny: #d25a5a; --pending: #b58b2f; --info: #5e84bd; --space: 12px; }
 .deny { color: var(--deny); border-left: 3px solid var(--deny); padding: var(--space); }
 .pending { border: 1px solid var(--pending); padding: var(--space); white-space: pre-wrap; }
 .tool { margin: var(--space) 0; padding: var(--space); }
@@ -496,7 +545,8 @@ button.danger {
 .msg p code,
 .msg li code {
 	font-family: var(--mono);
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 	background: var(--panel);
 	border: 1px solid var(--border);
 	border-radius: 4px;
@@ -518,7 +568,8 @@ button.danger {
 }
 .codeblock-lang {
 	font-family: var(--mono);
-	font-size: 11px;
+	font-size: var(--fs-micro);
+	line-height: var(--lh-micro);
 	color: var(--muted);
 }
 .codeblock pre {
@@ -528,19 +579,22 @@ button.danger {
 	max-width: 100%;
 	white-space: pre;
 	font-family: var(--mono);
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 }
 .thinking-box { margin: 0 0 8px; }
 .thinking-box summary {
 	cursor: pointer;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 }
 .thinking-box .thinking { margin: 4px 0 0; }
 
 /* W9：断线待发队列灰卡（仅内存，刷新即丢） */
 .pending-hint {
-	font-size: 12px;
+	font-size: var(--fs-meta);
+	line-height: var(--lh-meta);
 	color: var(--warn);
 	margin-bottom: 8px;
 }

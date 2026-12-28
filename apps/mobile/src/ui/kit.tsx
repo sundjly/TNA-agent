@@ -3,12 +3,12 @@ import { SymbolView } from "expo-symbols";
 import type { ComponentProps, ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, type TextInputProps, type TextStyle, View, type ViewStyle } from "react-native";
 import { riskInfo } from "../../../../web/tna/model.js";
-import { type Theme, useTheme } from "./theme";
+import { type TextRole, type Theme, TYPE, useTheme, WEIGHT } from "./theme";
 
 type Tone = "text" | "muted" | "needs" | "bad" | "pass";
-export function T({ children, tone = "text", size = 16, weight = "400", style, ...rest }: { children: ReactNode; tone?: Tone; size?: number; weight?: TextStyle["fontWeight"]; style?: TextStyle } & Omit<ComponentProps<typeof Text>, "style">) {
+export function T({ children, tone = "text", size = "body", weight = "regular", style, ...rest }: { children: ReactNode; tone?: Tone; size?: TextRole; weight?: keyof typeof WEIGHT; style?: TextStyle } & Omit<ComponentProps<typeof Text>, "style">) {
 	const theme = useTheme();
-	return <Text {...rest} style={[{ color: theme[tone], fontSize: size, lineHeight: Math.round(size * 1.45), fontWeight: weight }, style]}>{children}</Text>;
+	return <Text {...rest} style={[{ color: theme[tone], ...TYPE[size], fontWeight: WEIGHT[weight] }, style]}>{children}</Text>;
 }
 
 /** SF Symbols 与 Material Symbols 各用各的，看着才像本机应用 */
@@ -30,7 +30,7 @@ export function Button({ title, onPress, kind = "plain", busy = false, disabled 
 		<Pressable testID={testID} accessibilityRole="button" accessibilityState={{ disabled: off, busy }} disabled={off} onPress={onPress}
 			style={({ pressed }) => [styles.button, kind === "link" ? styles.link : { backgroundColor: kind === "primary" ? theme.accent : theme.surface, borderColor: kind === "primary" ? "transparent" : theme.line, borderWidth: StyleSheet.hairlineWidth }, { opacity: off ? 0.5 : pressed ? 0.75 : 1 }, style]}>
 			{busy && <ActivityIndicator size="small" color={color} />}
-			<Text style={{ color, fontSize: 16, fontWeight: "600", textAlign: "center", flexShrink: 1 }}>{title}</Text>
+			<Text style={{ color, ...TYPE.body, fontWeight: WEIGHT.strong, textAlign: "center", flexShrink: 1 }}>{title}</Text>
 		</Pressable>
 	);
 }
@@ -57,9 +57,9 @@ export function Field({ label, hint, ...props }: { label: string; hint?: string 
 	const theme = useTheme();
 	return (
 		<View style={{ gap: 6 }}>
-			<T size={14} tone="muted">{label}</T>
+			<T size="aux" tone="muted">{label}</T>
 			<TextInput accessibilityLabel={label} placeholderTextColor={theme.muted} {...props} style={[styles.input, { color: theme.text, backgroundColor: theme.surface, borderColor: theme.line }, props.style]} />
-			{hint ? <T size={13} tone="muted">{hint}</T> : null}
+			{hint ? <T size="meta" tone="muted">{hint}</T> : null}
 		</View>
 	);
 }
@@ -68,7 +68,7 @@ export function Chip({ title, on, onPress }: { title: string; on: boolean; onPre
 	const theme = useTheme();
 	return (
 		<Pressable accessibilityRole="button" accessibilityState={{ selected: on }} onPress={onPress} hitSlop={6} style={[styles.chip, { backgroundColor: on ? theme.accent : theme.surface, borderColor: on ? "transparent" : theme.line }]}>
-			<Text style={{ color: on ? theme.onAccent : theme.text, fontSize: 14, fontWeight: "500" }}>{title}</Text>
+			<Text style={{ color: on ? theme.onAccent : theme.text, ...TYPE.aux, fontWeight: on ? WEIGHT.strong : WEIGHT.regular }}>{title}</Text>
 		</Pressable>
 	);
 }
@@ -77,14 +77,14 @@ export function Risk({ level }: { level: string }) {
 	const theme: Theme = useTheme();
 	const { label, tone } = riskInfo(level);
 	const [color, background] = tone === "r3" ? [theme.r3, theme.r3bg] : tone === "r2" ? [theme.r2, theme.r2bg] : [theme.muted, theme.sunken];
-	return <Text style={{ color, backgroundColor: background, fontSize: 12, fontWeight: "600", paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, overflow: "hidden" }}>{label}</Text>;
+	return <Text style={{ color, backgroundColor: background, fontSize: TYPE.micro.fontSize, fontWeight: WEIGHT.strong, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, overflow: "hidden" }}>{label}</Text>;
 }
 
 export const Dot = ({ color, size = 8 }: { color: string; size?: number }) => <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color }} />;
 
 /** 出了什么事、怎么办：屏幕阅读器会读出来 */
 export function Notice({ children, tone = "bad" }: { children: ReactNode; tone?: Tone }) {
-	return <View accessibilityLiveRegion="polite" accessibilityRole="alert"><T size={15} tone={tone}>{children}</T></View>;
+	return <View accessibilityLiveRegion="polite" accessibilityRole="alert"><T tone={tone}>{children}</T></View>;
 }
 
 const styles = StyleSheet.create({
@@ -92,6 +92,6 @@ const styles = StyleSheet.create({
 	link: { minHeight: 44, paddingHorizontal: 0 },
 	card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
 	row: { minHeight: 56, paddingHorizontal: 16, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
-	input: { minHeight: 48, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
+	input: { minHeight: 48, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 12, fontSize: TYPE.body.fontSize },
 	chip: { minHeight: 34, paddingHorizontal: 14, justifyContent: "center", borderRadius: 17, borderWidth: StyleSheet.hairlineWidth },
 });

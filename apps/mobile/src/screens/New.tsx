@@ -38,13 +38,13 @@ function Outcome({ connection, routed, project, onChange }: { connection: Connec
 	const newTask = (id: string) => void follow("reassign", { newTask: true, ...(id ? { project: id } : {}) });
 	return (
 		<View style={{ gap: 10 }}>
-			<T size={14} tone="muted" weight="600">{HEAD[action]}</T>
-			{task && <T weight="600">{task.title}</T>}
-			<T size={14} tone="muted">{ts(routed.reason)}</T>
+			<T size="aux" tone="muted" weight="strong">{HEAD[action]}</T>
+			{task && <T weight="strong">{task.title}</T>}
+			<T size="aux" tone="muted">{ts(routed.reason)}</T>
 			{error ? <Notice>{error}</Notice> : null}
 			{action === "ask" && (routed.options ?? []).map((o) => <Button key={o.taskId} title={o.title} disabled={busy} onPress={() => void follow("reassign", { taskId: o.taskId })} />)}
 			{(action === "ask" || action === "chat") && !askProject && <Button kind="primary" title={action === "ask" ? tr`新任务` : tr`仍然建任务`} disabled={busy} onPress={() => newTask(project)} />}
-			{askProject && <><T size={14} tone="muted">{tr`建在哪个项目？`}</T>{projects.map((p) => <Button key={p.id} title={p.name} disabled={busy} onPress={() => newTask(p.id)} />)}</>}
+			{askProject && <><T size="aux" tone="muted">{tr`建在哪个项目？`}</T>{projects.map((p) => <Button key={p.id} title={p.name} disabled={busy} onPress={() => newTask(p.id)} />)}</>}
 			{task && action !== "undone" && (
 				<View style={{ flexDirection: "row", gap: 10 }}>
 					<Button style={{ flex: 1 }} title={tr`打开任务`} onPress={() => go.navigate("Web", { server: server.id, to: hashOf({ view: task.state === "clarifying" ? "contract" : "task", id: task.id }), title: task.title })} />
@@ -99,11 +99,11 @@ export function NewScreen({ route }: { route: { params?: { text?: string } } }) 
 				{servers.length > 1 && <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>{servers.map((s) => <Chip key={s.server.id} title={s.server.name} on={s === snapshot} onPress={() => { setChosen(s.server.id); setProject(""); }} />)}</View>}
 				<Field testID="new-text" label={tr`要委派的事`} placeholder={tr`交给它一件事…`} value={text} onChangeText={setText} multiline editable={!busy} style={{ minHeight: 120, textAlignVertical: "top" }} hint={tr`说一句就行。想用语音，点键盘上的话筒。`} />
 				{snapshot.projects.length > 1 && (
-					<View style={{ gap: 8 }}><T size={14} tone="muted">{tr`项目`}</T>
+					<View style={{ gap: 8 }}><T size="aux" tone="muted">{tr`项目`}</T>
 						<View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}><Chip title={tr`自动判断`} on={!project} onPress={() => setProject("")} />{snapshot.projects.map((p) => <Chip key={p.id} title={p.name} on={project === p.id} onPress={() => setProject(p.id)} />)}</View>
 					</View>
 				)}
-				<View style={{ gap: 8 }}><T size={14} tone="muted">{tr`类型`}</T>
+				<View style={{ gap: 8 }}><T size="aux" tone="muted">{tr`类型`}</T>
 					<View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>{([["", tr`自动判断`], ["task", tr`单个任务`], ["requirement", tr`需求`]] as const).map(([value, title]) => <Chip key={value} title={title} on={kind === value} onPress={() => setKind(value)} />)}</View>
 				</View>
 				{error ? <Notice>{error}</Notice> : null}
@@ -113,7 +113,7 @@ export function NewScreen({ route }: { route: { params?: { text?: string } } }) 
 				{routed && <Card style={{ padding: 16 }}><Outcome connection={connection} routed={routed} project={project} onChange={setResult} /></Card>}
 				{sent.length > 0 && (
 					<View style={{ gap: 8 }}>
-						<T size={14} weight="600" tone="muted">{tr`连上后已发出`}</T>
+						<T size="aux" weight="strong" tone="muted">{tr`连上后已发出`}</T>
 						{sent.map((q) => (
 							<Card key={q.id} style={{ padding: 16, gap: 10 }}>
 								<T>{q.text}</T>
@@ -125,7 +125,7 @@ export function NewScreen({ route }: { route: { params?: { text?: string } } }) 
 				)}
 				{unsent.length > 0 && (
 					<View style={{ gap: 8 }}>
-						<T size={14} weight="600" tone="muted">{tr`等着发出去`}</T>
+						<T size="aux" weight="strong" tone="muted">{tr`等着发出去`}</T>
 						{unsent.map((q) => (
 							<Card key={q.id} style={{ padding: 14, gap: 6 }}>
 								<T>{q.text}</T>

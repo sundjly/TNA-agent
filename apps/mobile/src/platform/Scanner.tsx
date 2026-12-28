@@ -12,7 +12,7 @@ export function Scanner({ onCode }: { onCode: (text: string) => boolean }) {
 	if (!permission.granted) return (
 		<View style={{ gap: 8 }}>
 			<Button kind="primary" title={tr`用相机扫码`} onPress={() => void (permission.canAskAgain ? ask() : Linking.openSettings())} />
-			{!permission.canAskAgain && <T size={13} tone="muted">{tr`相机权限被关掉了，要到系统设置里打开。也可以在下面手动输入。`}</T>}
+			{!permission.canAskAgain && <T size="meta" tone="muted">{tr`相机权限被关掉了，要到系统设置里打开。也可以在下面手动输入。`}</T>}
 		</View>
 	);
 	return (
