@@ -13,3 +13,16 @@ const DARK: Theme = {
 };
 export type Theme = typeof LIGHT;
 export const useTheme = (): Theme => (useColorScheme() === "dark" ? DARK : LIGHT);
+
+/** 字：和网页端同一组角色名，手机上整体大一档。字号和行高成对。 */
+export const TYPE = {
+	micro: { fontSize: 12, lineHeight: 18 },
+	meta: { fontSize: 13, lineHeight: 19 },
+	aux: { fontSize: 14, lineHeight: 20 },
+	body: { fontSize: 16, lineHeight: 24 },
+	title: { fontSize: 20, lineHeight: 28 },
+	head: { fontSize: 24, lineHeight: 32 },
+} as const;
+export type TextRole = keyof typeof TYPE;
+/** 强调只有两档 */
+export const WEIGHT = { regular: "400", strong: "600" } as const;

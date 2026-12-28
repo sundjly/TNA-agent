@@ -5,7 +5,7 @@ import { tr } from "../../../../web/tna/i18n.js";
 import { hashOf, useGo } from "../nav";
 import { useApp } from "../store";
 import { Chip, Dot, Icon, Row, T } from "../ui/kit";
-import { useTheme } from "../ui/theme";
+import { TYPE, useTheme } from "../ui/theme";
 import { StatusLine } from "./Inbox";
 
 interface Entry { id: string; title: string; project: string; status: string; at?: number; route: { view: string; id?: string } }
@@ -31,19 +31,19 @@ export function TasksScreen() {
 				<View style={{ padding: 16, gap: 12 }}>
 					{servers.length > 1 && <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>{servers.map((s) => <Chip key={s.server.id} title={s.server.name} on={s === snapshot} onPress={() => setChosen(s.server.id)} />)}</View>}
 					<TextInput value={query} onChangeText={setQuery} placeholder={tr`搜索任务`} accessibilityLabel={tr`搜索任务`} placeholderTextColor={theme.muted} clearButtonMode="while-editing" autoCorrect={false}
-						style={{ minHeight: 44, borderRadius: 12, paddingHorizontal: 14, fontSize: 16, color: theme.text, backgroundColor: theme.sunken }} />
+						style={{ minHeight: 44, borderRadius: 12, paddingHorizontal: 14, fontSize: TYPE.body.fontSize, color: theme.text, backgroundColor: theme.sunken }} />
 					<StatusLine snapshot={snapshot} />
 				</View>
 			}
 			ListEmptyComponent={<View style={{ padding: 32 }}><T tone="muted" style={{ textAlign: "center" }}>{words.length ? tr`没有匹配的任务。` : tr`还没有任务。`}</T></View>}
-			renderSectionHeader={({ section }) => <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6 }}><T size={14} weight="600" tone="muted">{section.title}</T></View>}
+			renderSectionHeader={({ section }) => <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6 }}><T size="aux" weight="strong" tone="muted">{section.title}</T></View>}
 			renderItem={({ item, index, section }) => (
 				<View style={{ backgroundColor: theme.surface }}>
 					<Row last={index === section.data.length - 1} onPress={() => go.navigate("Web", { server: snapshot.server.id, to: hashOf(item.route), title: item.title })}>
 						{section.key === "needs" && <Dot color={theme.needs} />}
 						<View style={{ flex: 1, gap: 2 }}>
-							<T numberOfLines={2} weight="500">{item.title}</T>
-							<T size={13} tone="muted">{[item.status, project(item.project), item.at && formatWhen(item.at, Date.now())].filter(Boolean).join(" · ")}</T>
+							<T numberOfLines={2} weight="strong">{item.title}</T>
+							<T size="meta" tone="muted">{[item.status, project(item.project), item.at && formatWhen(item.at, Date.now())].filter(Boolean).join(" · ")}</T>
 						</View>
 						<Icon name="next" size={14} color={theme.muted} />
 					</Row>

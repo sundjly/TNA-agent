@@ -17,7 +17,7 @@ const inRepo = (path: string): boolean => existsSync(join(REPO, path));
 const LIMIT = 32 * 1024;
 const ADVICE = "仅嘱咐";
 /** 没有测试守着的规则。往这里加一条，等于承认它全靠记得 */
-const ADVICE_ONLY: readonly string[] = ["P1", "P2", "T1"];
+const ADVICE_ONLY: readonly string[] = ["P1", "P2", "T1", "U6"];
 /** 反引号里长这样的算仓库路径，必须存在 */
 const PATH = /^(?:src|tests|docs|scripts|config|web|skills|deploy|apps|relay|\.github)\/[\w./@-]+$|^(?:AGENTS|CLAUDE|CHANGELOG|README)\.md$/;
 
@@ -68,7 +68,7 @@ const agents = read("AGENTS.md");
 test("表格解析得出来 —— 否则下面几条是空转", () => {
 	const rules = rulesOf(agents);
 	assert.ok(rules.length >= 30, `只解析出 ${rules.length} 条`);
-	for (const group of ["G", "T", "P"]) assert.ok(rules.some((r) => r.id.startsWith(group)), `${group} 组一条都没有`);
+	for (const group of ["G", "T", "U", "P"]) assert.ok(rules.some((r) => r.id.startsWith(group)), `${group} 组一条都没有`);
 	assert.equal(agents.split("\n").filter((line) => /^\| [A-Z]\d+ \|/.test(line)).length, rules.length, "有的规则行列数不对，没被解析到");
 });
 

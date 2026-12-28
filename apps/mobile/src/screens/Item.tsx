@@ -61,8 +61,8 @@ export function ItemScreen({ route, navigation }: NativeStackScreenProps<Screens
 		<KeyboardAvoidingView style={{ flex: 1, backgroundColor: theme.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={insets.top + 44}>
 			<ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: insets.bottom + 24 }}>
 				<View style={{ gap: 6 }}>
-					<View style={{ flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" }}><T size={14} tone="muted">{project}</T>{item.risk && <Risk level={item.risk} />}</View>
-					<T size={20} weight="600">{ts(item.ask)}</T>
+					<View style={{ flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" }}><T size="aux" tone="muted">{project}</T>{item.risk && <Risk level={item.risk} />}</View>
+					<T size="title" weight="strong">{ts(item.ask)}</T>
 					<T tone="muted">{item.title}</T>
 				</View>
 
@@ -78,8 +78,8 @@ export function ItemScreen({ route, navigation }: NativeStackScreenProps<Screens
 												<Pressable key={i} testID={`option-${i}`} accessibilityRole="radio" accessibilityState={{ checked: on }} disabled={busy}
 													onPress={() => { setPicked(i); void Haptics.selectionAsync().catch(() => {}); }}
 													style={{ borderRadius: 14, padding: 14, gap: 4, backgroundColor: theme.surface, borderWidth: on ? 2 : StyleSheet.hairlineWidth, margin: on ? 0 : 2 - StyleSheet.hairlineWidth, borderColor: on ? theme.accent : theme.line }}>
-													<T weight="600">{ts(option.label)}{i === decision.recommended ? <T size={13} tone="needs" weight="600">{`  ${tr`推荐`}`}</T> : null}</T>
-													<T size={14} tone="muted">{ts(option.consequence)}</T>
+													<T weight="strong">{ts(option.label)}{i === decision.recommended ? <T size="meta" tone="needs" weight="strong">{`  ${tr`推荐`}`}</T> : null}</T>
+													<T size="aux" tone="muted">{ts(option.consequence)}</T>
 												</Pressable>
 											);
 										})}
@@ -88,14 +88,14 @@ export function ItemScreen({ route, navigation }: NativeStackScreenProps<Screens
 									{error ? <Notice>{error}</Notice> : null}
 									<Button testID="decide" kind="primary" busy={busy} disabled={picked === undefined} title={picked === undefined ? tr`先选一项` : tr`就这么定：${ts(decision.options[picked]!.label)}`}
 										onPress={() => void act(async () => { await connection.decide(item, picked!, note); return tr`已决定：${ts(decision.options[picked!]!.label)}`; })} />
-									<T size={13} tone="muted">{decisionTiming(decision, Date.now())}</T>
+									<T size="meta" tone="muted">{decisionTiming(decision, Date.now())}</T>
 								</>
 							)}
 							{quickConfirm && (
 								<>
 									<T tone="muted">{tr`按模板「${quickConfirm.template}」起草，${quickConfirm.criteria.length} 条验收标准`}</T>
 									<Card style={{ padding: 14, gap: 8 }}>{quickConfirm.criteria.map((c, i) => <T key={i}>{`${i + 1}. ${ts(c)}`}</T>)}</Card>
-									{quickConfirm.constraints.length > 0 && <T size={14} tone="muted">{tr`约束：${quickConfirm.constraints.join(tr`；`)}`}</T>}
+									{quickConfirm.constraints.length > 0 && <T size="aux" tone="muted">{tr`约束：${quickConfirm.constraints.join(tr`；`)}`}</T>}
 									{error ? <Notice>{error}</Notice> : null}
 									<Button testID="confirm" kind="primary" busy={busy} title={tr`确认并开始`} onPress={() => void act(async () => { await connection.confirm(item); return tr`契约已确认，开始执行。`; })} />
 								</>

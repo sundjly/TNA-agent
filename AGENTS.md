@@ -92,6 +92,21 @@ npm run test:bounded
 | T15 | 给人看的文案以中文为源，界面和服务端的每一句都要有英文 | `web/tna/i18n.js` | `tests/tna-web-i18n.test.ts` |
 | T16 | VOAH 的口径不许改松：只计上线满 14 天且期内没有逃逸缺陷的需求；倍数只和锁定的基线比，没有就写「未校准」 | `docs/tna/technical-design.md` | `tests/tna-enterprise-metrics.test.ts`、`tests/tna-api-metrics.test.ts` |
 
+### 界面排版
+
+令牌的出处是 `web/tna/app.css` 的 `:root`。其他网页界面照抄同名定义，取值可以不同：统一的是角色，不是像素。
+
+8 个角色，各有分工：`micro` 快捷键、角标数字；`meta` 时间、标签、状态、提示、代码；`aux` 次要说明、筹码、工具调用；`body` 界面正文、列表行、按钮；`read` 需要逐字读的长文；`title` 页面标题、面包屑；`head` 审阅结论、文档大标题、完成卡、登录；`figure` 大数字。
+
+| 编号 | 规则 | 出处 | 守卫 |
+|---|---|---|---|
+| U1 | 字号、行高、字重、字体只用令牌：`--fs-*`、`--lh-*`、`--fw-*`、`--font-ui`、`--mono`。新增文字先归到一个角色，不新增档位 | `web/tna/app.css` | `tests/ui-typography.test.ts` |
+| U2 | 字号和行高成对用同一角色：设了字号的规则同时设行高。字重只有 `--fw-regular`、`--fw-strong` 两档 | `web/tna/app.css` | `tests/ui-typography.test.ts` |
+| U3 | 各网页界面的 `--font-ui`、`--mono` 和两档字重逐字相同；根上写抗锯齿（WebKit 和 Firefox 各一条）和 `text-autospace: normal` | `web/tna/app.css` | `tests/ui-typography.test.ts` |
+| U4 | 等宽文字（代码、diff、路径）关掉自动中英间距：`text-autospace: no-autospace` | `web/tna/app.css` | `tests/ui-typography.test.ts` |
+| U5 | 手机端用 `TYPE`/`WEIGHT`，不写数字字号 | `apps/mobile/src/ui/theme.ts` | `tests/ui-typography.test.ts` |
+| U6 | 先用间距分组，再考虑分隔线：一项之内 4px，两项之间 16–24px，标题上方间距大于下方。需要逐字读的段落限宽 `max-width: var(--measure)`。标题用 `text-wrap: balance`，正文用 `text-wrap: pretty`。要对齐比较的数字用 `font-variant-numeric: tabular-nums`。数值和单位之间用不换行空格 | `web/tna/app.css` | 仅嘱咐 |
+
 ### 仓库与流程
 
 | 编号 | 规则 | 出处 | 守卫 |

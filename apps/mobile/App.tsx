@@ -25,7 +25,7 @@ import { TasksScreen } from "./src/screens/Tasks";
 import { WebScreen } from "./src/screens/Web";
 import { store, useApp } from "./src/store";
 import { Button, Icon } from "./src/ui/kit";
-import { useTheme } from "./src/ui/theme";
+import { TYPE, useTheme, WEIGHT } from "./src/ui/theme";
 
 const Stack = createNativeStackNavigator<Screens>();
 const Tabs = createBottomTabNavigator();
@@ -40,7 +40,7 @@ function Home() {
 	const waiting = waitingCount(useApp().servers);
 	const icon = (name: Parameters<typeof Icon>[0]["name"]) => ({ color, size }: { color: string; size: number }) => <Icon name={name} color={color} size={size} />;
 	return (
-		<Tabs.Navigator screenOptions={{ tabBarActiveTintColor: theme.text, tabBarInactiveTintColor: theme.muted, headerShadowVisible: false, headerStyle: { backgroundColor: theme.bg }, headerTitleAlign: "left", headerTitleStyle: { fontSize: 24, fontWeight: "700" } }}>
+		<Tabs.Navigator screenOptions={{ tabBarActiveTintColor: theme.text, tabBarInactiveTintColor: theme.muted, headerShadowVisible: false, headerStyle: { backgroundColor: theme.bg }, headerTitleAlign: "left", headerTitleStyle: { ...TYPE.head, fontWeight: WEIGHT.strong } }}>
 			<Tabs.Screen name="Inbox" component={InboxScreen} options={{ title: tr`收件箱`, tabBarIcon: icon("inbox"), tabBarButtonTestID: "tab-inbox", ...(waiting ? { tabBarBadge: waiting, tabBarBadgeStyle: { backgroundColor: theme.needs, color: theme.dark ? "#17171b" : "#fff" } } : {}) }} />
 			<Tabs.Screen name="Tasks" component={TasksScreen} options={{ title: tr`任务`, tabBarIcon: icon("tasks"), tabBarButtonTestID: "tab-tasks" }} />
 			<Tabs.Screen name="New" component={NewScreen as never} options={{ title: tr`交办`, tabBarIcon: icon("compose"), tabBarButtonTestID: "tab-new" }} />
