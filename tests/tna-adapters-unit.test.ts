@@ -454,6 +454,8 @@ describe("独立验证", () => {
 			["default", "reviewer", false], ["m", "m", true], ["acme/m1", "acme/m2", false], ["x/deepseek-v4", "y/deepseek-v4", true],
 			["claude/sonnet", "claude/opus", false], ["claude", "claude/opus", true], ["acme/m1", "zeta/n1", false], ["claude", "codex", false], ["claude/sonnet", "codex", false],
 			["codex/deepseek/v4", "opencode/openrouter/deepseek/v4", true],
+			// 接入的机器上的同一个 agent：换台机器不算换了模型
+			["codex-at-laptop", "codex", true], ["claude-at-laptop/sonnet", "claude/sonnet", true], ["claude-at-laptop/sonnet", "claude/opus", false], ["codex-at-laptop", "claude/opus", false],
 		] as const) assert.equal(sameModel(a, b), same, `${a} vs ${b}`);
 	});
 

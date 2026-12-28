@@ -47,7 +47,7 @@ export const sessionCookie = (id: string, maxAgeSec: number): string => `${SESSI
 /** 本机模式登录一次管多久 */
 const LOCAL_LOGIN_MS = 30 * 86_400_000;
 /** 手机应用和命令行自己保管凭证；其余（浏览器、桌面应用的窗口）只有 cookie */
-export const NATIVE: ReadonlySet<string> = new Set(["ios", "android", "cli"]);
+export const NATIVE: ReadonlySet<string> = new Set(["ios", "android", "cli", "runner"]);
 const DEVICE_COOKIE_SEC = 30 * 86_400;
 const CLI_GRANT_MS = 60_000;
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;

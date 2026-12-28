@@ -204,6 +204,8 @@ export interface Snapshot {
 	/** 把一个提交连同它需要的对象放进 dir 这个新的裸仓库（refs/tna/base） */
 	export(commit: string, dir: string): Promise<void>;
 	push(commit: string, branch: string): Promise<void>;
+	/** 把快照内容连同对象放进 dir 这个独立的裸仓库（已经建好），返回内容的树 id：给接入的机器来回同步用 */
+	keep(dir: string): Promise<string>;
 	/** 远端分支当前内容的树 id */
 	remoteTree(branch: string): Promise<string>;
 	/** 把这些文件恢复成起点的样子（起点没有的就删掉）；只改工作区，不影响已经算好的 diff */
@@ -263,6 +265,46 @@ export class WorkspaceGit {
 		// 工作区本身被换成软链接时，快照会读到别处的文件
 		if (!existsSync(workspace) || !lstatSync(workspace).isDirectory()) throw new TnaError("not_found", "工作区目录不存在");
 		return hostShell(resolve(workspace));
+	}
+
+	/**
+	 * 把工作区的起点提交连同它的历史做成 bundle 写到 file：接入的机器拿它，那边的工作区才有 git 历史。
+	 * have：对方已经有的提交，它们之前的部分不带。返回起点提交；undefined = 起点是空仓库。
+	 * sent=false：对方手里已经有了，file 没有写。
+	 */
+	async baseBundle(ref: string, file: string, have: readonly string[]): Promise<{ base: string; sent: boolean } | undefined> {
+		const record = this.session(ref);
+		const source = this.#source(record.repo);
+		if (!source) throw new TnaError("unavailable", NO_RELAY);
+		const { base } = record;
+		if (!base) return undefined;
+		const home = gitTemp();
+		try {
+			const dir = join(home, "repo.git");
+			const run = (args: string[]) => hostGit(args, home, home, { GIT_DIR: dir });
+			const must = async (args: string[]): Promise<string> => {
+				const r = await run(args);
+				if (r.code !== 0) throw new TnaError("unavailable", `git ${args[0]} 失败：${r.stderr.trim().slice(-300)}`);
+				return r.stdout.trim();
+			};
+			const init = await hostGit(["init", "--bare", "--quiet", "--template=", "-b", "main", dir], home, home);
+			const found = await hostGit(["rev-parse", "--path-format=absolute", "--git-path", "objects"], source, home);
+			if (init.code !== 0 || found.code !== 0) throw new TnaError("unavailable", "读不到 source 仓库的对象库");
+			// 起点可能是前一个子任务的成果：那个提交在自己的对象库里，历史在 source 里
+			const relay = this.relayObjects(ref);
+			writeFileSync(join(dir, "objects/info/alternates"), `${[found.stdout.trim(), ...(relay ? [relay] : [])].join("\n")}\n`);
+			const known: string[] = [];
+			for (const commit of have) {
+				if (!/^[0-9a-f]{40,64}$/.test(commit) || (await run(["cat-file", "-e", `${commit}^{commit}`])).code !== 0) continue;
+				if ((await run(["merge-base", "--is-ancestor", base, commit])).code === 0) return { base, sent: false };
+				known.push(commit);
+			}
+			await must(["update-ref", "refs/tna/base", base]);
+			await must(["bundle", "create", "--quiet", file, "refs/tna/base", ...known.map((commit) => `^${commit}`)]);
+			return { base, sent: true };
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
 	}
 
 	/** 交付尝试记录：推送之前落盘，工作区之后没了也能对账 */
@@ -369,6 +411,13 @@ export class WorkspaceGit {
 					await shell.writeAlternates(join(dir, "objects/info/alternates"), objects);
 					await git(["update-ref", "refs/tna/base", commit], bare);
 					await git(["-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", gitDir, "+refs/tna/base:refs/tna/base"], { GIT_DIR: dir });
+				},
+				keep: async (dir) => {
+					if (!objects) throw new TnaError("unavailable", NO_RELAY);
+					const epoch = { GIT_AUTHOR_NAME: "TNA", GIT_AUTHOR_EMAIL: "tna@localhost", GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_NAME: "TNA", GIT_COMMITTER_EMAIL: "tna@localhost", GIT_COMMITTER_DATE: "@0 +0000" };
+					await git(["update-ref", "refs/tna/keep", await git(["commit-tree", tree, "-m", "tna sync"], { ...bare, ...epoch })], bare);
+					await git(["-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", gitDir, "+refs/tna/keep:refs/tna/kept"], { GIT_DIR: dir });
+					return tree;
 				},
 				push: async (commit, branch) => {
 					const dest = source ?? record.originUrl;

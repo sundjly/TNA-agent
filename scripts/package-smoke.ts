@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type AddressInfo, createServer } from "node:net";
@@ -62,6 +62,18 @@ try {
 	writeFileSync(join(dir, "shop/package.json"), JSON.stringify({ name: "shop", scripts: { test: "node --test" } }));
 	git("add", "-A");
 	git("commit", "-qm", "init");
+
+	// skill 真的在包里，装好的命令放得进去、拿得掉
+	{
+		const env = { ...process.env, TNA_HOME: join(dir, "unused"), TNA_LANG: "en" };
+		const put = spawnSync(tna, ["skills", ".agents/skills"], { cwd: join(dir, "shop"), encoding: "utf8", env });
+		assert.equal(put.status, 0, put.stderr);
+		assert.match(readFileSync(join(dir, "shop/.agents/skills/tna-check/SKILL.md"), "utf8"), /npx -y tna-cli check --for-agent/);
+		assert.match(readFileSync(join(dir, "shop/.agents/skills/tna-delegate/SKILL.md"), "utf8"), /npx -y tna-cli delegate/);
+		assert.equal(spawnSync(tna, ["skills", ".agents/skills", "--off"], { cwd: join(dir, "shop"), encoding: "utf8", env }).status, 0);
+		assert.equal(git("status", "--porcelain"), "");
+		console.log("✓ tna skills 放得进去、拿得掉");
+	}
 
 	// PATH 里只有一个假的 Claude Code：每次都写同一个文件；当验证者时答复「通过」
 	const bin = join(dir, "bin");

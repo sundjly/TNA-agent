@@ -69,9 +69,10 @@ export interface AgentCatalog {
 	default: string;
 	/**
 	 * planModel：出计划用的模型，通常比执行用的强。
-	 * remote：在隔离网关里跑，那边没有记忆工具，也不能逐步批准（L1 改为先批计划）
+	 * remote：在隔离网关里或接入的机器上跑，那边没有记忆工具，L1 改为先批计划。
+	 * offline：接入的机器这会儿没连着。名单可以是现算的（接入的机器随时来去），所以每次用都重新读
 	 */
-	list: { id: string; name: string; model?: string; planModel?: string; models?: string[]; remote?: boolean; kind?: string }[];
+	list: { id: string; name: string; model?: string; planModel?: string; models?: string[]; remote?: boolean; kind?: string; offline?: boolean }[];
 }
 
 /** 返回 others 里与 content 不能同时照做的条目 id；花费经 meter 报给编排器 */

@@ -9,6 +9,7 @@ import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
 import type { Actor, Ctx, DecisionRequest, InboxItem, Task, TaskEventBody, Usage, MemoryEntry } from "../types.ts";
+import { looksLikeRunnerAgent } from "../agents/runner-types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { RunHandle, WorkBase, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
@@ -375,6 +376,10 @@ export class Core {
 		const { agents, executorModel } = this.settings;
 		if (!agents) return { label: executorModel, remote: !this.settings.agentTools };
 		const chosen = task.contract?.executor ?? this.project(task.tenantId, task.project)?.executor;
+		// 接入的机器离开了名单：不悄悄换成别的 agent，开跑时说清楚是哪台不在，由人决定接回来还是换一个
+		if (chosen && looksLikeRunnerAgent(chosen.agent) && !agents.list.some((a) => a.id === chosen.agent)) {
+			return { agent: chosen.agent, ...(chosen.model ? { model: chosen.model } : {}), label: chosen.model ? `${chosen.agent}/${chosen.model}` : chosen.agent, remote: true };
+		}
 		// 配置里已经删掉的 agent 退回默认，不让任务卡死
 		const known = agents.list.find((a) => a.id === chosen?.agent);
 		const agent = known ?? agents.list.find((a) => a.id === agents.default)!;

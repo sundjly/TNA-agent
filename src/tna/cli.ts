@@ -1,10 +1,10 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 /** `tna`：在仓库目录里运行就能交办任务；界面上能做的事，命令行里都有对应的命令。 */
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import type { Readable } from "node:stream";
+import { createWriteStream, existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { currentLang, resolveLang, setLang, ts } from "../../web/tna/i18n.js";
 import { canScrub } from "./agents/claude.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
@@ -469,12 +469,14 @@ async function invoke(command: Command, call: Call & { globals: Globals; given: 
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = {
+/** 本机命令各自的旗标；skill 里教的命令也按它核对（tests/tna-skill-files.test.ts） */
+export const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = {
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" }, pair: { type: "string" }, sessions: { type: "boolean" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, tonight: { people: { type: "string" }, fixes: { type: "string" }, usd: { type: "string" }, model: { type: "string" } }, morning: { open: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" } }, help: { all: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, tonight: { people: { type: "string" }, fixes: { type: "string" }, usd: { type: "string" }, model: { type: "string" } }, morning: { open: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" }, "no-skills": { type: "boolean" } }, skills: { off: { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
+	runner: { leave: { type: "boolean" }, name: { type: "string" }, pair: { type: "string" } },
 };
 
 /** 退出码：0 没有问题，1 有要回头看的，2 没有查成 */
@@ -757,7 +759,38 @@ async function runReceipt(ref: string | undefined, globals: Globals, check: bool
 	return 1;
 }
 
-async function runGuard(off: boolean, strict: boolean, ask: boolean, prompts: boolean, memory: boolean): Promise<number> {
+/** 一行说清每个 skill 怎么样了；返回有没有留着没动的 */
+function saySkills(results: import("./cli/skills.ts").SkillResult[]): boolean {
+	const at = (path: string) => relative(process.cwd(), path) || path;
+	for (const r of results) {
+		if (r.action === "installed" || r.action === "updated") say(`已放好 skill：${at(r.path)}`);
+		else if (r.action === "removed") say(`已拿掉 skill：${at(r.path)}`);
+		else if (r.action === "kept") say(`没有动：${at(r.path)} 不是 tna 放的，或者放进去之后改过`);
+	}
+	return results.some((r) => r.action === "kept");
+}
+
+/** 退出码：0 都放好了（或都拿掉了）；1 有的没动，因为那里的不是我们放的 */
+async function runSkills(dir: string | undefined, off: boolean): Promise<number> {
+	const { bundledSkills, CLAUDE_SKILLS, installSkills } = await import("./cli/skills.ts");
+	const root = gitRoot(process.cwd()) ?? process.cwd();
+	if (!bundledSkills().length) throw new Stop("这个安装里没有带 skill", 2);
+	// 写了目录就从当前目录算，和别的命令一样；没写就是仓库根目录下 Claude Code 读的那个
+	const results = installSkills(root, dir ? resolve(process.cwd(), dir) : CLAUDE_SKILLS, off);
+	const kept = saySkills(results);
+	if (off) {
+		if (results.every((r) => r.action === "absent")) say("那里没有 tna 放的 skill");
+		return kept ? 1 : 0;
+	}
+	if (results.every((r) => r.action === "current")) say("已经是最新的");
+	const { invokedAs } = await import("./cli/check.ts");
+	if (!dir) say(`这是 Claude Code 读的目录。别的 agent 照它的文档把目录写在后面：${invokedAs()} skills <目录>`);
+	const undo = [invokedAs(), "skills", ...(dir ? [dir] : []), "--off"].join(" ");
+	say(`skill 什么时候被用由 agent 自己判断，不保证每次都触发；不想要了：${undo}`);
+	return kept ? 1 : 0;
+}
+
+async function runGuard(off: boolean, strict: boolean, ask: boolean, prompts: boolean, memory: boolean, skills: boolean): Promise<number> {
 	const { hookCommand, install } = await import("./cli/guard.ts");
 	const { CheckProblem, hasTests, invokedAs } = await import("./cli/check.ts");
 	const root = gitRoot(process.cwd());
@@ -767,8 +800,12 @@ async function runGuard(off: boolean, strict: boolean, ask: boolean, prompts: bo
 		const path = install(root, command, prompts, memory);
 		const forgot = (off || !prompts) && (await import("./cli/ledger.ts")).forgetPrompts(root);
 		if (forgot) say("已删掉之前记下的话（.git/tna/asked.jsonl）");
-		if (off) return say(`已卸掉：${path}`), 0;
+		// 钩子管得住 Claude Code 收工；skill 让它平时也知道怎么自查、怎么交办
+		const { CLAUDE_SKILLS, installSkills } = await import("./cli/skills.ts");
+		// 卸的时候只说拿掉了哪些；留着没动的是别人的，不用提
+		if (off) return saySkills(installSkills(root, CLAUDE_SKILLS, true).filter((r) => r.action === "removed")), say(`已卸掉：${path}`), 0;
 		say(`已装好：${path}`);
+		if (skills) saySkills(installSkills(root, CLAUDE_SKILLS));
 		say(strict ? "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚或有行没人盯着，就让它自己补一轮，最多拦一次。" : "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚就让它自己补一轮，最多拦一次；只是没人盯着的行告诉你，不拦。");
 		if (!hasTests(root)) say("注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成");
 		say(ask ? "它做完一件事，还会列出替你定下的事让你点一次；每次另开一个会话读改动，几美分以内" : `想让它做完时把替你定下的事列出来给你点：${invokedAs()} guard --ask`);
@@ -798,7 +835,8 @@ async function runLocal(command: Command, params: Record<string, string>, global
 		case "morning": return await runMorning(resolve(params.dir ?? "."), globals);
 		case "receipt": return await runReceipt(params.id, globals, false);
 		case "receipt verify": return await runReceipt(params.id, globals, true);
-		case "guard": return await runGuard(globals.off === true, globals.strict === true, globals.ask === true, globals["no-prompts"] !== true, globals["no-memory"] !== true);
+		case "guard": return await runGuard(globals.off === true, globals.strict === true, globals.ask === true, globals["no-prompts"] !== true, globals["no-memory"] !== true, globals["no-skills"] !== true);
+		case "skills": return await runSkills(params.dir, globals.off === true);
 		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
 		case "relay serve": {
 			const { serveRelay } = await import("./relay/cli.ts");
@@ -861,6 +899,78 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			const { relay } = await new Client({ url: await localUrl(home), where: "local" }, home).json("POST", "/remote/relay", { body: { url, key } }) as { relay: { state: string; error?: string } };
 			say(relay.state === "online" ? "这台电脑已经连上它。运行 tna device pair 配对手机，在哪都能用。" : "这台电脑会自己接着连它：新地址要过一两分钟才生效。用 tna remote 查看，连上后运行 tna device pair 配对手机。");
 			return 0;
+		}
+		case "runner": {
+			const { enrollRunner, forgetRunnerLogin, leaveRunner, pairRunner, runnerClient, runnerDir, runnerLogin } = await import("./cli/runner-login.ts");
+			let own = runnerLogin(home);
+			if (globals.leave === true) {
+				const left = own !== undefined && await leaveRunner(home, own);
+				forgetRunnerLogin(home);
+				return say(left ? "这台机器不再接活了，已经从可选的 agent 里拿掉" : "这台机器本来就没有接进去"), 0;
+			}
+			const [{ runRunner }, { detectAgents }, { agentConfigOf }, { PolicyEngine }, { hostname }] = await Promise.all([import("./cli/runner.ts"), import("./agents/detect.ts"), import("./cli/home.ts"), import("../policy/engine.ts"), import("node:os")]);
+			// pi 用的是存在本机的模型密钥，不经这条路
+			const found = (await detectAgents()).filter((a) => !a.pi);
+			const usable = found.filter((a) => !a.outdated && a.signedIn !== false);
+			for (const a of found) if (!usable.includes(a)) say(a.outdated ? `${a.name} 版本太旧（${a.version}，至少要 ${a.minVersion}），不接` : `${a.name} 还没登录（${a.loginHint}），不接`);
+			if (!usable.length) throw new UsageError("这台机器上没有装好并登录的 agent（Claude Code、Codex、OpenCode、Gemini CLI、Goose 都行）");
+			const machine = String(globals.name ?? hostname()).slice(0, 64) || "machine";
+			// 只接到登录的那台：本机的 TNA 直接用本机的 agent，用不着这个
+			const target = targetOf(home, {}, () => "");
+			const enroll = () => {
+				if (target.where !== "team") throw new UsageError("先接到常开的那台 TNA：到它上面运行 tna device pair，再在这里运行 tna runner <https 地址> --pair <配对码>");
+				return enrollRunner(home, new Client(target, home), machine);
+			};
+			if (globals.pair !== undefined || params.url !== undefined) {
+				if (globals.pair === undefined || params.url === undefined) throw new UsageError("地址和配对码要一起给：tna runner <https 地址> --pair <配对码>");
+				if (own) await leaveRunner(home, own).catch(() => undefined);
+				own = await pairRunner(home, checkUrl(params.url), String(globals.pair), machine);
+			} else if (own && target.where === "team" && own.url !== target.url) {
+				// 换了一台登录：原来那台的名单里不该还留着它
+				await leaveRunner(home, own).catch(() => undefined);
+				own = undefined;
+			}
+			const saved = own !== undefined;
+			own ??= await enroll();
+			if (target.where === "team" && !saved) say("这台电脑上还留着你的登录，能批准也能验收。策略会拦着 agent 读它，但拦不住存心绕过的命令。只用来接活的电脑，更稳妥的是 tna logout，再运行 tna runner <https 地址> --pair <配对码>");
+			let client = runnerClient(home, own);
+			let connected = false;
+			const stop = new AbortController();
+			const onSignal = () => stop.abort();
+			// 关掉终端窗口是 SIGHUP；那之后往终端写会出错，不能因此丢下 agent 就崩掉
+			const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+			for (const name of signals) process.once(name, onSignal);
+			for (const out of [process.stdout, process.stderr]) out.on("error", () => undefined);
+			say(`正在接入 ${new URL(own.url).host}`);
+			try {
+				const run = () => runRunner({
+					call: async (path, body, signal) => {
+						// 工作区可能很大，别的都该很快有回音
+						const out: unknown = await client.json("POST", path, { ...(body === undefined ? {} : { body }), signal: signal ?? AbortSignal.timeout(path.endsWith("/workspace") ? 600_000 : 90_000) });
+						connected ||= path === "/runners/hello";
+						return out;
+					},
+					download: async (path, body, file, signal) => {
+						const res = await client.send("POST", path, { body, signal });
+						if (res.status === 204 || !res.body) return false;
+						await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream), createWriteStream(file, { mode: 0o600 }));
+						return true;
+					},
+					dir: runnerDir(home), secretDirs: [home.dir, runnerDir(home)], machine, agents: usable.map(agentConfigOf),
+					policy: PolicyEngine.fromYaml(readFileSync(join(import.meta.dirname, "../../config/policy.yaml"), "utf8")), say, signal: stop.signal,
+				});
+				await run().catch(async (err: unknown) => {
+					if (!(err instanceof ApiError) || err.status !== 401) throw err;
+					forgetRunnerLogin(home);
+					// 存着的那份早就作废了（移除过、太久没用）：还登录着就换一份新的
+					if (connected || !saved || target.where !== "team" || target.url !== own.url) throw new Stop("那台不再认这台机器了：在别处运行过 tna runner --leave，或者它的设备被移除、过期了。想接着用就再接一次");
+					client = runnerClient(home, await enroll());
+					await run();
+				});
+			} finally {
+				for (const name of signals) process.off(name, onSignal);
+			}
+			return say("已断开。这台机器还留在可选的 agent 里，派给它的活要等它再连上；不想留着：tna runner --leave"), 0;
 		}
 		case "logout": {
 			let away: Target | undefined;

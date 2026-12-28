@@ -9,3 +9,6 @@ sessions/
 workspaces/
 dist/
 .wrangler/
+
+# enterprise-s1 测试中途被杀时留下的软链接
+/web/escaped-test-link.txt
