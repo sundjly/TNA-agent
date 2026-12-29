@@ -30,9 +30,10 @@
 
 | 条目 | 从哪来 | 不配会怎样 |
 |---|---|---|
-| `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD` | Apple Developer 账号（每年 99 美元）的 Developer ID Application 证书，导出 `.p12` 后转 base64，以及它的密码 | macOS 首次打开会被拦下，要到「隐私与安全性」里放行；不能自动更新 |
+| `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD` | Apple Developer 账号（每年 99 美元）的 Developer ID Application 证书，导出 `.p12` 后转 base64，以及它的密码 | macOS 首次打开会被拦下，要到「隐私与安全性」里放行 |
 | `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` | 同一账号；专用密码在 account.apple.com 生成 | 不做公证，同上 |
-| `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD` | 代码签名证书 | Windows SmartScreen 会警告 |
+| `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD` | 代码签名证书，`.pfx` 转 base64，以及它的密码 | Windows SmartScreen 会警告 |
+| `MYGO_UPDATER_PRIVATE_KEY` | 桌面应用更新包的签名私钥，见下面[桌面应用的自动更新](#桌面应用的自动更新)。**丢了，装出去的应用就再也收不到更新** | 桌面应用不会自己更新，有新版时只提示去下载 |
 | `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` | `keytool -genkeypair` 自己生成，**丢了就再也不能升级已装的应用** | 发布里没有 Android 安装包 |
 | `APP_STORE_CONNECT_KEY`、`APP_STORE_CONNECT_KEY_ID`、`APP_STORE_CONNECT_ISSUER_ID` | App Store Connect → 用户与访问 → 集成，角色选 App Manager；`.p8` 文件的内容原样填 | 不上传 TestFlight，iPhone 上没法装 |
 | 变量 `TNA_EXPO_PROJECT_ID` | expo.dev 建一个免费项目，并在那里填好苹果与谷歌的推送密钥 | 没有系统推送，改由手机隔一阵自己来问 |
@@ -41,6 +42,23 @@
 - 上架前先在 App Store Connect 建好应用，包名是 `io.github.sundjly.tna`，另要登记应用组 `group.io.github.sundjly.tna`（从别的应用分享文字进来要用）。Google Play 用发布里的 `.aab` 手动上传。
 - 模板自带的 Android 签名钥匙是公开的，拿它签的包谁都能冒充升级，所以没配自己的钥匙时不放进发布。
 - 签名、公证、TestFlight 这几步还没有用真实账号跑过。先推一个 `v1.0.0-rc.1` 试一遍。
+
+### 桌面应用的自动更新
+
+桌面应用（`apps/desktop`，用 [MyGo](https://github.com/egoist/mygo) 写的）只装用自己那把钥匙签过的更新包。钥匙要仓库的主人生成一次：
+
+```bash
+cd apps/desktop && go tool mygo keygen -o .
+```
+
+- `mygo-update.pub` 是公钥，提交进仓库（`apps/desktop/mygo-update.pub`）：打包时编进应用。
+- `mygo-update.key` 是私钥，**不要提交**：内容存成仓库密钥 `MYGO_UPDATER_PRIVATE_KEY`，另在密码管理器里留一份，然后把文件删掉。
+- 两样都配好之后，每个平台的安装包旁边多出一个更新包和一份 `update-<系统>-<架构>.json`，一起挂到 Release 上。装着的应用每 6 小时看一次，有新版就问人：macOS 和 AppImage 先在后台下好；Windows 和解压到目录里的 Linux 版等人点了、本机服务停了才下载替换（那两种装法换的是服务正在用的文件）。
+- 仓库里有公钥、发版时却没给私钥，打包会失败，不会悄悄发出一版收不到更新的应用。
+- 两样都没有也能发：应用有新版时只提示去下载。系统包管理器装的（`.deb`）一直是这样。
+- 试用版（`1.0.0-rc.2` 这样的）会接着收试用版，直到正式版出来；装着正式版的人不收试用版。
+
+`go tool mygo build` 在 `apps/desktop/out/<系统>-<架构>/` 下出包，`apps/desktop/scripts/collect.js` 把要发的收到 `out/release/`：安装包、更新包和更新清单。预发布版的 `.deb` 文件名里有 `~`，GitHub 会把它改掉，所以收的时候就换成 `-`。
 
 ## 每次发布
 
@@ -64,17 +82,17 @@
 | npx | 空目录里 `npx -y tna-cli@<版本> --version` 输出的就是这个版本 |
 | 镜像 | 不登录能拉到 `ghcr.io/<owner>/tna:<标签>`，`--version` 对，声明的平台都在 |
 | Release | 存在、不是草稿、「预发布」标记和版本号一致；这次打出来的每个文件都挂在上面，匿名下载回来逐字节一样 |
-| 更新源 | Release 上每份 `latest*.yml` 写的版本对，它指向的安装包都在，大小和 sha512 对得上 |
+| 更新源 | Release 上每份 `update-<系统>-<架构>.json` 写的版本对，它指向的更新包都在 Release 上，按清单里的地址下载回来大小对得上，签名用仓库里的公钥（`apps/desktop/mygo-update.pub`）验得过。验的是应用自己验的那个 `signature2`（连「哪个应用、哪种包、哪个平台、哪一版」一起签的），外加 MyGo 打下一版增量包时要看的旧式 `signature`。没配更新密钥时这一行写「没法比」；应用里带着公钥、Release 上却没有清单，算失败 |
 
 几条要知道的：
 
-- **清单不写死。** 要核对哪些文件，取自发布那一步下载的同一批构建产物，和更新源自己列的安装包。
+- **清单不写死。** 要核对哪些文件，取自发布那一步下载的同一批构建产物，和更新源自己列的更新包。
 - **抓不到算失败。** 连不上、返回 404、超时，都按没对上处理，不算跳过。注册表和 CDN 有传播延迟，所以失败的项每 20 秒重试一次；整次核对一共最多等 10 分钟，只算等待，下载安装包花的时间不占它。
 - **手动首发过的版本比不了包。** npm 上已经有这个版本时流水线不重发，核对里那一行写「没法比」并说明原因，不算失败，也不算对上。
 - **镜像要是公开的。** GitHub 上新建的容器包缺省是私有的，第一次发版后要在包的设置里改成公开，否则这一项会失败。
 - 安装包边下载边算校验和，不留在内存里；同一个文件在 Release 和更新源两项里只下载一次。
 - 修好后在 Actions 里重跑失败的任务，`verify` 会跟着重跑。
-- 还没验证过的：Release 上的文件超过 30 个时，GitHub 接口给的清单全不全。现在是 23 个，核对得上；不全的话会报「没挂在 Release 上」，是往失败的方向错。
+- 还没验证过的：Release 上的文件超过 30 个时，GitHub 接口给的清单全不全。配齐更新密钥时桌面应用是 20 个文件（8 个安装包、6 个更新包、6 份清单），加上手机和命令行的还不到 30 个；不全的话会报「没挂在 Release 上」，是往失败的方向错。
 
 手动核对某一版（`built/` 里放这次打出来的文件）：
 

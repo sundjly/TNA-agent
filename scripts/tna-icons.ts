@@ -181,12 +181,10 @@ export const pngFiles = (): Bitmap[] => {
 		{ path: "web/tna/icon-512.png", size: 512, source: svg(BLEED), opaque: true },
 		// macOS 的图标四周要留白
 		{ path: "apps/desktop/assets/icon.png", size: 1024, source: svg(TILE + mark(PAPER, NEEDS), "-6 -6 76 76") },
+		// 托盘图标只给一张：16 点见方，按两倍屏出 32 像素
 		{ path: "apps/desktop/assets/tray.png", size: 32, source: tray },
-		{ path: "apps/desktop/assets/tray@2x.png", size: 64, source: tray },
-		// macOS 托盘只认形状，颜色由系统上
-		{ path: "apps/desktop/assets/trayTemplate.png", size: 18, source: template },
+		// macOS 托盘只认形状，颜色由系统上；菜单栏里是 18 点
 		{ path: "apps/desktop/assets/trayTemplate@2x.png", size: 36, source: template },
-		{ path: "apps/desktop/assets/overlay.png", size: 32, source: svg('<circle cx="16" cy="16" r="15" fill="#d92d20"/>', "0 0 32 32") },
 		// iOS 自己切圆角，整张铺满、不能透明
 		{ path: "apps/mobile/assets/icon.png", size: 1024, source: svg(BLEED), opaque: true },
 		// 安卓只保证中间三分之二看得见

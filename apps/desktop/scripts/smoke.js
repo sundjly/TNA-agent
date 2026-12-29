@@ -1,6 +1,14 @@
 /**
- * 真的把应用打开走一遍：向导 → 选仓库 → 自动登录 → 交办到验收 → 关窗后服务还在 → 配对连上第二台 → 退出时收干净。
- * 用法：node scripts/smoke.js [打包好的可执行文件] [--shots 目录]。缺省跑源码。Windows 上没有 WSL，只走连接别处那一半。
+ * 真的把应用打开走一遍：向导 → 选仓库 → 自动登录 → 交办到验收 → 关窗后服务还在 → 深链 → 配对连上第二台 → 断线重连 → 退出时收干净 → 再打开都还在。
+ *
+ * 用法：node scripts/smoke.js [--shots 目录] [--packaged 装好的可执行文件]
+ * 先跑过 scripts/prepare.js。脚本自己编译一份带 automation 标签的应用（automation.go），
+ * 经 mygo-automation 看窗口、点菜单、在页面里跑脚本。Linux 上没有显示器时包一层：
+ *   xvfb-run -a dbus-run-session -- node scripts/smoke.js
+ * Windows 上没有 WSL，只走连接别处那一半。
+ *
+ * 发出去的安装包不带 automation，脚本看不到它的窗口。--packaged 只核对安装包本身：
+ * 它用自己带的服务端和 Node 把本机服务跑起来，第二次启动交给第一个，退出时把服务停掉。
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -8,20 +16,37 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { _electron } from "playwright-core";
 
 const args = process.argv.slice(2);
-const at = args.indexOf("--shots");
-const shots = at < 0 ? undefined : resolve(args.splice(at, 2)[1]);
-const packaged = args[0] && resolve(args[0]);
+const flag = (name) => {
+	const at = args.indexOf(name);
+	return at < 0 ? undefined : resolve(args.splice(at, 2)[1]);
+};
+const shots = flag("--shots");
+const packaged = flag("--packaged");
 const here = resolve(import.meta.dirname, "..");
 const root = resolve(here, "../..");
-const cli = join(here, "build/server/src/tna/cli.js");
 const POSIX = process.platform !== "win32";
-const PLATFORM_FLAGS = { linux: process.getuid?.() === 0 ? ["--no-sandbox"] : [], darwin: ["--use-mock-keychain"] }[process.platform] ?? [];
+const exe = POSIX ? "" : ".exe";
+const server = join(here, "resources/server");
+const cli = join(server, "src/tna/cli.js");
+const goArch = { x64: "amd64", arm64: "arm64" }[process.arch];
+const bundledNode = join(here, "resources", `${process.platform}-${goArch}`, "runtime/node");
 const dir = mkdtempSync(join(tmpdir(), "tna-desktop-"));
 const step = (text) => console.log(`· ${text}`);
 if (shots) mkdirSync(shots, { recursive: true });
+assert.ok(existsSync(cli), "先跑 node scripts/prepare.js");
+if (POSIX) assert.ok(existsSync(bundledNode), "先跑 node scripts/prepare.js：缺自带的 Node");
+
+const build = join(here, "build/smoke");
+mkdirSync(build, { recursive: true });
+const app = packaged ?? join(build, `tna-desktop${exe}`);
+const automation = join(build, `mygo-automation${exe}`);
+if (!packaged) {
+	step("编译带 automation 的应用");
+	execFileSync("go", ["build", "-tags", "automation", "-o", app, "."], { cwd: here, stdio: "inherit" });
+	execFileSync("go", ["build", "-o", automation, "github.com/egoist/mygo/plugins/automation/cmd/mygo-automation"], { cwd: here, stdio: "inherit" });
+}
 
 const freePort = () => new Promise((done) => {
 	const probe = createServer().listen(0, "127.0.0.1", () => {
@@ -52,11 +77,9 @@ const bin = join(dir, "bin");
 mkdirSync(bin);
 if (POSIX) {
 	const report = `\`\`\`tna-report\n${JSON.stringify({ status: "done", summary: "加了问候", changeGroups: [{ intent: "问候", summary: "新文件", files: ["hello.txt"] }] })}\n\`\`\``;
-	const steps = JSON.stringify([{ write: "hello.txt", content: "hi\n" }, { say: report }]);
-	writeFileSync(join(bin, "steps.json"), steps);
+	writeFileSync(join(bin, "steps.json"), JSON.stringify([{ write: "hello.txt", content: "hi\n" }, { say: report }]));
 	writeFileSync(join(bin, "claude"), `#!/bin/sh
 if [ "$1" = --version ]; then echo "9.9.9 (fake)"; exit; fi
-if [ -n "$ELECTRON_RUN_AS_NODE" ]; then echo "ELECTRON_RUN_AS_NODE leaked" >&2; exit 9; fi
 case "$*" in *conclusion*) FAKE_STEPS='[{"say":"{\\"conclusion\\":\\"pass\\",\\"findings\\":[]}"}]';; *) FAKE_STEPS=$(cat "${join(bin, "steps.json")}");; esac
 export FAKE_STEPS
 exec "${process.execPath}" "${join(root, "tests/fixtures/fake-agent.mjs")}" claude "$@"
@@ -67,76 +90,168 @@ exec "${process.execPath}" "${join(root, "tests/fixtures/fake-agent.mjs")}" clau
 const homeDir = join(dir, "home");
 mkdirSync(homeDir);
 writeFileSync(join(homeDir, ".bash_profile"), `export PATH="${bin}:$PATH"\n`);
-const environment = (home) => ({ ...process.env, TNA_HOME: home, TNA_LANG: "en", ANTHROPIC_API_KEY: "placeholder", ...(POSIX ? { HOME: homeDir, SHELL: "/bin/bash" } : {}) });
+const pick = join(dir, "pick");
+// 三个系统上都是 Unix 套接字
+const socket = join(dir, "app.sock");
+const profile = join(dir, "profile");
+const environment = (home) => ({
+	...process.env, TNA_HOME: home, TNA_LANG: "en", ANTHROPIC_API_KEY: "placeholder", ...(POSIX ? { HOME: homeDir, SHELL: "/bin/bash" } : {}),
+	// 装好的应用用它自己带的服务端和 Node；源码构建的指到 resources/ 里那一份
+	...(packaged ? {} : {
+		// 和装好的应用一样：服务器的网页调不了外壳
+		MYGO_ENV: "production", MYGO_AUTOMATION: socket, MYGO_AUTOMATION_SESSION: `smoke-${process.pid}`,
+		TNA_SERVER_DIR: server, TNA_SMOKE_PICK: pick, ...(POSIX ? { TNA_NODE: bundledNode } : {}),
+	}),
+});
+/** 命令行用的也是应用自带的那个 Node */
+const node = POSIX ? bundledNode : process.execPath;
 const tna = (home, ...a) => {
-	const done = spawnSync(process.execPath, [cli, ...a], { cwd: repo, encoding: "utf8", env: { ...environment(home), PATH: `${bin}${delimiter}${process.env.PATH}` }, timeout: 60_000 });
+	const done = spawnSync(node, ["--disable-warning=ExperimentalWarning", cli, ...a], { cwd: repo, encoding: "utf8", env: { ...environment(home), PATH: `${bin}${delimiter}${process.env.PATH}` }, timeout: 60_000 });
 	assert.equal(done.status, 0, `tna ${a.join(" ")} → ${done.status}\n${done.stdout}${done.stderr}`);
 	return done.stdout.trim();
 };
 
 const mine = join(dir, "mine");
-let app;
+let running;
 /** 卡住了就早点说 */
 const STEP_MS = 20_000;
-const open = async (...extra) => {
-	const flags = [`--user-data-dir=${join(dir, "profile")}`, ...PLATFORM_FLAGS, ...extra];
-	app = await _electron.launch({ ...(packaged ? { executablePath: packaged, args: flags } : { args: [here, ...flags] }), env: environment(mine), timeout: 60_000 });
-	app.process().stderr.on("data", (d) => process.env.DEBUG_SMOKE && process.stderr.write(d));
-	app.context().setDefaultTimeout(STEP_MS);
-	return app.firstWindow({ timeout: 60_000 });
+const auto = (...a) => {
+	const done = spawnSync(automation, a, { encoding: "utf8", env: environment(mine), timeout: STEP_MS });
+	if (done.status !== 0) throw new Error(`mygo-automation ${a.join(" ").slice(0, 200)} → ${done.status} ${done.stderr || done.error}`);
+	return done.stdout.trim();
 };
-const shot = async (page, name) => shots && page.screenshot({ path: join(shots, `${name}.png`) });
-const windowsNow = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => ({ title: w.getTitle(), visible: w.isVisible(), url: w.webContents.getURL() })));
+const attempt = (...a) => {
+	try {
+		return auto(...a);
+	} catch {
+		return undefined;
+	}
+};
+/** 刚开的窗口可能还没有地址 */
+const windowsNow = () => (JSON.parse(attempt("windows", "--json") ?? '{"windows":[]}').windows ?? []).map((w) => ({ ...w, url: w.url ?? "", title: w.title ?? "" }));
+/** 在某个窗口的页面里跑一段脚本；页面正在跳转时返回 undefined */
+const run = (id, script) => {
+	const out = attempt("eval", "--json", "--window", String(id), script);
+	return out === undefined ? undefined : JSON.parse(out);
+};
+const text = (id) => run(id, "document.body.innerText") ?? "";
+const seen = (id, what, ms) => until(`「${what}」`, () => text(id).includes(what), ms);
+const press = (id, label) => assert.equal(run(id, `const b = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === ${JSON.stringify(label)}); b?.click(); return Boolean(b)`), true, `没有按钮：${label}`);
+const submit = (id, value) => assert.equal(run(id, `const i = document.querySelector("input[name=target]"); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event("input", { bubbles: true })); i.form.requestSubmit(); return true`), true);
+const trayTip = () => JSON.parse(attempt("trays", "--json") ?? '{"trays":[]}').trays?.[0]?.tooltip ?? "";
+const shot = (id, name) => shots && attempt("screenshot", "--window", String(id), join(shots, `${name}.png`));
+const open = async (...extra) => {
+	running = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", process.env.DEBUG_SMOKE ? "inherit" : "ignore"] });
+	const exited = new Promise((done) => running.once("exit", done));
+	running.exited = exited;
+	await until("应用起来", () => attempt("open", "--socket", socket) !== undefined, 60_000);
+	return until("第一个窗口", () => windowsNow()[0], 60_000);
+};
+const quit = async () => {
+	// macOS 的退出在应用菜单里
+	auto("menu", ...(process.platform === "darwin" ? ["TNA"] : ["File"]), "Quit TNA");
+	await Promise.race([running.exited, new Promise((_, no) => setTimeout(() => no(new Error("30 秒内没有退出")), 30_000))]);
+	running = undefined;
+};
+
+if (packaged) {
+	try {
+		const launch = (...extra) => {
+			const child = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", process.env.DEBUG_SMOKE ? "inherit" : "ignore"] });
+			child.exited = new Promise((done) => child.once("exit", done));
+			return child;
+		};
+		const within = (what, promise, ms = 30_000) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error(`等不到：${what}`)), ms))]);
+		if (POSIX) tna(mine, "add", repo);
+		step("打开装好的应用");
+		running = launch();
+		await until("应用写下自己的设置", () => existsSync(join(profile, "settings.json")), 60_000);
+		if (POSIX) {
+			step("它用自己带的服务端和 Node 把本机服务跑起来");
+			const { url } = await until("本机服务启动", () => existsSync(join(mine, "run.json")) && JSON.parse(readFileSync(join(mine, "run.json"), "utf8")), 90_000);
+			assert.equal((await fetch(`${url}/auth/config`)).status, 200);
+		}
+		step("第二次启动：把链接交给第一个就退出");
+		assert.equal(await within("第二次启动退出", launch("tna://open?to=%23%2Fpolicy").exited), 0);
+		assert.equal(running.exitCode, null, "第一个还在");
+		step("退出：本机服务一起停");
+		running.kill();
+		await within("退出", running.exited);
+		running = undefined;
+		if (POSIX) assert.equal(existsSync(join(mine, "run.json")), false, "本机服务已停");
+		console.log("安装包走通了");
+	} catch (err) {
+		console.error(err);
+		const log = join(profile, "tna.log");
+		if (existsSync(log)) console.error(readFileSync(log, "utf8").split("\n").slice(-30).join("\n"));
+		process.exitCode = 1;
+	} finally {
+		running?.kill("SIGKILL");
+		if (POSIX && existsSync(join(mine, "run.json"))) spawnSync(node, [cli, "stop"], { env: environment(mine), timeout: 20_000 });
+		try {
+			rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+		} catch (err) {
+			console.error(`临时目录没删掉：${err.message}`);
+		}
+	}
+	process.exit();
+}
 
 let remote;
 let relay;
 let secondOrigin;
 try {
 	step("打开应用");
-	const first = await open();
-	await first.getByText("Choose a repository…").waitFor();
-	await shot(first, "1-welcome");
+	const first = (await open()).id;
+	await seen(first, "Choose a repository…");
+	shot(first, "1-welcome");
 
 	if (POSIX) {
 		step("选一个不是 git 仓库的文件夹：说清楚，不卡住");
 		const plain = join(dir, "plain");
 		mkdirSync(plain);
-		const choose = (path) => app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, path);
-		await choose(plain);
-		await first.getByText("Choose a repository…").click();
-		await first.getByText("Not a git repository", { exact: false }).waitFor();
+		writeFileSync(pick, plain);
+		press(first, "Choose a repository…");
+		await seen(first, "Not a git repository");
 
 		step("选仓库，自动启动并登录");
-		await choose(repo);
-		await first.getByText("Choose a repository…").click();
-		await first.locator("#view").waitFor({ timeout: 60_000 });
-		await first.locator("#side").waitFor();
-		const base = new URL(first.url()).origin;
+		writeFileSync(pick, repo);
+		press(first, "Choose a repository…");
+		await until("登录进去", () => run(first, `Boolean(document.querySelector("#view") && document.querySelector("#side"))`), 60_000);
+		const base = new URL(windowsNow().find((w) => w.id === first).url).origin;
 		assert.match(base, /^http:\/\/127\.0\.0\.1:/);
-		assert.equal(await first.evaluate(() => document.documentElement.dataset.host), "desktop");
-		assert.equal(await first.evaluate(() => globalThis.require === undefined && globalThis.process === undefined && globalThis.tnaShell === undefined), true, "网页拿不到 Node 与外壳接口");
+		await until("网页认出自己在桌面应用里", () => run(first, "document.documentElement.dataset.host") === "desktop");
+		assert.equal(run(first, "globalThis.tnaHost.platform"), { darwin: "darwin", linux: "linux" }[process.platform]);
+		assert.equal(run(first, `globalThis.mygo ? mygo.call("Shell.State").then(() => "called", () => "refused") : "refused"`), "refused", "网页调不了外壳的接口");
+		assert.equal(run(first, `globalThis.mygo ? mygo.call("Shell.Act", "log", null).then(() => "called", () => "refused") : "refused"`), "refused", "网页调不了外壳的接口");
 
 		step("交办 → 确认 → 独立验证 → 验收，托盘跟着变");
-		await app.evaluate(({ Tray }) => {
-			const set = Tray.prototype.setToolTip;
-			Tray.prototype.setToolTip = function (text) { globalThis.tooltip = text; return set.call(this, text); };
-		});
+		assert.match(trayTip(), /Nothing is waiting for you/);
 		const { task } = JSON.parse(tna(mine, "delegate", "加一个问候文件", "hello.txt", "--kind", "task", "--json"));
 		const id = task.id.slice(5, 13);
 		tna(mine, "wait", id, "--timeout", "30");
-		await until("托盘显示待办", async () => /1 waiting for you/.test(await app.evaluate(() => globalThis.tooltip ?? "")));
+		await until("托盘显示待办", () => /1 waiting for you/.test(trayTip()));
 		tna(mine, "confirm", id);
 		tna(mine, "wait", id, "--timeout", "60");
-		await shot(first, "2-inbox");
+		shot(first, "2-inbox");
 		const { card } = JSON.parse(tna(mine, "review", id, "--json"));
 		tna(mine, "accept", id, ...(card.mustInspect.length ? ["--inspected", card.mustInspect.join(",")] : []));
+		await until("托盘清零", () => /Nothing is waiting for you/.test(trayTip()));
 
-		step("关掉窗口：应用与服务都还在，再打开一次就回来");
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
-		assert.deepEqual((await windowsNow()).map((w) => w.visible), [false]);
+		step("关掉窗口：应用与服务都还在，深链把它带回来");
+		// 窗口菜单里的「关闭」只有 Linux 和 Windows 有；macOS 上这一步靠人点红灯，脚本点不了
+		if (process.platform === "linux") {
+			auto("menu", "--window", String(first), "Window", "Close Window");
+			await until("窗口藏起来", () => windowsNow().every((w) => !w.visible));
+			assert.equal(running.exitCode, null, "应用还在");
+		}
 		assert.equal((await fetch(`${base}/auth/config`)).status, 200);
-		spawnSync(packaged ?? join(here, "node_modules/.bin/electron"), [...(packaged ? [] : [here]), `--user-data-dir=${join(dir, "profile")}`, ...PLATFORM_FLAGS, "tna://open?to=%23%2Fpolicy"], { env: environment(mine), timeout: 30_000, shell: false });
-		await until("深链把窗口带回来", async () => (await windowsNow())[0].visible && first.url().endsWith("#/policy"));
+		const second = spawnSync(app, [`--user-data-dir=${profile}`, "tna://open?to=%23%2Fpolicy"], { env: environment(mine), timeout: 30_000 });
+		assert.equal(second.status, 0, "第二次启动把链接交给第一个就退出");
+		await until("深链把窗口带回来", () => {
+			const w = windowsNow().find((w) => w.id === first);
+			return w?.visible && w.url.endsWith("#/policy");
+		});
 	}
 
 	step("用配对链接连上第二台");
@@ -144,7 +259,7 @@ try {
 	const port = await freePort();
 	if (POSIX) {
 		tna(other, "add", repo, "--port", String(port));
-		remote = spawn(process.execPath, [cli, "start", "--no-open"], { cwd: repo, env: { ...environment(other), PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: "ignore" });
+		remote = spawn(node, [cli, "start", "--no-open"], { cwd: repo, env: { ...environment(other), PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: "ignore" });
 		await until("第二台启动", () => fetch(`http://127.0.0.1:${port}/auth/config`).then((r) => r.ok, () => false));
 	} else {
 		// Windows 上 agent 跑不了，服务端本身可以：直接起生产入口给应用连
@@ -155,90 +270,84 @@ try {
 	// 不在一个网络里的样子：第二台只连着中转，不开放端口
 	if (POSIX) {
 		const at = await freePort();
-		relay = spawn(process.execPath, [cli, "relay", "serve", "--port", String(at)], { cwd: dir, env: environment(other), stdio: "ignore" });
+		relay = spawn(node, [cli, "relay", "serve", "--port", String(at)], { cwd: dir, env: environment(other), stdio: "ignore" });
 		await until("中转启动", () => fetch(`http://127.0.0.1:${at}/healthz`).then((r) => r.ok, () => false));
 		tna(other, "remote", "relay", `http://127.0.0.1:${at}`);
 		tna(other, "remote", "set", "relay");
 	}
 	const { link: issued } = POSIX ? JSON.parse(tna(other, "device", "pair", "--yes", "--json")) : JSON.parse(readFileSync(join(dir, "pairing.json"), "utf8"));
 	const link = issued.replace(/&n=[^&]*/, "&n=studio");
-	const opened = app.waitForEvent("window", { predicate: async (p) => { await p.waitForURL(/\/pair/, { timeout: 30_000 }).catch(() => {}); return p.url().includes("/pair"); }, timeout: 40_000 });
+	const before = new Set(windowsNow().map((w) => w.id));
+	const added = (what, ok = () => true) => until(what, () => windowsNow().find((w) => !before.has(w.id) && ok(w)));
+	let small = first;
 	if (POSIX) {
-		const [small] = await Promise.all([app.waitForEvent("window"), app.evaluate(({ Menu }) => {
-			const find = (items) => items.flatMap((i) => [i, ...(i.submenu ? find(i.submenu.items) : [])]);
-			find(Menu.getApplicationMenu().items).find((i) => i.label === "Connect to another TNA…").click();
-		})]);
-		await small.locator("input[name=target]").fill("http://example.com");
-		await small.getByRole("button", { name: "Connect" }).click();
-		await small.getByText("Addresses on the public internet must use https").waitFor();
-		await shot(small, "3-connect");
-		await small.locator("input[name=target]").fill(link);
-		await small.getByRole("button", { name: "Connect" }).click();
-	} else {
-		await first.locator("input[name=target]").fill(link);
-		await first.getByRole("button", { name: "Connect" }).click();
+		auto("menu", "--window", String(first), "Servers", "Connect to another TNA…");
+		small = (await added("「连接」小窗", (w) => w.title === "Connect to another TNA")).id;
+		before.add(small);
+		await seen(small, "Paste a pairing link");
+		submit(small, "http://example.com");
+		await seen(small, "Addresses on the public internet must use https");
+		shot(small, "3-connect");
 	}
-	const second = await opened;
-	await second.getByText("Connect to studio").waitFor();
-	await shot(second, "4-pair");
-	await second.getByRole("button", { name: "Connect" }).click();
-	await second.locator("#side").waitFor();
-	const me = await second.evaluate(() => fetch("/api/v1/me").then((r) => r.json()));
+	submit(small, link);
+	const second = (await added("第二台的窗口", (w) => w.url.includes("/pair"))).id;
+	await seen(second, "Connect to studio");
+	shot(second, "4-pair");
+	if (POSIX) assert.ok(!windowsNow().some((w) => w.id === small), "连上之后小窗收掉");
+	press(second, "Connect");
+	await until("第二台登录进去", () => run(second, `Boolean(document.querySelector("#side"))`));
+	const me = run(second, `fetch("/api/v1/me").then((r) => r.json())`);
 	assert.ok(me.device, "以设备身份登录");
-	secondOrigin = new URL(second.url()).origin;
+	const secondWindow = windowsNow().find((w) => w.id === second);
+	secondOrigin = new URL(secondWindow.url).origin;
 	assert.notEqual(secondOrigin, `http://127.0.0.1:${port}`, "走的是本机转发，不是直接连");
-	assert.ok((await windowsNow()).some((w) => w.title === "studio — TNA"));
-	await shot(second, "5-second");
+	assert.equal(secondWindow.title, "studio — TNA");
+	shot(second, "5-second");
 
 	step("第二台断了：说清楚，恢复后自己连回去");
 	if (POSIX) {
 		remote.kill();
 		await new Promise((r) => remote.once("exit", r));
-		await second.reload().catch(() => {});
-		await second.getByText("Can't reach studio").waitFor();
-		await shot(second, "6-offline");
-		remote = spawn(process.execPath, [cli, "start", "--no-open"], { cwd: repo, env: { ...environment(other), PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: "ignore" });
-		await second.locator("#side").waitFor({ timeout: 45_000 });
+		run(second, "location.reload()");
+		await seen(second, "Can't reach studio");
+		shot(second, "6-offline");
+		remote = spawn(node, [cli, "start", "--no-open"], { cwd: repo, env: { ...environment(other), PATH: `${bin}${delimiter}${process.env.PATH}` }, stdio: "ignore" });
+		await until("自己连回去", () => run(second, `Boolean(document.querySelector("#side"))`), 60_000);
 	}
 
 	step("退出：自己启动的服务一起停，别人的不碰");
-	const closed = new Promise((done) => app.process().once("exit", done));
-	await app.evaluate(({ app }) => { setTimeout(() => app.quit(), 0); });
-	await Promise.race([closed, new Promise((_, no) => setTimeout(() => no(new Error("30 秒内没有退出")), 30_000))]);
+	await quit();
 	if (POSIX) assert.equal(existsSync(join(mine, "run.json")), false, "本机服务已停");
 	assert.equal((await fetch(`http://127.0.0.1:${port}/auth/config`)).status, 200);
 
 	step("再打开：记得连过哪里，不用重新配对");
 	await open();
-	const again = await until("第二台的窗口", async () => (await Promise.all(app.windows().map(async (w) => (w.url().startsWith(secondOrigin) && await w.locator("#side").count() ? w : undefined)))).find(Boolean));
-	assert.ok((await again.evaluate(() => fetch("/api/v1/me").then((r) => r.json()))).device);
-	if (POSIX) {
-		await until("本机也自己启动了", () => existsSync(join(mine, "run.json")));
-	}
-	const gone = new Promise((done) => app.process().once("exit", done));
-	await app.evaluate(({ app }) => { setTimeout(() => app.quit(), 0); });
-	await gone;
-	app = undefined;
+	const again = await until("第二台的窗口", () => windowsNow().find((w) => w.url.startsWith(secondOrigin) && run(w.id, `Boolean(document.querySelector("#side"))`)), 60_000);
+	assert.ok(run(again.id, `fetch("/api/v1/me").then((r) => r.json())`).device);
+	if (POSIX) await until("本机也自己启动了", () => existsSync(join(mine, "run.json")));
+	await quit();
 	console.log("桌面应用走通了");
 } catch (err) {
 	// 先说原因：后面取现场、清理都可能再出错
 	console.error(err);
-	const log = join(dir, "profile/tna.log");
+	const log = join(profile, "tna.log");
 	if (existsSync(log)) console.error(readFileSync(log, "utf8").split("\n").slice(-30).join("\n"));
-	for (const [i, page] of (app?.windows() ?? []).entries()) {
-		console.error(page.url(), (await page.locator("body").innerText().catch(() => "")).slice(0, 500));
-		await shot(page, `failed-${i}`).catch(() => {});
+	for (const w of windowsNow()) {
+		console.error(w.id, w.title, w.url, text(w.id).slice(0, 500));
+		shot(w.id, `failed-${w.id}`);
 	}
-	throw err;
+	process.exitCode = 1;
 } finally {
-	app?.process().kill();
+	attempt("close");
+	running?.kill();
 	remote?.kill();
 	relay?.kill();
+	if (POSIX && existsSync(join(mine, "run.json"))) spawnSync(node, [cli, "stop"], { env: environment(mine), timeout: 20_000 });
 	await new Promise((r) => setTimeout(r, 1000));
 	try {
 		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 	} catch (err) {
-		// Windows 上浏览器的后台进程放手慢：临时目录没删掉不算应用的错，也不能盖住真正的错误
+		// Windows 上网页引擎的后台进程放手慢：临时目录没删掉不算应用的错，也不能盖住真正的错误
 		console.error(`临时目录没删掉：${err.message}`);
 	}
 }

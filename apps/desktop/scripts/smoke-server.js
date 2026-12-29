@@ -4,7 +4,7 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [port, dir] = process.argv.slice(2);
-const server = join(import.meta.dirname, "../build/server/src/tna");
+const server = join(import.meta.dirname, "../resources/server/src/tna");
 const load = (file) => import(new URL(`file:///${join(server, file).replaceAll("\\", "/").replace(/^\/+/, "")}`));
 const home = join(dir, "other");
 mkdirSync(home, { recursive: true });

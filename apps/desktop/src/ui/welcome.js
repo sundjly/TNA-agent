@@ -1,5 +1,11 @@
-/** 向导页：第一次打开、连接别的服务器、连不上时都是它。状态全在主进程，这里只管画。 */
-const shell = globalThis.tnaShell;
+/** 向导页：第一次打开、连接别的服务器、连不上时都是它。状态全在外壳（../../host.go 的 Shell），这里只管画。 */
+const { mygo } = globalThis;
+const shell = {
+	state: () => mygo.call("Shell.State"),
+	onState: (listener) => mygo.on("shell-state", listener),
+	/** 外壳自己会把结果画回来，这里不等 */
+	act: (name, value = null) => void mygo.call("Shell.Act", name, value).catch(() => {}),
+};
 const main = document.getElementById("main");
 let state;
 let typed = "";

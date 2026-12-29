@@ -1,3 +1,6 @@
 node_modules/
 build/
 out/
+# scripts/prepare.js 放进来的：编译好的服务端和各平台的 Node
+resources/server/
+resources/*/runtime/

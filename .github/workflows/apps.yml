@@ -27,9 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-15, app: apps/desktop/out/mac-arm64/TNA.app/Contents/MacOS/TNA }
-          - { name: Windows, os: windows-2025, app: apps/desktop/out/win-unpacked/TNA.exe }
-          - { name: Linux, os: ubuntu-24.04, app: /opt/TNA/tna-desktop }
+          - { name: macOS, os: macos-15, platforms: "darwin/arm64,darwin/amd64", runtime: "darwin-arm64,darwin-amd64", app: apps/desktop/out/darwin-arm64/TNA.app/Contents/MacOS/TNA }
+          - { name: Windows, os: windows-2025, platforms: "windows/amd64,windows/arm64", runtime: none, app: apps/desktop/out/windows-amd64/TNA.exe }
+          - { name: Linux, os: ubuntu-24.04, platforms: "linux/amd64,linux/arm64", runtime: "linux-amd64,linux-arm64", app: /opt/tna-desktop/tna-desktop }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -43,38 +43,82 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            apps/desktop/package-lock.json
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: apps/desktop/go.mod
+          cache-dependency-path: apps/desktop/go.sum
       - run: npm ci
       - run: node scripts/pi-env-patch.ts apply
-      - run: npm ci
+      # 应用用系统自带的网页引擎：Linux 上是 GTK 4 和 WebKitGTK 6，测试机上要装；没有显示器，用 Xvfb
+      - name: Install the webview and a display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb dbus-x11 libgtk-4-1 libwebkitgtk-6.0-4
+      - name: Unit tests
         working-directory: apps/desktop
-      - run: npm test
+        env:
+          # 隧道与转发的测试要对着真的服务端跑；起不来算失败，不算跳过
+          TNA_REQUIRE_FIXTURE: "1"
+        run: npm test
+      - name: Bundle the server and Node
         working-directory: apps/desktop
+        run: node scripts/prepare.js --runtime=${{ matrix.runtime }}
+      # 只有发布时才拿得到证书；没配证书就出没签名的构建，仍然能用，只是首次打开要多点一步
+      - name: Import the macOS certificate and the notary credentials
+        if: runner.os == 'macOS' && inputs.release
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$MAC_CSC_LINK" ]; then echo "没有配 MAC_CSC_LINK：这一版是临时签名"; exit 0; fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$MAC_CSC_LINK" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MAC_CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+          if [ -z "$identity" ]; then echo "证书里没有 Developer ID Application"; exit 1; fi
+          echo "TNA_MAC_IDENTITY=$identity" >> "$GITHUB_ENV"
+          if [ -n "$APPLE_ID" ]; then
+            xcrun notarytool store-credentials notary --keychain "$keychain" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD"
+            echo "NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          fi
+      - name: Write the Windows certificate
+        if: runner.os == 'Windows' && inputs.release
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+        run: |
+          if [ -z "$WIN_CSC_LINK" ]; then echo "没有配 WIN_CSC_LINK：这一版没有签名"; exit 0; fi
+          printf '%s' "$WIN_CSC_LINK" | base64 --decode > "$RUNNER_TEMP/code-signing.pfx"
+          echo "WINDOWS_CERTIFICATE_FILE=$(cygpath -w "$RUNNER_TEMP/code-signing.pfx")" >> "$GITHUB_ENV"
       - name: Build installers
         working-directory: apps/desktop
         env:
-          # 只有发布时才拿得到证书；没配证书就出临时签名的构建，仍然能用，只是首次打开要多点一步
-          CSC_LINK: ${{ inputs.release && (runner.os == 'macOS' && secrets.MAC_CSC_LINK || runner.os == 'Windows' && secrets.WIN_CSC_LINK) || '' }}
-          CSC_KEY_PASSWORD: ${{ inputs.release && (runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD) || '' }}
-          APPLE_ID: ${{ inputs.release && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.release && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ inputs.release && secrets.APPLE_TEAM_ID || '' }}
+          # 更新包的签名私钥；公钥在 apps/desktop/mygo-update.pub。两样都没有时照样出包，只是应用不会自己更新
+          MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.release && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
+          MYGO_WINDOWS_CERTIFICATE_PASSWORD: ${{ inputs.release && secrets.WIN_CSC_KEY_PASSWORD || '' }}
         run: |
-          args=()
-          # 空字符串会被当成一张坏证书
-          if [ -z "$CSC_LINK" ]; then
-            unset CSC_LINK CSC_KEY_PASSWORD
-            if [ "$RUNNER_OS" = macOS ]; then args+=(-c.mac.identity=- -c.mac.hardenedRuntime=false); fi
-          fi
-          if [ -z "$APPLE_ID" ]; then unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; args+=(-c.mac.notarize=false); fi
-          npm run dist -- "${args[@]}"
+          # 空字符串会被当成一把坏钥匙
+          if [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then unset MYGO_UPDATER_PRIVATE_KEY; fi
+          if [ -z "$MYGO_WINDOWS_CERTIFICATE_PASSWORD" ]; then unset MYGO_WINDOWS_CERTIFICATE_PASSWORD; fi
+          go tool mygo build -platform "${{ matrix.platforms }}"
+          node scripts/collect.js ${{ inputs.release && '--release' || '' }}
       - name: Install the .deb
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb ./apps/desktop/out/TNA-*-linux-amd64.deb
+        run: sudo apt-get install -y -q ./apps/desktop/out/release/tna-desktop_*_amd64.deb
       - name: Open it and use it
-        run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a) node apps/desktop/scripts/smoke.js "${{ matrix.app }}" --shots shots
+        run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a dbus-run-session --) node apps/desktop/scripts/smoke.js --shots shots
+      # 发出去的安装包不带测试用的遥控，上一步看不到它：这里核对安装包自己带的服务端和 Node 用得起来
+      - name: Open the packaged app
+        run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a dbus-run-session --) node apps/desktop/scripts/smoke.js --packaged "${{ matrix.app }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -83,9 +127,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.name }}
-          path: |
-            apps/desktop/out/TNA-*
-            apps/desktop/out/latest*.yml
+          path: apps/desktop/out/release/*
           if-no-files-found: error
           compression-level: 0
 

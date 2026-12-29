@@ -8,17 +8,17 @@ Both apps use the same service and the same inbox: delegate on your computer, de
 
 | System | Installer | Notes |
 |---|---|---|
-| macOS (Apple silicon and Intel) | `.dmg` | |
-| Windows 10 / 11 | `.exe` | The local TNA runs in WSL: coding agents and the policy hook both need a POSIX environment. You can install it without WSL too, to connect to a TNA running elsewhere |
-| Linux | `.AppImage`, `.deb` | |
+| macOS 14 or newer (Apple silicon and Intel) | `.dmg` | It opens on macOS 13 too, but the system can't keep each server's sign-in there, so you sign in again after every quit |
+| Windows 10 / 11 | `.exe` | Windows 10 needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) first; Windows 11 includes it. The local TNA runs in WSL: coding agents and the policy hook both need a POSIX environment. You can install it without WSL too, to connect to a TNA running elsewhere |
+| Linux | `.AppImage`, `.deb` | Needs GTK 4.14 and WebKitGTK 6.0 or newer, which means Ubuntu 24.04, Debian 13 or Fedora 40 and later. The `.deb` pulls both in |
 
-When the apps build for a version, its installers are attached to that version under [GitHub Releases](https://github.com/sundjly/perimeter-agent/releases). If they aren't there, that version's build didn't finish. The app includes its own runtime, so you don't need to install Node.js. You still need git and a signed-in agent. If you have none, enter a model API key on the welcome page and use the built-in pi.
+When the apps build for a version, its installers are attached to that version under [GitHub Releases](https://github.com/sundjly/perimeter-agent/releases). If they aren't there, that version's build didn't finish. Windows use the system's own web engine, so the installers are a few tens of megabytes. The Node.js the server needs is included, so you don't need to install it. You still need git and a signed-in agent. If you have none, enter a model API key on the welcome page and use the built-in pi.
 
 - The first time you open it, it finds your installed agents and asks you to pick a repository. After that it goes straight to the inbox. Drag a folder into the window to register another repository.
 - Agents keep working after you close the window. While a task is running, it keeps the computer from sleeping. The badge is the number of items waiting for you.
 - It shares `~/.tna` with the `tna` command: tasks created on the command line show up in the app too. From the app you can install the `tna` command into your terminal.
 - You can connect more servers (your team's, or another computer). Each gets its own window, and sign-ins aren't shared between them.
-- New versions download in the background and install after you quit. The `.deb` updates the way your system does.
+- The app tells you when there's a new version. On macOS and as an AppImage it downloads in the background and asks whether to restart into it. On Windows, and on Linux when unpacked into a folder, updating replaces files the local TNA is using, so it stops the server, downloads and restarts only after you click "Update and restart". An app installed from the `.deb` can't replace itself, so it tells you to download the new installer.
 
 ## Phone app
 
@@ -84,8 +84,10 @@ Turn them on under Settings in the app.
 ## Build it yourself
 
 ```bash
-cd apps/desktop && npm ci && npm run dist
+npm ci && cd apps/desktop && npm run dist
 ```
+
+The desktop app is written in Go with [MyGo](https://github.com/egoist/mygo) and needs Go 1.27 or newer. The installers are written to `apps/desktop/out/`. To build for another system, pass `-platform` to `go tool mygo build`.
 
 ```bash
 cd apps/mobile && npm ci && npx expo run:ios
