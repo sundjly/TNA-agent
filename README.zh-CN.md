@@ -1,3 +1,5 @@
+![TNA 标志：月牙形的环，环里一个对勾，缺口里一个橙色的点](docs/images/logo.svg)
+
 # TNA — 你睡觉时，陌生人在用你的产品。醒来，毛病已经修好了
 
 [English](README.md) · [详细使用说明](docs/tna/usage.md) · [参考手册](docs/tna/README.md) · [HTTP 接口](docs/tna/http-api.md) · [更新日志](CHANGELOG.md)

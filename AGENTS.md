@@ -119,6 +119,7 @@ npm run test:bounded
 | P6 | `skills/` 里教的每条命令都必须真的存在，改了命令行参数要同步改 | `skills/README.md` | `tests/tna-skill-files.test.ts` |
 | P7 | CI 对每个 PR 用仓库自己的 `tna check` 查「测试是不是被改松了」，由 `scripts/self-check.ts` 挑和改动相关的测试（最多 8 个文件）交给它。它只标出来，不拦合并；被标出来的行要在 PR 里说清楚 | `.github/workflows/ci.yml` | `tests/ci-wiring.test.ts` |
 | P8 | 给人看的使用文档中英成对（清单在守卫测试的 `PAIRS` 里）：改一份就同步改另一份，小节、代码块、表格行对得上；文档里教的 `tna` 命令必须真的存在，站内链接不许断 | `AGENTS.md` | `tests/docs-bilingual.test.ts` |
+| P9 | TNA 的标志只在 `scripts/tna-icons.ts` 定义一次，各处的图标和 README 顶上的动图都由它生成。改标志改那里，再跑 `node scripts/tna-icons.ts` 重新生成；不手改副本 | `scripts/tna-icons.ts` | `tests/tna-icons.test.ts` |
 
 ## 收工前
 
