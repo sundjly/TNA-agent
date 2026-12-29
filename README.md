@@ -1,3 +1,5 @@
+![TNA logo: a crescent ring, a check mark inside it, and one orange dot in the gap](docs/images/logo.svg)
+
 # TNA — while you sleep, strangers use your product. By morning, what tripped them up is fixed
 
 [简体中文](README.zh-CN.md) · [Usage guide](docs/tna/usage.en.md) · [Reference](docs/tna/README.en.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)

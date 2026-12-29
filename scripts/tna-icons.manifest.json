@@ -1,0 +1,50 @@
+{
+	"web/tna/icon-192.png": {
+		"source": "64f31f0b48ef7a17deb10795723980c9e4f4aff7023a4b8f9f8b00f6aabf8b18",
+		"file": "919885cf1a0b4e80a87265c55cb3e4ee6e9cd6bdc2f027343c9abe3b420046c8"
+	},
+	"web/tna/icon-512.png": {
+		"source": "64f31f0b48ef7a17deb10795723980c9e4f4aff7023a4b8f9f8b00f6aabf8b18",
+		"file": "491927f014b25c4da90aef0294280a030b3a316edc4664baf9c6adbfeb7280cb"
+	},
+	"apps/desktop/assets/icon.png": {
+		"source": "9fbe7d38e3f92ab7732061cb3fc47f62364a7968b657e2bcd44e45e15572236e",
+		"file": "48d1ec958a07c6e2c0c826a68d367af5a23ea2290ac1657c5f1b5f19c13abcb3"
+	},
+	"apps/desktop/assets/tray.png": {
+		"source": "a2f123744bee1817e4f8123c20947c474a6c426bd650c6065f280fd75095de34",
+		"file": "252a8f0516dffbb9f335a507b0c552a953e3cbfe174ec70ea2bf62d85603f545"
+	},
+	"apps/desktop/assets/tray@2x.png": {
+		"source": "a2f123744bee1817e4f8123c20947c474a6c426bd650c6065f280fd75095de34",
+		"file": "14d8ddd4e58c731d04be0adae8bc3babb00b485b6d2b94ac29dac0d024bc29cd"
+	},
+	"apps/desktop/assets/trayTemplate.png": {
+		"source": "fdbfb8d0def0ea18ebdb3038bfc2822956b89ba1f051c48a86d89603853253bb",
+		"file": "487ee09f15a7fddceee2408bae562ce396dc38749a9f4dcd062b6ab077ef7f94"
+	},
+	"apps/desktop/assets/trayTemplate@2x.png": {
+		"source": "fdbfb8d0def0ea18ebdb3038bfc2822956b89ba1f051c48a86d89603853253bb",
+		"file": "aae5395f01b9ac3e336e84300285ec995c73ca1cdea37d7009218fa5eccc9fe8"
+	},
+	"apps/desktop/assets/overlay.png": {
+		"source": "920bfe5538611afa9962d057d16a20f8dca277214151bb7b1713962ac8ae4d05",
+		"file": "4d8c40301ed1a9b27912dcf19b4c896ca0cd0dc21a1dfb56d97dafcc8bc63d46"
+	},
+	"apps/mobile/assets/icon.png": {
+		"source": "64f31f0b48ef7a17deb10795723980c9e4f4aff7023a4b8f9f8b00f6aabf8b18",
+		"file": "9e92c85bf0ae42d6113e52d42e0ad1b83582abb308652378a73d4f3eef925f84"
+	},
+	"apps/mobile/assets/android-foreground.png": {
+		"source": "077af3f68056472310446963fde5656a75d8ffec4186ef1bbc88e440c499174b",
+		"file": "d2073f97467c0f1d8e4bdb900fd982bebb102a4aff1d04b8fb9dae86d3473946"
+	},
+	"apps/mobile/assets/splash.png": {
+		"source": "02177c99eb3a6162e3e10303f19612a5530815cc29bcf4e05e29b5ed235b83c7",
+		"file": "ff6e12223a654938c395dc24e67fbaf9668a1d88e7b4483aa926b9d02d3ed53b"
+	},
+	"apps/mobile/assets/notification.png": {
+		"source": "574d98740253e20e16520070d2c696a0ec335b524eb2ff667fa5b854edd51a63",
+		"file": "2ad685dd4c86694bdbe04a8b1c5f7fc9626d2106f99616933dbd28ee37240531"
+	}
+}
