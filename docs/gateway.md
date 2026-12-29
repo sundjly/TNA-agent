@@ -1,5 +1,7 @@
 # Perimeter 网关
 
+简体中文 · [English](gateway.en.md)
+
 > 可私有部署的持久 code agent；浏览器与 CLI 是同一会话的展示端。它是 [TNA](tna/README.md) 团队部署时的执行端之一，也可以单独使用。在自己电脑上用 TNA 不需要它，见[首页](../README.zh-CN.md)。
 
 浏览器 / CLI → 网关内 Pi Durable → 模型网关 → 上游；工具通过 ExecutionEnv 在 local / Docker / Pod 执行。agent 循环、策略、审批、SQLite 和模型凭据留在可信网关；沙箱只拿 git 代理配置。底层四个 Pi 包精确锁定 1.1.0，API 以 node_modules 的源码/类型为准。

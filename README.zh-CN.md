@@ -1,6 +1,6 @@
 # TNA — 你睡觉时，陌生人在用你的产品。醒来，毛病已经修好了
 
-[English](README.md) · [使用与部署](docs/tna/README.md) · [HTTP 接口](docs/tna/http-api.md) · [更新日志](CHANGELOG.md)
+[English](README.md) · [详细使用说明](docs/tna/usage.md) · [参考手册](docs/tna/README.md) · [HTTP 接口](docs/tna/http-api.md) · [更新日志](CHANGELOG.md)
 
 睡前，在你的仓库里：
 
@@ -70,7 +70,7 @@ npx tna-cli try
 
 ![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.webp)
 
-[它怎么过这一晚](#它怎么过这一晚) · [检查本身也要查](#检查本身也要查) · [设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用) · [实验中的](#实验桌面手机中转)
+[上手与文档](#上手与文档) · [它怎么过这一晚](#它怎么过这一晚) · [检查本身也要查](#检查本身也要查) · [设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用) · [实验中的](#实验桌面手机中转)
 
 ## 它怎么过这一晚
 
@@ -339,6 +339,40 @@ npx tna-cli key openrouter
 **手机**（iOS、Android）：在电脑的「设置 → 手机与设备」里扫码配对。要你选的事就地作答，看证据进网页版；断线时看得到上次的内容，交办先存着，连上再发。没装应用，用相机扫同一个码就能在浏览器里用；配了中转，还可以添加到 iPhone 主屏幕当应用用。
 
 安装、配对、通知与安全细节见[桌面应用与手机应用](docs/tna/apps.md)。
+
+## 上手与文档
+
+需要 Node.js 22.19+ 和 git，不需要 Docker；Windows 上在 WSL 里运行。
+
+```bash
+npm install -g tna-cli
+```
+
+装好后命令是 `tna`。不安装也行，把下面的 `tna` 换成 `npx tna-cli`。
+
+| 想做什么 | 从这条命令开始 | 还需要 |
+|---|---|---|
+| 看一个例子 | `tna check --demo` | |
+| 查眼前这次改动的测试 | `tna check` | |
+| 让 Claude Code 每次收工自动查 | `tna guard` | Claude Code |
+| 让陌生人用一晚你的产品 | 睡前 `tna tonight`，早上 `tna morning` | 已登录的 Claude Code |
+| 把完整流程练一遍 | `tna try` | |
+| 把整件事交给 agent | 在仓库里运行 `tna`，然后 `tna delegate "…"` | 任一已登录的 agent，或 `tna key openrouter` |
+| 看这台机器还差什么 | `tna doctor` | |
+
+每一步怎么做、有哪些参数、文件放在哪、出了问题怎么办，都在**[详细使用说明](docs/tna/usage.md)**里。
+
+| 文档 | 内容 | 语言 |
+|---|---|---|
+| 详细使用说明 | 安装、三种用法的分步说明、配置、文件与环境变量、排错、命令速查 | [中文](docs/tna/usage.md) · [English](docs/tna/usage.en.md) |
+| 参考手册 | agent 与沙箱、命令行、常开的机器、界面、部署服务端、配置参考、集成、限制 | [中文](docs/tna/README.md) · [English](docs/tna/README.en.md) |
+| 桌面应用与手机应用 | 安装、配对、通知、安全 | [中文](docs/tna/apps.md) · [English](docs/tna/apps.en.md) |
+| 中转 | 原理、部署、限制 | [中文](docs/tna/relay.md) · [English](docs/tna/relay.en.md) |
+| 收据 | `tna check` 的收据格式与核对 | [中文](docs/receipt.zh.md) · [English](docs/receipt.md) |
+| Perimeter 网关 | 团队部署时可选的沙箱化执行端 | [中文](docs/gateway.md) · [English](docs/gateway.en.md) |
+| HTTP 接口 | 每条接口的契约 | [中文](docs/tna/http-api.md) |
+| 技术方案 | 设计、状态机、风险与授权 | [中文](docs/tna/technical-design.md) |
+| PRD 对照 | 做到了哪一步，哪些还没量过 | [中文](docs/tna/prd-coverage.md) |
 
 ## 开发
 

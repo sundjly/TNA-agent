@@ -16,7 +16,9 @@
 
 ## 任务原生系统（TNA）
 
-[tna/README.md](tna/README.md)：运行方式、配置参考、所需网关设置与限制。
+[tna/usage.md](tna/usage.md)：分步的详细使用说明，从安装到排错（[English](tna/usage.en.md)）。
+
+[tna/README.md](tna/README.md)：参考手册，运行方式、配置参考、所需网关设置与限制（[English](tna/README.en.md)）。
 
 ## 阶段实现与最终评审
 

@@ -1,6 +1,8 @@
 # TNA（任务原生 agent 系统）
 
-人按任务委派、确认验收契约、回答决策、审阅结果；agent 在后台执行。TNA 是控制面：任务状态、记忆、审阅与调度在这里，代码由一个列表里的 agent 执行：本机装好的 Claude Code、Codex、OpenCode 等，自带的 pi，以及可选的 Perimeter 网关。设计见 [technical-design.md](technical-design.md)，接口见 [http-api.md](http-api.md)，桌面与手机应用见 [apps.md](apps.md)。
+简体中文 · [English](README.en.md)
+
+人按任务委派、确认验收契约、回答决策、审阅结果；agent 在后台执行。TNA 是控制面：任务状态、记忆、审阅与调度在这里，代码由一个列表里的 agent 执行：本机装好的 Claude Code、Codex、OpenCode 等，自带的 pi，以及可选的 Perimeter 网关。设计见 [technical-design.md](technical-design.md)，接口见 [http-api.md](http-api.md)，桌面与手机应用见 [apps.md](apps.md)。第一次用，先看[详细使用说明](usage.md)。
 
 做到了哪一步、哪些没做到、哪些还没量过：[PRD 对照](prd-coverage.md)。
 
@@ -19,7 +21,7 @@
 | `agents.web` / `auditFile` / `stateDir` | 是否允许上网，缺省否；哈希链审计文件；会话状态目录 |
 | `projects[].executor` | 项目缺省的 `{ agent, model }` |
 
-- 每次工具调用都先裁决。`config/policy.yaml` 的名单与内置的不可逆操作识别取更严的那个，要人批的进收件箱。程序说不清的先由过滤 agent 看：缺省用默认 agent 的 `fastModel`，没写就不开，这时说不清的照旧放行并在审阅卡上标「没有过滤 agent」。`models.approvals` 换成别的 agent 或模型，写 `off` 关掉；单个项目用 `tna project filter <项目> --no-on` 停用，停用后说不清的每一步都问人。**这是决策层，不是沙箱**：agent 以启动 TNA 的用户身份运行，不可信的代码请开启下一节的沙箱。
+- 每次工具调用都先裁决。`config/policy.yaml` 的名单与内置的不可逆操作识别取更严的那个，要人批的进收件箱。程序说不清的先由过滤 agent 看：缺省用默认 agent 的 `fastModel`，没写就不开，这时说不清的照旧放行并在审阅卡上标「没有过滤 agent」。`models.approvals` 换成别的 agent 或模型，写 `off` 关掉；单个项目用 `tna project filter <项目> --no-on` 停用，停用后说不清的每一步都问人。**这是决策层，不是沙箱**：agent 以启动 TNA 的用户身份运行，不可信的代码请开启[下文的沙箱](#用-docker-sandboxes-隔离)。
 - 委派时可选 agent 与模型；做到一半也能换，新的 agent 从现有改动、契约与反馈接着做。
 - 独立验证缺省用别的 agent；只装了 Claude Code 时用它的另一个模型（缺省 opus）。`models.verifier.different` 可改。执行与验证是同一个模型时，高风险任务的独立验证记为不可用，风险等级随之提高。
 - 有的 agent 不报花费（Codex、部分 ACP），费用按 0 记，美元预算也就不起作用；给它配 `prices` 后按用量折算。时间预算始终有效。

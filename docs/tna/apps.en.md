@@ -1,0 +1,96 @@
+# Desktop and phone apps
+
+[简体中文](apps.md) · English
+
+Both apps use the same service and the same inbox: delegate on your computer, decide on your phone, and accept back on your computer.
+
+## Desktop app
+
+| System | Installer | Notes |
+|---|---|---|
+| macOS (Apple silicon and Intel) | `.dmg` | |
+| Windows 10 / 11 | `.exe` | The local TNA runs in WSL: coding agents and the policy hook both need a POSIX environment. You can install it without WSL too, to connect to a TNA running elsewhere |
+| Linux | `.AppImage`, `.deb` | |
+
+When the apps build for a version, its installers are attached to that version under [GitHub Releases](https://github.com/sundjly/perimeter-agent/releases). If they aren't there, that version's build didn't finish. The app includes its own runtime, so you don't need to install Node.js. You still need git and a signed-in agent. If you have none, enter a model API key on the welcome page and use the built-in pi.
+
+- The first time you open it, it finds your installed agents and asks you to pick a repository. After that it goes straight to the inbox. Drag a folder into the window to register another repository.
+- Agents keep working after you close the window. While a task is running, it keeps the computer from sleeping. The badge is the number of items waiting for you.
+- It shares `~/.tna` with the `tna` command: tasks created on the command line show up in the app too. From the app you can install the `tna` command into your terminal.
+- You can connect more servers (your team's, or another computer). Each gets its own window, and sign-ins aren't shared between them.
+- New versions download in the background and install after you quit. The `.deb` updates the way your system does.
+
+## Phone app
+
+iOS and Android. There are four tabs: Inbox, Tasks, Delegate and Settings. You answer decisions right where they appear. To look at evidence and diffs, it opens the web view, signed in automatically.
+
+### Pairing
+
+1. On your computer, open Settings → Phones and devices and choose how the phone connects. A QR code appears. From a terminal:
+
+   ```bash
+   tna remote set network
+   ```
+
+   ```bash
+   tna device pair
+   ```
+
+2. Scan the code in the phone app. If you can't scan it, enter the address and the pairing code by hand. A code works once and expires in 10 minutes.
+
+You don't need the app: scan the same code with your phone's camera, and the web version opens in the browser.
+
+### When you're not on the same network
+
+On the same network, the app connects directly. When it can't, it switches to the **relay** automatically, and switches back to a direct connection when you get home. The relay runs in your own Cloudflare account (the free plan is enough) or on your own server. It only carries ciphertext and can't see your tasks or code:
+
+```bash
+tna relay deploy
+```
+
+Once it's deployed, scan the code again. For the details, your own domain and your own server, see [relay.en.md](relay.en.md).
+
+You can do without a relay: install [Tailscale](https://tailscale.com) on both ends, and the app switches by itself to an address that works. Or use your own domain and a reverse proxy:
+
+```bash
+tna remote set proxy --url https://tna.example.com
+```
+
+Addresses on the public internet must use https.
+
+### Without the app: add to the iPhone Home Screen
+
+With a relay set up, scan the pairing code with the camera and tap Share → Add to Home Screen in Safari. You get a full-screen TNA. Push is wired up too, but neither adding to the Home Screen nor push has been tried on a real iPhone yet. In Chrome on Android, it's "Install app". This route means trusting whoever runs the relay; see [relay.en.md](relay.en.md#who-can-see-what).
+
+### When you're offline
+
+You see the last content and when it's from. Anything you delegate now is saved on the phone first and sent in order once you reconnect, without duplicates. If one needs you to choose which task it belongs to, it is kept until you choose. Decisions can't be answered offline, because they may have expired.
+
+### Notifications
+
+Turn them on under Settings in the app.
+
+- **System push**: it goes through Expo to Apple and Google and isn't end-to-end encrypted, so by default it carries only the category, the task ID and the number of items waiting, not the task content. For configuration, see [http-api.md (Chinese)](http-api.md#14-%E6%89%8B%E6%9C%BA%E4%B8%8E%E6%A1%8C%E9%9D%A2%E8%AE%BE%E5%A4%87).
+- **Builds without system push** (ones you build yourself, or phones without Google services): the phone checks in by itself every so often. The system decides how often, so it can be anywhere from ten-odd minutes to tens of minutes late.
+
+### Security
+
+- Each device has its own credential, stored in the system keychain. It isn't included in cloud backups, and web pages can't get at it either. The device is signed in as you. You can remove any single device from your computer at any time, and it stops working immediately.
+- The connection between the app and your computer is end-to-end encrypted, on the local network and through the relay alike. The exception: on a direct local-network connection, the embedded full web interface is plain http. On Wi-Fi you don't trust, use `tna remote set relay`.
+- Local network addresses change hands. When the app switches to an address, it first makes the other side prove that it knows this device, and sends the credential only when that checks out.
+- You can turn on app lock: opening the app, and coming back after a minute away, both require Face ID, a fingerprint or the screen lock passcode.
+- From the phone you can't change the remote access switches, and you can't issue pairing codes to other devices.
+
+## Build it yourself
+
+```bash
+cd apps/desktop && npm ci && npm run dist
+```
+
+```bash
+cd apps/mobile && npm ci && npx expo run:ios
+```
+
+For Android, use `npx expo run:android`. You need Xcode 26.4 or newer, or Android SDK 37. Push needs your own Expo project: set `TNA_EXPO_PROJECT_ID` before building, and for Android also point `GOOGLE_SERVICES_JSON` at `google-services.json`.
+
+On every change, CI really installs, opens and walks through the desktop app on all three systems and the phone app in both kinds of phone simulator. See [`apps.yml`](../../.github/workflows/apps.yml) for how.
