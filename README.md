@@ -1,6 +1,6 @@
 # TNA — while you sleep, strangers use your product. By morning, what tripped them up is fixed
 
-[简体中文](README.zh-CN.md) · [Docs](docs/tna/README.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)
+[简体中文](README.zh-CN.md) · [Usage guide](docs/tna/usage.en.md) · [Reference](docs/tna/README.en.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)
 
 Before bed, in your repository:
 
@@ -70,7 +70,7 @@ The real thing finds your installed agents, recognizes your test command and ope
 
 ![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
-[How the night goes](#how-the-night-goes) · [Checking the checks](#checking-the-checks) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams) · [Experimental](#experimental-desktop-phone-and-relay)
+[Getting started and docs](#getting-started-and-documentation) · [How the night goes](#how-the-night-goes) · [Checking the checks](#checking-the-checks) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams) · [Experimental](#experimental-desktop-phone-and-relay)
 
 ## How the night goes
 
@@ -206,7 +206,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 | Starts work by itself | GitHub and Linear issues, failed CI, alerts | [Schedules, webhooks, issues and PRs](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack, GitHub, Linear, [schedules](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
 | Command line | Every feature, checked by a test | [Threads and workflows](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [Broad, and agents can use it too](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
 | Apps | Web. Desktop, iOS and Android are [experimental](#experimental-desktop-phone-and-relay) and not in the stores | Desktop, web, iOS, Android | Desktop, iOS, Android, and a browser client for a paired server |
-| How the phone reaches your computer | Local network, Tailscale or your own domain. An [end-to-end encrypted relay](docs/tna/relay.md) you deploy yourself is [experimental](#experimental-desktop-phone-and-relay). No TNA account | Local network, Tailscale, or [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) with an account | Local network, Tailscale, or [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) with an account |
+| How the phone reaches your computer | Local network, Tailscale or your own domain. An [end-to-end encrypted relay](docs/tna/relay.en.md) you deploy yourself is [experimental](#experimental-desktop-phone-and-relay). No TNA account | Local network, Tailscale, or [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) with an account | Local network, Tailscale, or [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) with an account |
 | Agents | pi built in, 3 more tested end to end, others through ACP | 9 or more built in, others through ACP | Any agent that runs in a terminal |
 | Company use | Self-hosted server with SSO, tenants and audit export | [Managed policy per machine](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [Managed configuration with SSO](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
 | Usage data | None sent | [Minimal by default](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md), can be turned off | [Optional](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx), can be turned off |
@@ -316,7 +316,7 @@ npx tna-cli key openrouter
 
 ## For teams
 
-One config file and one process (SQLite, single machine), with OIDC single sign-on, tenants, access tokens, MCP access, usage billed by accepted requirement points, full tenant export and audit export. See the [deployment guide](docs/tna/README.md) and [example config](config/tna.example.yaml). These guides are in Chinese for now.
+One config file and one process (SQLite, single machine), with OIDC single sign-on, tenants, access tokens, MCP access, usage billed by accepted requirement points, full tenant export and audit export. See the [deployment guide](docs/tna/README.en.md#deploy-the-server) and [example config](config/tna.example.yaml).
 
 The headline metric is VOAH: accepted requirements with no escaped defect for 14 days, per hour of human attention. Generated lines of code don't count.
 
@@ -334,11 +334,45 @@ These three are built but haven't been used under real conditions yet. The comma
 
 **Desktop** (macOS, Windows, Linux): when the apps build for a version, its installers are attached to that version under [Releases](https://github.com/sundjly/perimeter-agent/releases). If they aren't there, that version's build didn't finish. The app includes its own runtime. Agents keep working after you close the window, and a badge and a notification tell you when something needs you. On Windows, local agents run in WSL.
 
-**From anywhere**: `tna relay deploy` puts a relay in your own Cloudflare account; the free plan is enough. Your computer dials out to it, so there are no ports to open. Phones connect directly when they can and switch to the relay when they can't. The relay only carries ciphertext. [How it works](docs/tna/relay.md) (in Chinese).
+**From anywhere**: `tna relay deploy` puts a relay in your own Cloudflare account; the free plan is enough. Your computer dials out to it, so there are no ports to open. Phones connect directly when they can and switch to the relay when they can't. The relay only carries ciphertext. [How it works](docs/tna/relay.en.md).
 
 **Phone** (iOS, Android): scan the code under Settings → Phones and devices on your computer. You answer decisions in the app and open the web view for evidence. When you're offline you still see the last inbox, and anything you delegate is saved and sent once you reconnect. Without the app, scan the same code with your camera to use the browser. With a relay set up, you can add that page to an iPhone's Home Screen and use it like an app.
 
-Installing, pairing, notifications and security are covered in [Desktop and phone apps](docs/tna/apps.md) (in Chinese).
+Installing, pairing, notifications and security are covered in [Desktop and phone apps](docs/tna/apps.en.md).
+
+## Getting started and documentation
+
+You need Node.js 22.19+ and git. Docker is not needed. On Windows, run it inside WSL.
+
+```bash
+npm install -g tna-cli
+```
+
+That gives you the `tna` command. Without installing, replace `tna` below with `npx tna-cli`.
+
+| To do this | Start with | Also needs |
+|---|---|---|
+| See an example | `tna check --demo` | |
+| Check the tests of the change in front of you | `tna check` | |
+| Have Claude Code check every time it finishes | `tna guard` | Claude Code |
+| Let strangers use your product for a night | `tna tonight` before bed, `tna morning` after | A signed-in Claude Code |
+| Practise the whole flow | `tna try` | |
+| Hand a whole task to agents | `tna` in your repository, then `tna delegate "…"` | Any signed-in agent, or `tna key openrouter` |
+| See what this machine is missing | `tna doctor` | |
+
+How each step works, the flags, where files live and what to do when something goes wrong are all in the **[usage guide](docs/tna/usage.en.md)**.
+
+| Document | What it covers | Language |
+|---|---|---|
+| Usage guide | Installing, step-by-step use of all three modes, configuration, files and environment variables, troubleshooting, command cheat sheet | [English](docs/tna/usage.en.md) · [中文](docs/tna/usage.md) |
+| Reference | Agents and sandbox, command line, an always-on machine, interface, deploying the server, configuration reference, integrations, limits | [English](docs/tna/README.en.md) · [中文](docs/tna/README.md) |
+| Desktop and phone apps | Installing, pairing, notifications, security | [English](docs/tna/apps.en.md) · [中文](docs/tna/apps.md) |
+| Relay | How it works, deploying, limits | [English](docs/tna/relay.en.md) · [中文](docs/tna/relay.md) |
+| Receipt | The `tna check` receipt format and how to verify one | [English](docs/receipt.md) · [中文](docs/receipt.zh.md) |
+| Perimeter gateway | The optional sandboxed execution backend for team deployments | [English](docs/gateway.en.md) · [中文](docs/gateway.md) |
+| HTTP API | The contract of every endpoint | [中文](docs/tna/http-api.md) |
+| Technical design | Design, state machine, risk and grants | [中文](docs/tna/technical-design.md) |
+| PRD coverage | What is done and what has not been measured | [中文](docs/tna/prd-coverage.md) |
 
 ## Development
 
@@ -352,7 +386,7 @@ Changing this repository, by hand or with an agent? Start with [AGENTS.md](AGENT
 npm run tna:demo
 ```
 
-[What is done, what is not, and what has not been measured](docs/tna/prd-coverage.md) (Chinese) goes through the product requirements one by one. The demo runs a whole multi-repo requirement with a mock model, with no network or credentials. The underlying Perimeter gateway, a sandboxed agent runtime you can deploy on its own, is described in [docs/gateway.md](docs/gateway.md) (Chinese).
+[What is done, what is not, and what has not been measured](docs/tna/prd-coverage.md) (Chinese) goes through the product requirements one by one. The demo runs a whole multi-repo requirement with a mock model, with no network or credentials. The underlying Perimeter gateway, a sandboxed agent runtime you can deploy on its own, is described in [docs/gateway.en.md](docs/gateway.en.md).
 
 ## License
 
