@@ -21,13 +21,13 @@ test("设置里配对手机：二维码 → 手机浏览器登录 → 电脑上�
 	const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP studio.local 127.0.0.1", "--no-proxy-server"] });
 	t.after(async () => { await browser.close(); await h.close(); });
 	const problems: string[] = [];
-	const open = async (options: object) => {
-		const page = await (await browser.newContext({ locale: "zh-CN", ...options })).newPage();
+	const watch = (page: any) => {
 		page.setDefaultTimeout(8_000);
 		page.on("pageerror", (e: Error) => problems.push(e.message));
 		page.on("console", (m: any) => { if (["error", "warning"].includes(m.type()) && !m.text().includes("status of 401")) problems.push(m.text()); });
 		return page;
 	};
+	const open = async (options: object) => watch(await (await browser.newContext({ locale: "zh-CN", ...options })).newPage());
 	const pc = await open({ viewport: { width: 1100, height: 900 } });
 	await pc.goto(`${h.base}/#login=${DEMO.mode === "demo" ? DEMO.token : ""}&actor=root`);
 	await pc.locator("#shell:not([hidden])").waitFor();
@@ -66,8 +66,13 @@ test("设置里配对手机：二维码 → 手机浏览器登录 → 电脑上�
 	assert.equal(await pc.locator("canvas.qr").count(), 0, "用过的二维码自己收起");
 	await pc.click(".device-list button");
 	await pc.locator(".device-list li").waitFor({ state: "detached" });
-	await phone.reload();
-	await phone.locator("#pair-link").waitFor();
+	// 被移除的手机再打开就进不来了。不去刷新原来那一页：它下一次找服务端（事件流重连、定时重读）
+	// 发现自己被移除时会自己整页重来，时间说不准，和这里的刷新撞上，刷新就报错。
+	// 在同一个浏览器里另开一页：存着的登录是同一份，没有谁和它抢。
+	const again = watch(await phone.context().newPage());
+	await again.goto(`http://studio.local:${remote.port}/`);
+	await again.locator("#pair-link").waitFor();
+	assert.equal(await again.locator("#shell").isVisible(), false, "被移除的手机不该还进得来");
 	assert.deepEqual(problems, []);
 });
 

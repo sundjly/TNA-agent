@@ -8,17 +8,19 @@
 
 | 系统 | 安装包 | 说明 |
 |---|---|---|
-| macOS（Apple 芯片与 Intel） | `.dmg` | |
-| Windows 10 / 11 | `.exe` | 本机的 TNA 跑在 WSL 里：编码 agent 与策略钩子都要 POSIX 环境。没有 WSL 也能装，用来连接别处的 TNA |
-| Linux | `.AppImage`、`.deb` | |
+| macOS 14 以上（Apple 芯片与 Intel） | `.dmg` | macOS 13 上也能开，但系统存不住各台服务器的登录，每次退出后要重新登录 |
+| Windows 10 / 11 | `.exe` | Windows 10 上要先有 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 自带。本机的 TNA 跑在 WSL 里：编码 agent 与策略钩子都要 POSIX 环境。没有 WSL 也能装，用来连接别处的 TNA |
+| Linux | `.AppImage`、`.deb` | 要 GTK 4.14 和 WebKitGTK 6.0 以上，也就是 Ubuntu 24.04、Debian 13、Fedora 40 起；`.deb` 会自己带上这两样 |
 
-某一版的应用打包成功时，安装包挂在那一版的 [GitHub Releases](https://github.com/sundjly/perimeter-agent/releases) 上；没有就是那一版没打出来。自带运行时，不用另装 Node.js；仍需要 git，以及一个已登录的 agent；没有的话在欢迎页填一把模型的 API 密钥，用自带的 pi。
+某一版的应用打包成功时，安装包挂在那一版的 [GitHub Releases](https://github.com/sundjly/perimeter-agent/releases) 上；没有就是那一版没打出来。窗口用系统自带的网页引擎，所以安装包只有几十兆；服务端要的 Node.js 带在里面，不用另装。仍需要 git，以及一个已登录的 agent；没有的话在欢迎页填一把模型的 API 密钥，用自带的 pi。
 
 - 第一次打开会找出装好的 agent、让你选仓库，之后直接进收件箱。把文件夹拖进窗口就能再登记一个仓库。
 - 关掉窗口，agent 接着干活；有任务在跑时不让电脑睡着。角标是等你处理的件数。
 - 和 `tna` 命令共用 `~/.tna`：命令行里建的任务，应用里也看得到。应用里可以把 `tna` 命令装进终端。
 - 可以再连几台服务器（团队的，或另一台电脑），每台一个窗口，登录互不相通。
-- 有新版会在后台下载，退出后装上；`.deb` 用系统的方式更新。
+- 页面里的「导出」「保存」会先问你存到哪儿，取消就不下载。
+- 有新版会告诉你。macOS 和 AppImage 在后台下好，问你要不要重启用上；Windows 和解压到目录里用的 Linux 版要换掉本机 TNA 正在用的文件，所以你点了「更新并重启」才停服务、下载、重启；这一两分钟里窗口关不掉、应用退不了，本机要是还有 TNA 在跑（没停下来，或者是你在终端里启动的那一份）这次就不更新。`.deb` 装的换不了自己，会提示你去下载新的安装包。
+- Ubuntu 24.04 起，系统不让没有授权的程序给页面进程建沙箱。`.deb` 带着这份授权（`/etc/apparmor.d/tna-desktop`），沙箱照常开着；AppImage 和解压到目录里用的带不了，启动时发现沙箱建不成就关掉它再开，并在 `tna.log` 里记一行 `web sandbox off`。想让 AppImage 也开着沙箱，用 `.deb`，或者照那份授权给 AppImage 的路径也写一份。
 
 ## 手机应用
 
@@ -84,8 +86,10 @@ tna remote set proxy --url https://tna.example.com
 ## 自己编译
 
 ```bash
-cd apps/desktop && npm ci && npm run dist
+npm ci && cd apps/desktop && npm run dist
 ```
+
+桌面应用是 Go 写的（[MyGo](https://github.com/egoist/mygo)），要 Go 1.27 以上；安装包出在 `apps/desktop/out/`。想在别的系统上出包，给 `go tool mygo build` 加 `-platform`。
 
 ```bash
 cd apps/mobile && npm ci && npx expo run:ios

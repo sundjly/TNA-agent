@@ -1,5 +1,11 @@
-/** 向导页：第一次打开、连接别的服务器、连不上时都是它。状态全在主进程，这里只管画。 */
-const shell = globalThis.tnaShell;
+/** 向导页：第一次打开、连接别的服务器、连不上时都是它。状态全在外壳（../../host.go 的 Shell），这里只管画。 */
+const { mygo } = globalThis;
+const shell = {
+	state: () => mygo.call("Shell.State"),
+	onState: (listener) => mygo.on("shell-state", listener),
+	/** 外壳自己会把结果画回来，这里不等 */
+	act: (name, value = null) => void mygo.call("Shell.Act", name, value).catch(() => {}),
+};
 const main = document.getElementById("main");
 let state;
 let typed = "";
@@ -50,6 +56,8 @@ function render() {
 }
 
 for (const [type, on] of [["dragenter", true], ["dragover", true], ["dragleave", false], ["drop", false]]) window.addEventListener(type, () => document.body.classList.toggle("over", on && state?.screen === "welcome"));
-shell.onState((next) => { state = next; render(); });
-state = await shell.state();
-render();
+// 问来的第一份状态可能比推过来的旧（问的时候它正好变了）：已经收到过推送，就不用问来的那份盖掉它
+let pushed = false;
+shell.onState((next) => { pushed = true; state = next; render(); });
+const first = await shell.state();
+if (!pushed && first) { state = first; render(); }

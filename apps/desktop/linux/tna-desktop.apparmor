@@ -1,0 +1,16 @@
+# TNA draws its windows with the system web engine (WebKitGTK), which sandboxes
+# page processes with bwrap. bwrap needs a user namespace, and since Ubuntu 24.04
+# a program may only create one when an AppArmor profile says so.
+#
+# This profile confines nothing: it only grants that one permission to TNA and
+# the helpers it starts.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile tna-desktop /opt/tna-desktop/tna-desktop flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides.
+  include if exists <local/tna-desktop>
+}

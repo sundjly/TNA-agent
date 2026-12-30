@@ -1,0 +1,93 @@
+{
+	"privateHost": {
+		"yes": ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.9", "100.64.0.1", "169.254.1.1", "::1", "[fd7a::1]", "[fe80::1]", "mac.local", "studio", "mac.tail1234.ts.net"],
+		"no": ["8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.0.1", "example.com", "local.example.com", "ts.net.evil.com", "999.1.1.1", "[2001:db8::1]"]
+	},
+	"parseTarget": [
+		{ "in": "http://192.168.1.9:8789/pair#c=ABCDE-FGHJK&u=http%3A%2F%2Fmac.tail1.ts.net%3A8789&n=studio", "out": { "urls": ["http://192.168.1.9:8789", "http://mac.tail1.ts.net:8789"], "code": "ABCDE-FGHJK", "name": "studio" } },
+		{ "in": "tna://pair?url=http%3A%2F%2F10.0.0.2%3A8789&code=ABCDE-FGHJK&name=studio", "out": { "urls": ["http://10.0.0.2:8789"], "code": "ABCDE-FGHJK", "name": "studio" } },
+		{ "in": " tna.example.com ", "out": { "urls": ["https://tna.example.com"] } },
+		{ "in": "https://my_host.corp", "out": { "urls": ["https://my_host.corp"] } },
+		{ "in": "https://_dmarc.example.com/", "out": { "urls": ["https://_dmarc.example.com"] } },
+		{ "in": "192.168.1.9:8789", "out": { "urls": ["http://192.168.1.9:8789"] } },
+		{ "in": "studio:8789", "out": { "urls": ["http://studio:8789"] } },
+		{ "in": "[::1]:8789", "out": { "urls": ["http://[::1]:8789"] } },
+		{ "in": "HTTPS://TNA.Example.com:443/tna/#/inbox", "out": { "urls": ["https://tna.example.com"] } },
+		{ "in": "http://192.168.1.9:80/", "out": { "urls": ["http://192.168.1.9"] } },
+		{ "in": "https://tna.example.com/tna/#/inbox", "out": { "urls": ["https://tna.example.com"] } },
+		{ "in": "https://r.example.com/pair#c=ABCDE-FGHJK&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&r=&u=http%3A%2F%2F192.168.1.9%3A8789&u=https%3A%2F%2Ftna.example.com&n=studio", "out": { "urls": ["e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "https://tna.example.com", "relay:https://r.example.com#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], "code": "ABCDE-FGHJK", "name": "studio" } },
+		{ "in": "http://192.168.1.9:8789/pair#c=ABCDE-FGHJK&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&r=https%3A%2F%2Fr.example.com", "out": { "urls": ["e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "relay:https://r.example.com#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], "code": "ABCDE-FGHJK" } },
+		{ "in": "tna://pair?url=e2e%3Ahttp%3A%2F%2F192.168.1.9%3A8789%23AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&url=relay%3Ahttps%3A%2F%2Fr.example.com%23AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code=ABCDE-FGHJK", "out": { "urls": ["e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "relay:https://r.example.com#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], "code": "ABCDE-FGHJK" } },
+		{ "in": "https://r.example.com/pair#c=ABCDE-FGHJK&k=bad&r=", "out": { "urls": ["https://r.example.com"], "code": "ABCDE-FGHJK" } },
+		{ "in": "tna://pair?url=http%3A%2F%2Fevil.com&url=https%3A%2F%2Fok.com&code=ABCDE-FGHJK", "out": { "urls": ["https://ok.com"], "code": "ABCDE-FGHJK" } },
+		{ "in": "https://ok.com/pair#c=%3Cscript%3E", "out": { "urls": ["https://ok.com"] } },
+		{ "in": "https://ok.com/pair#c=ABCDE-FGHJK&n=%E6%88%91%E7%9A%84+Mac", "out": { "urls": ["https://ok.com"], "code": "ABCDE-FGHJK", "name": "我的 Mac" } },
+		{ "in": "tna:pair?url=https%3A%2F%2Fok.com", "out": { "urls": ["https://ok.com"] } },
+		{ "in": "", "out": null },
+		{ "in": "  ", "out": null },
+		{ "in": "file:///etc/passwd", "out": null },
+		{ "in": "javascript:alert(1)", "out": null },
+		{ "in": "tna://open?to=x", "out": null },
+		{ "in": "tna://pair", "out": null },
+		{ "in": "https://user:pass@example.com", "out": null },
+		{ "in": "ftp://10.0.0.1", "out": null },
+		{ "in": "http://example.com", "insecure": true },
+		{ "in": "http://8.8.8.8:8789/pair#c=ABCDE-FGHJK", "insecure": true },
+		{ "in": "tna://pair?url=http%3A%2F%2Fevil.com", "insecure": true }
+	],
+	"tunnel": [
+		{ "in": "relay:https://r.example.com#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "isTunnel": true, "isRelay": true, "shown": "https://r.example.com" },
+		{ "in": "e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "isTunnel": true, "isRelay": false, "shown": "http://192.168.1.9:8789" },
+		{ "in": "relay:https://r.example.com#short", "isTunnel": false, "isRelay": false, "shown": "relay:https://r.example.com#short" },
+		{ "in": "relay:https://r.example.com/x#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "isTunnel": false, "isRelay": false, "shown": "relay:https://r.example.com/x#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+		{ "in": "https://a.com", "isTunnel": false, "isRelay": false, "shown": "https://a.com" }
+	],
+	"tidy": [
+		{ "in": ["http://192.168.1.9:8789", "e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "https://a.com"], "out": ["e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "https://a.com"] },
+		{ "in": [], "out": [] }
+	],
+	"preferred": [
+		{ "in": ["http://192.168.1.9:1", "http://100.80.1.2:1", "https://a.com"], "out": ["https://a.com", "http://100.80.1.2:1", "http://192.168.1.9:1"] },
+		{ "in": ["relay:https://r.example.com#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "http://mac.tail1.ts.net:8789", "https://tna.example.com"], "out": ["https://tna.example.com", "http://mac.tail1.ts.net:8789", "e2e:http://192.168.1.9:8789#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "relay:https://r.example.com#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] }
+	],
+	"pairUrl": [
+		{ "url": "https://a.com", "code": "ABCDE-FGHJK", "name": "我的 Mac", "out": "https://a.com/pair#c=ABCDE-FGHJK&n=%E6%88%91%E7%9A%84+Mac" },
+		{ "url": "http://192.168.1.9:8789", "code": "ABCDE-FGHJK", "out": "http://192.168.1.9:8789/pair#c=ABCDE-FGHJK" },
+		{ "url": "https://a.com", "code": "ABCDE-FGHJK", "name": "a*b~c_d.e&f", "out": "https://a.com/pair#c=ABCDE-FGHJK&n=a*b%7Ec_d.e%26f" }
+	],
+	"parseOpen": [
+		{ "in": "tna://open?to=%23%2Freview%2Ftask_1", "out": "#/review/task_1" },
+		{ "in": "tna://open", "out": "#/inbox" },
+		{ "in": "TNA://open?to=%23%2Fpolicy", "out": "#/policy" },
+		{ "in": "Tna:open", "out": "#/inbox" },
+		{ "in": "tna://open?to=https%3A%2F%2Fevil.com", "out": null },
+		{ "in": "tna://open?to=%23login%3Dx", "out": null },
+		{ "in": "tna://open?to=%23%2F%22%3Balert(1)", "out": null },
+		{ "in": "tna://pair", "out": null },
+		{ "in": "https://x/open", "out": null }
+	],
+	"navigation": [
+		{
+			"base": "https://tna.example.com",
+			"steps": [
+				["https://tna.example.com/tna/", true],
+				["https://evil.com/", false],
+				["file:///etc/passwd", false],
+				["https://tna.example.com/auth/oidc/login?return=x", true],
+				["https://login.idp.com/authorize", true],
+				["http://login.idp.com/authorize", false],
+				["https://tna.example.com/auth/oidc/callback?code=1", true],
+				["https://login.idp.com/again", false]
+			]
+		},
+		{
+			"base": "http://127.0.0.1:8789",
+			"steps": [
+				["http://127.0.0.1:8789/tna/#/inbox", true],
+				["http://127.0.0.1:8790/tna/", false],
+				["http://localhost:8789/tna/", false],
+				["about:blank", false]
+			]
+		}
+	]
+}

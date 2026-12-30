@@ -5,14 +5,14 @@
  *   npm      注册表上有这个版本；它给的包和它声明的校验和一致，和这次构建的包是同一个文件；空目录里 npx 跑得起来
  *   镜像     不登录拉得到，--version 是这个版本，声明的平台都在
  *   Release  存在、不是草稿；构建产物目录里的每个文件都挂在上面，匿名下载回来逐字节一样
- *   更新源   Release 上每份 latest*.yml 写的版本对，它指向的安装包都在，大小和校验和对得上
+ *   更新源   Release 上每份 update-<系统>-<架构>.json 写的版本对，它指向的更新包都在，大小对得上，签名用应用里带的公钥验得过
  *
  * 两条从别人的缺口里学来的规矩：要核对的清单从构建产物和更新源自己推出来，不写死；
  * 抓不到算失败，不算跳过。注册表和 CDN 有传播延迟，所以每一项在期限内重试。
  */
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, createReadStream, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createHash, createPublicKey, verify } from "node:crypto";
+import { appendFileSync, createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -45,6 +45,8 @@ export interface Plan {
 	built: Built[];
 	/** npm 上的包是不是这次流水线发的；手动首发过的版本不是 */
 	npmBuiltHere: boolean;
+	/** 桌面应用里带的更新公钥（apps/desktop/mygo-update.pub）；没配就没有 */
+	updateKey?: string;
 	/** 读 Release 元数据用的令牌：匿名每小时只有 60 次。下载安装包永远匿名 */
 	token?: string;
 	deadlineMs: number;
@@ -76,17 +78,60 @@ async function fetched(world: World, url: string, headers?: Record<string, strin
 	return got.body;
 }
 
-/** electron-builder 写的更新源：只取版本和 files 里的每一项，别的不看 */
-export function parseFeed(text: string): { version?: string; files: { url: string; sha512: string; size: number }[] } {
-	const unquote = (value: string): string => value.trim().replace(/^(['"])(.*)\1$/, "$2");
-	const version = /^version:\s*(.+)$/m.exec(text)?.[1];
-	const files = [...text.matchAll(/^\s*-\s*url:\s*(.+)$/gm)].map((m) => {
-		// 一项到下一个 `- ` 或者下一个顶格的键为止
-		const rest = text.slice(m.index + m[0].length).split(/^\s*-\s|^\S/m)[0] ?? "";
-		return { url: unquote(m[1]!), sha512: unquote(/^\s*sha512:\s*(.+)$/m.exec(rest)?.[1] ?? ""), size: Number(/^\s*size:\s*(\d+)\s*$/m.exec(rest)?.[1] ?? Number.NaN) };
-	});
-	return { ...(version === undefined ? {} : { version: unquote(version) }), files };
+/** 桌面应用的标识（apps/desktop/mygo.config.ts 的 identifier）：更新包的签名里写着它 */
+export const DESKTOP_APP = "io.github.sundjly.tna";
+
+/** 一份更新清单里，装着的应用会去下的一个文件。kind 是 MyGo 签名里写的那个词；from 只有增量包有 */
+export interface FeedFile { kind: "archive" | "appimage" | "delta"; from: string; url: string; size: number; signature: string; signature2: string }
+/** MyGo 写的更新清单：只取版本，和整包、AppImage、各个增量包的地址、大小、签名，别的不看 */
+export function parseFeed(text: string): { version?: string; files: FeedFile[] } {
+	let raw: unknown;
+	try {
+		raw = JSON.parse(text);
+	} catch {
+		return { files: [] };
+	}
+	if (typeof raw !== "object" || raw === null) return { files: [] };
+	const feed = raw as { version?: unknown; appImage?: unknown; deltas?: unknown };
+	const text_ = (value: unknown): string => (typeof value === "string" ? value : "");
+	const file = (kind: FeedFile["kind"]) => (value: unknown): FeedFile[] => {
+		if (typeof value !== "object" || value === null) return [];
+		const { url, size, signature, signature2, from } = value as Record<string, unknown>;
+		return typeof url === "string" && url ? [{ kind, from: kind === "delta" ? text_(from) : "", url, size: typeof size === "number" ? size : Number.NaN, signature: text_(signature), signature2: text_(signature2) }] : [];
+	};
+	const files = [...file("archive")(feed), ...file("appimage")(feed.appImage), ...(Array.isArray(feed.deltas) ? feed.deltas.flatMap(file("delta")) : [])];
+	return { ...(typeof feed.version === "string" ? { version: feed.version } : {}), files };
 }
+
+function ed25519(publicKey: string, message: Buffer, signature: string): boolean {
+	try {
+		const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(publicKey.trim(), "base64").toString("base64url") }, format: "jwk" });
+		return verify(null, message, key, Buffer.from(signature, "base64"));
+	} catch {
+		return false;
+	}
+}
+
+/** 一个更新包是什么：哪个应用、哪种包、哪个平台、装上是哪一版（增量包还有从哪一版来），加上内容的 SHA-256 */
+export interface Signed { app: string; kind: string; target: string; version: string; from: string; sha256: string }
+
+/**
+ * 装着的应用验的那个签名（清单里的 signature2）：签的不只是内容，还有「这是什么」，
+ * 所以拿旧版的包、别的平台的包、增量包冒充整包都过不了。公钥和签名都是 base64。
+ */
+export function signedBy(publicKey: string, file: Signed, signature2: string): boolean {
+	const statement = `mygo-update-file-2\napp ${file.app}\nkind ${file.kind}\ntarget ${file.target}\nversion ${file.version}\nfrom ${file.from}\nsha256 ${file.sha256}\n`;
+	return ed25519(publicKey, Buffer.from(statement, "utf8"), signature2);
+}
+
+/** 旧写法的签名（清单里的 signature）：只签内容 SHA-256 的那 32 个字节。应用不再看它，下一版打增量包时 MyGo 还要验 */
+export function digestSignedBy(publicKey: string, sha256: string, signature: string): boolean {
+	return ed25519(publicKey, Buffer.from(sha256, "hex"), signature);
+}
+
+const FEED = /^update-[a-z0-9]+-[a-z0-9]+\.json$/;
+/** 桌面安装包；手机的是 .apk、.aab、.ipa */
+const INSTALLER = /\.(dmg|exe|deb|AppImage)$/;
 
 type Step = { name: string; run: () => Promise<{ detail: string; note?: string }> };
 
@@ -166,29 +211,38 @@ function steps(plan: Plan, world: World): Step[] {
 		},
 	};
 	const feeds: Step = {
-		name: "更新源：latest*.yml",
+		name: "更新源：update-*.json",
 		run: async () => {
 			const assets = await releaseAssets(plan, world);
-			const names = [...assets.keys()].filter((name) => /^latest.*\.yml$/.test(name)).sort();
+			const names = [...assets.keys()].filter((name) => FEED.test(name)).sort();
 			if (!names.length) {
-				must(!plan.built.some((f) => /^latest.*\.yml$/.test(f.name)), "构建出了更新源，Release 上却一份都没有");
-				return { detail: "这一版没有桌面安装包", note: "Release 上没有更新源：桌面应用没打出来，或者这一版不带" };
+				must(!plan.built.some((f) => FEED.test(f.name)), "构建出了更新源，Release 上却一份都没有");
+				if (![...assets.keys()].some((name) => INSTALLER.test(name))) return { detail: "这一版没有桌面安装包", note: "Release 上没有更新源：桌面应用没打出来，或者这一版不带" };
+				// 应用里带着公钥就会去找更新源：一份都没有，装出去的应用永远收不到这一版
+				must(plan.updateKey === undefined, "应用里带着更新公钥，Release 上却没有更新源：装出去的应用收不到这一版");
+				return { detail: "桌面应用没配更新密钥", note: "桌面应用没配更新密钥（apps/desktop/mygo-update.pub）：这一版不会自己更新，只提示去下载" };
 			}
+			must(plan.updateKey !== undefined, "Release 上有更新源，仓库里却没有验签用的公钥 apps/desktop/mygo-update.pub");
 			let count = 0;
 			for (const name of names) {
 				const feed = parseFeed((await fetched(world, assets.get(name)!.url)).toString("utf8"));
+				const target = name.slice("update-".length, -".json".length);
 				must(feed.version === version, `${name} 写的版本是 ${feed.version}`);
-				must(feed.files.length > 0, `${name} 里一个安装包都没列`);
+				must(feed.files.length > 0, `${name} 里一个更新包都没列`);
 				for (const file of feed.files) {
-					const asset = assets.get(file.url);
-					must(asset !== undefined, `${name} 指向的 ${file.url} 不在 Release 上`);
-					const got = await download(asset!.url);
-					must(got.size === file.size, `${file.url} 有 ${got.size} 字节，${name} 写的是 ${file.size}`);
-					must(got.sha512 === file.sha512, `${file.url} 的校验和与 ${name} 写的不一样`);
+					const base = decodeURIComponent(file.url.split(/[?#]/)[0]!.split("/").at(-1) ?? "");
+					must(assets.has(base), `${name} 指向的 ${base} 不在 Release 上`);
+					// 按清单里写的地址去下：应用就是这么下的
+					const got = await download(file.url);
+					must(got.size === file.size, `${base} 有 ${got.size} 字节，${name} 写的是 ${file.size}`);
+					// signature2 是应用真正验的那个；没有它，装出去的应用一个都更新不了
+					must(file.signature2 !== "", `${name} 里 ${base} 没有 signature2：装着的应用不认这样的更新`);
+					must(signedBy(plan.updateKey!, { app: DESKTOP_APP, kind: file.kind, target, version, from: file.from, sha256: got.sha256 }, file.signature2), `${base} 的签名用应用里带的公钥验不过（按 ${target} 的 ${file.kind} 验）`);
+					must(digestSignedBy(plan.updateKey!, got.sha256, file.signature), `${base} 的旧式签名验不过：下一版打不出增量包`);
 					count += 1;
 				}
 			}
-			return { detail: `${names.length} 份更新源，指向的 ${count} 个安装包都在，大小和校验和对得上` };
+			return { detail: `${names.length} 份更新源，指向的 ${count} 个更新包都在，大小对得上，签名验得过` };
 		},
 	};
 	return [npm, npx, image, release, feeds];
@@ -292,11 +346,13 @@ async function main(): Promise<number> {
 	const scratch = mkdtempSync(join(tmpdir(), "verify-release-"));
 	try {
 		const token = process.env.GH_TOKEN;
+		const keyFile = join(root, "apps/desktop/mygo-update.pub");
+		const updateKey = existsSync(keyFile) ? readFileSync(keyFile, "utf8").trim() : undefined;
 		const checks = await verifyRelease({
 			tag, name, repo, built, npmBuiltHere: values["npm-built-here"],
 			image: values.image ?? `ghcr.io/${repo.split("/")[0]!.toLowerCase()}/tna:${tag}`,
 			platforms: values.platforms.split(",").map((p) => p.trim()).filter(Boolean),
-			...(token ? { token } : {}), deadlineMs: deadline * 1000, retryMs: 20_000,
+			...(token ? { token } : {}), ...(updateKey ? { updateKey } : {}), deadlineMs: deadline * 1000, retryMs: 20_000,
 		}, realWorld(scratch));
 		const text = report(tag, checks);
 		console.log(text);

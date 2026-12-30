@@ -57,7 +57,7 @@ tna --version
 
 本文后面都写 `tna`；没有全局安装时，把 `tna` 换成 `npx tna-cli`。
 
-- **桌面应用**（实验）：安装包在 [Releases](https://github.com/sundjly/perimeter-agent/releases)，自带运行时，见[桌面应用与手机应用](apps.md)。
+- **桌面应用**（实验）：安装包在 [Releases](https://github.com/sundjly/perimeter-agent/releases)，自带 Node.js，见[桌面应用与手机应用](apps.md)。
 - **从源码运行**：见[第 9 节](#9-从源码运行)。
 - **语言**：命令行跟随系统语言，`TNA_LANG=zh` 或 `TNA_LANG=en` 可以指定。网页在设置里切换。
 - **数据放在哪**：全部在 `~/.tna`，用环境变量 `TNA_HOME` 换地方。清单见[第 8 节](#8-文件和环境变量)。
