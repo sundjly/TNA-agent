@@ -71,6 +71,31 @@ func TestTheSandboxSwitchStaysWithTheApp(t *testing.T) {
 	}
 }
 
+// 页面要下载东西：先问人存到哪儿；取消就不下，选了就存到选的地方。
+func TestDownloadsAskWhereToSave(t *testing.T) {
+	original := chooseSave
+	defer func() { chooseSave = original }()
+	var asked mygo.SaveDialogOptions
+	answer := ""
+	chooseSave = func(options mygo.SaveDialogOptions) string { asked = options; return answer }
+
+	e := &mygo.DownloadEvent{URL: "https://tna.example.com/export", SuggestedName: "export.json", Path: "/home/me/Downloads/export.json"}
+	saveTo(e, nil)
+	if asked.DefaultPath != "/home/me/Downloads/export.json" {
+		t.Errorf("对话框里该先填好「下载」里的那个名字，填的是 %q", asked.DefaultPath)
+	}
+	if !e.DefaultPrevented() {
+		t.Error("人取消了，却还是下了")
+	}
+
+	answer = "/home/me/Desktop/report.json"
+	e = &mygo.DownloadEvent{URL: "https://tna.example.com/export", SuggestedName: "export.json", Path: "/home/me/Downloads/export.json"}
+	saveTo(e, nil)
+	if e.DefaultPrevented() || e.Path != answer {
+		t.Errorf("人选了 %q，结果：取消=%v，存到 %q", answer, e.DefaultPrevented(), e.Path)
+	}
+}
+
 // 页面报来的新地址只认同一把钥匙的：换路可以，换钥匙不行。
 func TestLearnedAddressesKeepTheKey(t *testing.T) {
 	mine, theirs := strings.Repeat("A", 43), strings.Repeat("B", 43)

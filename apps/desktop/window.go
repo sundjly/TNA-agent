@@ -144,6 +144,10 @@ func newServerWindow(server core.Server) *serverWindow {
 	}
 	page.OnPageTitleUpdated(func(e *mygo.TitleEvent) { e.PreventDefault() })
 	win.OnClose(func(e *mygo.CloseEvent) {
+		// 正在换应用的文件：窗口留着（留着的窗口也拦下这次退出），等装完自己重启
+		if holdsForSwap(e) {
+			return
+		}
 		mu.Lock()
 		// 什么都没连上时没有要在后台等的东西
 		let := quitting || e.Quitting || (w.server.ID == localID && w.base == "" && !mac && len(open) == 1)
@@ -186,6 +190,7 @@ func newServerWindow(server core.Server) *serverWindow {
 			}
 		}
 	})
+	page.OnWillDownload(func(e *mygo.DownloadEvent) { saveTo(e, win) })
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		if openable(req.URL) {
 			go openExternal(req.URL)
@@ -193,7 +198,8 @@ func newServerWindow(server core.Server) *serverWindow {
 		return nil
 	})
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
-		if isWelcome(e.URL) || w.allow(e.URL) {
+		// 页面自己的 blob: 是它在存文件（下载走 saveTo）。真跳过去了的话，OnDidNavigate 会把它带回来
+		if isWelcome(e.URL) || w.allow(e.URL) || w.ownData(e.URL) {
 			return
 		}
 		e.PreventDefault()
@@ -306,6 +312,12 @@ func (w *serverWindow) allow(url string) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	return w.nav.Allow(url)
+}
+
+func (w *serverWindow) ownData(url string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return w.nav.OwnData(url)
 }
 
 func (w *serverWindow) show() {

@@ -199,6 +199,7 @@ case "$*" in *"$key"*) exit 3;; esac
 const fakeTna = `dir="$TNA_FAKE"
 case "$1" in
 status)
+	[ -f "$dir/slow" ] && sleep 0.5
 	if [ -f "$dir/pid" ] && kill -0 "$(cat "$dir/pid")" 2>/dev/null; then running=true; else running=false; fi
 	if [ -f "$dir/configured" ]; then configured=true; else configured=false; fi
 	echo "noise before"
@@ -327,6 +328,120 @@ func TestConcurrentStartsSpawnOnce(t *testing.T) {
 	wg.Wait()
 	if raw, _ := os.ReadFile(filepath.Join(dir, "starts")); strings.Count(string(raw), "started") != 1 {
 		t.Fatalf("启动了 %d 份", strings.Count(string(raw), "started"))
+	}
+}
+
+// 应用要走的时候正好有一次启动在半路（看过了不在跑，还没启动起来）：不能在走了之后留下一份没人管的服务。
+func TestLeavingDoesNotLeaveAServerBehind(t *testing.T) {
+	posix(t)
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "tna.sh")
+	write(t, cli, fakeTna, 0o644)
+	write(t, filepath.Join(dir, "configured"), "", 0o644)
+	write(t, filepath.Join(dir, "slow"), "", 0o644)
+	env := EnvMap(os.Environ())
+	env["TNA_FAKE"] = dir
+	local := NewLocalServer(NativeRunner(fakeNode(t), cli), env, "1.0.0")
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		_, _ = local.Start()
+	}()
+	// Start 这时停在「看一眼在不在跑」上
+	time.Sleep(150 * time.Millisecond)
+	local.Close()
+	<-started
+	if raw, _ := os.ReadFile(filepath.Join(dir, "starts")); strings.Contains(string(raw), "started") {
+		t.Fatal("应用都要走了，服务还是被启动了")
+	}
+	if local.Owned() {
+		t.Fatal("走了之后还留着一份自己启动的服务")
+	}
+	// 走了之后再叫也不启动、不重启、不登记仓库
+	if run, err := local.Start(); run != nil || err == nil {
+		t.Fatalf("走了之后 Start = %+v, %v", run, err)
+	}
+	if run, err := local.Restart(); run != nil || err == nil {
+		t.Fatalf("走了之后 Restart = %+v, %v", run, err)
+	}
+	repo := filepath.Join(dir, "shop")
+	_ = os.MkdirAll(filepath.Join(repo, ".git"), 0o755)
+	if err := local.Add(repo); err == nil {
+		t.Fatal("走了之后还登记了仓库")
+	}
+	for _, left := range []string{"starts", "restarts", "repos"} {
+		if _, err := os.Stat(filepath.Join(dir, left)); err == nil {
+			t.Fatalf("走了之后还做了事：%s", left)
+		}
+	}
+}
+
+// 换应用的文件之前要知道本机确实没有服务在跑：终端里启动的那一份不归应用停，但它在跑就不能换。
+func TestQuietMeansNoServerAtAll(t *testing.T) {
+	posix(t)
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "tna.sh")
+	write(t, cli, fakeTna, 0o644)
+	write(t, filepath.Join(dir, "configured"), "", 0o644)
+	env := EnvMap(os.Environ())
+	env["TNA_FAKE"] = dir
+	local := NewLocalServer(NativeRunner(fakeNode(t), cli), env, "1.0.0")
+	if !local.Quiet() {
+		t.Fatal("没有服务在跑，却说有")
+	}
+	sleeper := exec.Command("sleep", "30")
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer sleeper.Process.Kill()
+	write(t, filepath.Join(dir, "pid"), fmt.Sprint(sleeper.Process.Pid), 0o644)
+	local.Close()
+	if local.Owned() || !func() bool { s, _ := local.Status(); return s.Running }() {
+		t.Fatal("别处启动的那一份不该被停掉")
+	}
+	if local.Quiet() {
+		t.Fatal("别处启动的还在跑，却说没有")
+	}
+	// 问不出来：算在跑
+	broken := NewLocalServer(NativeRunner(fakeNode(t), filepath.Join(dir, "missing.sh")), env, "1.0.0")
+	if broken.Quiet() {
+		t.Fatal("问不出来的时候不能当它没在跑")
+	}
+}
+
+// 等服务起来的那一会儿应用要走：不接着等，把刚启动的那一份收掉。
+func TestLeavingStopsAServerThatIsStillComingUp(t *testing.T) {
+	posix(t)
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "tna.sh")
+	// 这一份永远说不出自己的地址
+	write(t, cli, `[ "$1" = start ] && { echo started >> "$TNA_FAKE/starts"; echo $$ > "$TNA_FAKE/pid"; while :; do sleep 0.1; done; }
+`+fakeTna, 0o644)
+	write(t, filepath.Join(dir, "configured"), "", 0o644)
+	env := EnvMap(os.Environ())
+	env["TNA_FAKE"] = dir
+	local := NewLocalServer(NativeRunner(fakeNode(t), cli), env, "1.0.0")
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		_, _ = local.Start()
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !local.Owned() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	began := time.Now()
+	local.Close()
+	<-started
+	if took := time.Since(began); took > 3*time.Second {
+		t.Fatalf("走的时候等了 %v", took)
+	}
+	if local.Owned() {
+		t.Fatal("走了之后还留着一份自己启动的服务")
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "pid"))
+	if pid := strings.TrimSpace(string(raw)); pid == "" || exec.Command("kill", "-0", pid).Run() == nil {
+		t.Fatalf("刚启动的那一份（%s）还在跑", pid)
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 type fakeUpdate struct {
@@ -143,6 +145,96 @@ func TestWhichInstallsSwapFilesInPlace(t *testing.T) {
 	} {
 		if got := swapsInPlace(c.goos, env(c.vars)); got != c.want {
 			t.Errorf("swapsInPlace(%s, %v) = %v", c.goos, c.vars, got)
+		}
+	}
+}
+
+// 就地换文件的那一段不让走：换到一半退出，装的目录是半新半旧的。
+// 这里走的是真的那几个入口：退出前问的 beforeQuit、关窗和「窗口都关了」用的 holdsForSwap、登记仓库的 addRepo。
+func TestTheAppStaysWhileFilesAreBeingSwapped(t *testing.T) {
+	stopped := 0
+	err := swap(func() bool { stopped++; return true }, func() error {
+		quit := &mygo.QuitEvent{}
+		beforeQuit(quit)
+		if !quit.DefaultPrevented() {
+			t.Error("正在换文件，退出却放行了")
+		}
+		// 拦下就完了：不去走「要不要退出」那一套（人点了「退出」就真走了）
+		if asking.Load() {
+			t.Error("正在换文件，却还去问要不要退出")
+		}
+		// 系统注销关机拦不住，不拦。quitting 先立起来，免得它往下走去停服务
+		mu.Lock()
+		quitting = true
+		mu.Unlock()
+		ending := &mygo.QuitEvent{SessionEnding: true}
+		beforeQuit(ending)
+		mu.Lock()
+		quitting = false
+		mu.Unlock()
+		if ending.DefaultPrevented() {
+			t.Error("系统在注销关机，不该拦")
+		}
+		closing := &mygo.CloseEvent{}
+		if !holdsForSwap(closing) || !closing.DefaultPrevented() {
+			t.Error("正在换文件，窗口却关得掉")
+		}
+		if !holdsForSwap(nil) {
+			t.Error("正在换文件，窗口都关了就退出了")
+		}
+		// 这时登记仓库会把服务又启动起来：不做（做了的话要去开窗口，这里没有界面，回不来）
+		added := make(chan struct{})
+		go func() {
+			defer close(added)
+			addRepo(t.TempDir())
+		}()
+		select {
+		case <-added:
+		case <-time.After(2 * time.Second):
+			t.Error("正在换文件，却还去登记仓库")
+		}
+		// 另一处同时点了「更新并重启」：只做一份
+		if err := swap(func() bool { t.Error("第二份也去停服务了"); return true }, func() error { t.Error("第二份也去换文件了"); return nil }); !errors.Is(err, errSwapping) {
+			t.Errorf("同时来的第二份：%v", err)
+		}
+		return nil
+	})
+	if err != nil || stopped != 1 {
+		t.Fatalf("swap = %v，停了 %d 次服务", err, stopped)
+	}
+	// 换完了就不再拦
+	closing := &mygo.CloseEvent{}
+	if holdsForSwap(closing) || closing.DefaultPrevented() {
+		t.Error("换完了还拦着")
+	}
+}
+
+// 本机还有服务在跑就不换文件：它还在用装的目录里的东西。出的错原样带出来，拦着的也要放开。
+func TestFilesAreOnlySwappedOnceTheServerHasStopped(t *testing.T) {
+	ran := 0
+	install := func() error { ran++; return nil }
+	if err := swap(func() bool { return false }, install); !errors.Is(err, errStillRunning) || ran != 0 {
+		t.Fatalf("服务还在跑：err=%v，换了 %d 次", err, ran)
+	}
+	if holdsForSwap(nil) {
+		t.Fatal("没换成，却还拦着不让走")
+	}
+	failed := errors.New("download failed")
+	if err := swap(func() bool { return true }, func() error { return failed }); !errors.Is(err, failed) {
+		t.Fatalf("装的时候出的错要原样带出来：%v", err)
+	}
+	if holdsForSwap(nil) {
+		t.Fatal("装坏了，却还拦着不让走")
+	}
+}
+
+// 换文件的时候系统叫它退出过（关机、注销、kill）：装完就退出，不再自己回来。
+func TestAnAppToldToQuitDoesNotComeBack(t *testing.T) {
+	for _, asked := range []bool{true, false} {
+		quit, relaunched := 0, 0
+		leaveAfterSwap(asked, func() { quit++ }, func() { relaunched++ })
+		if (quit == 1) != asked || (relaunched == 1) == asked {
+			t.Errorf("叫它退出过=%v：退出 %d 次，重启 %d 次", asked, quit, relaunched)
 		}
 	}
 }

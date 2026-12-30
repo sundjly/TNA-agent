@@ -231,7 +231,11 @@ func main() {
 			}
 		}()
 	})
-	app.OnWindowAllClosed(func() { app.Quit() })
+	app.OnWindowAllClosed(func() {
+		if !holdsForSwap(nil) {
+			app.Quit()
+		}
+	})
 	app.OnBeforeQuit(beforeQuit)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -377,28 +381,54 @@ func start(launchLink string) {
 
 // leave 先停自己启动的服务再走；终端里启动的那个不归这里管。
 func leave(then func()) {
+	stopLocal(20 * time.Second)
+	then()
+}
+
+// stopLocal 停掉自己启动的本机服务，最多等这么久。返回停稳了没有（不是自己启动的不用停，算停稳）。
+func stopLocal(limit time.Duration) bool {
 	mu.Lock()
 	quitting = true
 	server := local
 	mu.Unlock()
-	if server != nil && server.Owned() {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			server.Stop()
-		}()
-		select {
-		case <-done:
-		case <-time.After(20 * time.Second):
-			logLine("local server did not stop in time")
-		}
+	if server == nil {
+		return true
 	}
-	then()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.Close()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(limit):
+		logLine("local server did not stop in time")
+		return false
+	}
+}
+
+// installing：正在就地换应用的文件（swap）。这一段不能走：换到一半退出，装的目录就是半新半旧的。
+var installing atomic.Bool
+
+// holdsForSwap：正在换文件时把这次退出、关窗拦下来（e 可以是 nil：只问不拦）。
+func holdsForSwap(e interface{ PreventDefault() }) bool {
+	if !installing.Load() {
+		return false
+	}
+	if e != nil {
+		e.PreventDefault()
+	}
+	return true
 }
 
 var asking atomic.Bool
 
 func beforeQuit(e *mygo.QuitEvent) {
+	// 系统注销关机（Windows 上能认出来）拦不住，不拦。别的系统上是一个信号：拦下，装完就退出（leaveAfterSwap）
+	if !e.SessionEnding && holdsForSwap(e) {
+		return
+	}
 	mu.Lock()
 	leaving, server := quitting, local
 	mu.Unlock()

@@ -12,6 +12,18 @@ import (
 	_ "github.com/egoist/mygo/plugins/automation"
 )
 
+// 「存到哪儿」也一样：测试把路径写进一个文件；文件是空的就是人点了取消。
+func init() {
+	file := os.Getenv("TNA_SMOKE_SAVE")
+	if file == "" {
+		return
+	}
+	chooseSave = func(mygo.SaveDialogOptions) string {
+		raw, _ := os.ReadFile(file)
+		return strings.TrimSpace(string(raw))
+	}
+}
+
 // 系统的对话框脚本点不了：测试把要选的文件夹写进一个文件，这里照着它回答。
 func init() {
 	file := os.Getenv("TNA_SMOKE_PICK")

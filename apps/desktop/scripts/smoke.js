@@ -93,6 +93,7 @@ const homeDir = join(dir, "home");
 mkdirSync(homeDir);
 writeFileSync(join(homeDir, ".bash_profile"), `export PATH="${bin}:$PATH"\n`);
 const pick = join(dir, "pick");
+const save = join(dir, "save");
 // 三个系统上都是 Unix 套接字
 const socket = join(dir, "app.sock");
 const profile = join(dir, "profile");
@@ -102,7 +103,7 @@ const environment = (home) => ({
 	...(packaged ? {} : {
 		// 和装好的应用一样：服务器的网页调不了外壳
 		MYGO_ENV: "production", MYGO_AUTOMATION: socket, MYGO_AUTOMATION_SESSION: `smoke-${process.pid}`,
-		TNA_SERVER_DIR: server, TNA_SMOKE_PICK: pick, ...(POSIX ? { TNA_NODE: bundledNode } : {}),
+		TNA_SERVER_DIR: server, TNA_SMOKE_PICK: pick, TNA_SMOKE_SAVE: save, ...(POSIX ? { TNA_NODE: bundledNode } : {}),
 	}),
 });
 /** 命令行用的也是应用自带的那个 Node */
@@ -345,6 +346,22 @@ try {
 	assert.notEqual(secondOrigin, `http://127.0.0.1:${port}`, "走的是本机转发，不是直接连");
 	assert.equal(secondWindow.title, "studio — TNA");
 	shot(second, "5-second");
+
+	step("页面下载东西：先问存到哪儿，取消就不下");
+	const download = (name) => run(second, `const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["from the page"], { type: "text/plain" })); a.download = ${JSON.stringify(name)}; document.body.append(a); a.click(); a.remove(); return true`);
+	const saved = join(dir, "kept", "report.txt");
+	mkdirSync(join(dir, "kept"));
+	writeFileSync(save, saved);
+	assert.equal(download("report.txt"), true);
+	await until("文件存到人选的地方", () => existsSync(saved) && readFileSync(saved, "utf8") === "from the page");
+	if (POSIX) {
+		// 人点了取消：哪儿都不存，「下载」文件夹里也没有
+		writeFileSync(save, "");
+		assert.equal(download("cancelled.txt"), true);
+		await new Promise((done) => setTimeout(done, 2_000));
+		assert.equal(existsSync(join(homeDir, "Downloads", "cancelled.txt")), false, "取消了还是下到了「下载」里");
+		assert.equal(existsSync(join(homeDir, "Downloads", "report.txt")), false, "选了别处，「下载」里不该再有一份");
+	}
 
 	step("第二台断了：说清楚，恢复后自己连回去");
 	if (POSIX) {

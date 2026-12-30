@@ -159,3 +159,27 @@ func TestOddHostsAreRefused(t *testing.T) {
 		t.Errorf("IPv6: %q", got)
 	}
 }
+
+// 页面存文件用的是它自己的 blob: 链接；别的站的、没有站的都不算。
+func TestAPagesOwnDataIsItsOwn(t *testing.T) {
+	nav := NewNavigation("http://127.0.0.1:8789")
+	for target, want := range map[string]bool{
+		"blob:http://127.0.0.1:8789/3f0c7e0a-5b1c-4b4e-9d57-0c6f3a8f2a11": true,
+		"blob:http://127.0.0.1:8790/3f0c7e0a-5b1c-4b4e-9d57-0c6f3a8f2a11": false,
+		"blob:https://evil.com/3f0c7e0a":                                  false,
+		"blob:null/3f0c7e0a":                                              false,
+		"blob:":                                                           false,
+		"http://127.0.0.1:8789/tna/":                                      false,
+		"data:text/html,hi":                                               false,
+	} {
+		if got := nav.OwnData(target); got != want {
+			t.Errorf("OwnData(%q) = %v，应为 %v", target, got, want)
+		}
+	}
+	if NewNavigation("").OwnData("blob:/x") || NewNavigation("").OwnData("blob:http://127.0.0.1:8789/x") {
+		t.Error("还没连上哪台服务器时，什么都不算自己的")
+	}
+	if nav.Allow("blob:http://127.0.0.1:8789/x") {
+		t.Error("blob: 不是服务器的页面：真跳过去了要被带回来")
+	}
+}

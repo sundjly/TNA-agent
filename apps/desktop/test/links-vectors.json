@@ -7,6 +7,8 @@
 		{ "in": "http://192.168.1.9:8789/pair#c=ABCDE-FGHJK&u=http%3A%2F%2Fmac.tail1.ts.net%3A8789&n=studio", "out": { "urls": ["http://192.168.1.9:8789", "http://mac.tail1.ts.net:8789"], "code": "ABCDE-FGHJK", "name": "studio" } },
 		{ "in": "tna://pair?url=http%3A%2F%2F10.0.0.2%3A8789&code=ABCDE-FGHJK&name=studio", "out": { "urls": ["http://10.0.0.2:8789"], "code": "ABCDE-FGHJK", "name": "studio" } },
 		{ "in": " tna.example.com ", "out": { "urls": ["https://tna.example.com"] } },
+		{ "in": "https://my_host.corp", "out": { "urls": ["https://my_host.corp"] } },
+		{ "in": "https://_dmarc.example.com/", "out": { "urls": ["https://_dmarc.example.com"] } },
 		{ "in": "192.168.1.9:8789", "out": { "urls": ["http://192.168.1.9:8789"] } },
 		{ "in": "studio:8789", "out": { "urls": ["http://studio:8789"] } },
 		{ "in": "[::1]:8789", "out": { "urls": ["http://[::1]:8789"] } },
@@ -56,6 +58,8 @@
 	"parseOpen": [
 		{ "in": "tna://open?to=%23%2Freview%2Ftask_1", "out": "#/review/task_1" },
 		{ "in": "tna://open", "out": "#/inbox" },
+		{ "in": "TNA://open?to=%23%2Fpolicy", "out": "#/policy" },
+		{ "in": "Tna:open", "out": "#/inbox" },
 		{ "in": "tna://open?to=https%3A%2F%2Fevil.com", "out": null },
 		{ "in": "tna://open?to=%23login%3Dx", "out": null },
 		{ "in": "tna://open?to=%23%2F%22%3Balert(1)", "out": null },

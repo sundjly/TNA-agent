@@ -175,6 +175,23 @@ func connectTo(input string, report func(*problem)) {
 	rebuildMenus()
 }
 
+// chooseSave 弹系统的「存到哪儿」对话框，取消了返回空。端到端测试的构建（automation.go）会换掉它。
+var chooseSave = func(options mygo.SaveDialogOptions) string {
+	path, _ := mygo.Dialog.Save(options)
+	return path
+}
+
+// saveTo：页面要下载东西时先问人存到哪儿，取消就不下。
+// 不问的话文件悄悄落进「下载」文件夹，人不知道下了没有，连着的服务器想往里放什么也都能放。
+func saveTo(e *mygo.DownloadEvent, owner *mygo.Window) {
+	path := chooseSave(mygo.SaveDialogOptions{Parent: owner, DefaultPath: e.Path})
+	if path == "" {
+		e.PreventDefault()
+		return
+	}
+	e.Path = path
+}
+
 // chooseFolder 弹系统的选文件夹对话框。端到端测试的构建（automation.go）会换掉它：对话框没法让脚本去点。
 var chooseFolder = mygo.Dialog.Open
 
@@ -191,6 +208,10 @@ func pickRepo(owner *mygo.Window) {
 }
 
 func addRepo(dir string) {
+	// 正在换应用的文件：这时登记仓库会把服务又启动起来
+	if holdsForSwap(nil) {
+		return
+	}
 	target := serverWindowFor(localID)
 	target.show()
 	mu.Lock()
