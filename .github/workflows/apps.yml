@@ -53,7 +53,7 @@ jobs:
       # 应用用系统自带的网页引擎：Linux 上是 GTK 4 和 WebKitGTK 6，测试机上要装；没有显示器，用 Xvfb
       - name: Install the webview and a display
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb dbus-x11 libgtk-4-1 libwebkitgtk-6.0-4
+        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb dbus-x11 libgtk-4-1 libwebkitgtk-6.0-4 gdb
       - name: Unit tests
         working-directory: apps/desktop
         env:
