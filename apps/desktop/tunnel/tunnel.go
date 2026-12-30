@@ -280,14 +280,7 @@ func open(ctx context.Context, address string) (*line, error) {
 var registered func(*line)
 
 // idled：空闲够久了就挂断。定时器响的同时来了新请求的话不挂：有请求在就不算空闲。
-func (l *line) idled() {
-	l.mu.Lock()
-	busy := len(l.streams) > 0
-	l.mu.Unlock()
-	if !busy {
-		l.close("idle")
-	}
-}
+func (l *line) idled() { l.shut("idle", true) }
 
 // read 一帧接一帧地解：计数器对不上（重放、丢失、换序）下一帧就解不开，连接随即断开。
 func (l *line) read(received uint64) {
@@ -503,9 +496,13 @@ func (l *line) fetch(ctx context.Context, path string, req Request) (*Response, 
 	return got.res, nil
 }
 
-func (l *line) close(reason string) {
+func (l *line) close(reason string) { l.shut(reason, false) }
+
+// shut 挂断。ifIdle：只在没有请求时才挂；看有没有请求和挂断在同一把锁里，
+// 不然「看过了没有」和「挂」之间登记进来的请求会被当成空闲一起断掉。
+func (l *line) shut(reason string, ifIdle bool) {
 	l.mu.Lock()
-	if l.closed {
+	if l.closed || (ifIdle && len(l.streams) > 0) {
 		l.mu.Unlock()
 		return
 	}

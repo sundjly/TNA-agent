@@ -1,7 +1,8 @@
 /**
  * 真的把应用打开走一遍：向导 → 选仓库 → 自动登录 → 交办到验收 → 关窗后服务还在 → 深链 → 别处点来的配对链接先问人 → 配对连上第二台 → 断线重连 → 退出时收干净 → 再打开都还在。
  *
- * 用法：node scripts/smoke.js [--shots 目录] [--packaged 装好的可执行文件]
+ * 用法：node scripts/smoke.js [--shots 目录] [--packaged 装好的可执行文件 [--sandboxed]]
+ * --sandboxed：装好的应用得开着页面沙箱跑（Linux 上 .deb 带的 AppArmor 授权真的生效了），关着跑算失败。
  * 先跑过 scripts/prepare.js。脚本自己编译一份带 automation 标签的应用（automation.go），
  * 经 mygo-automation 看窗口、点菜单、在页面里跑脚本。Linux 上没有显示器时包一层：
  *   xvfb-run -a dbus-run-session -- node scripts/smoke.js
@@ -12,7 +13,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -25,6 +26,7 @@ const flag = (name) => {
 };
 const shots = flag("--shots");
 const packaged = flag("--packaged");
+const sandboxed = args.includes("--sandboxed");
 const here = resolve(import.meta.dirname, "..");
 const root = resolve(here, "../..");
 const POSIX = process.platform !== "win32";
@@ -92,6 +94,7 @@ const homeDir = join(dir, "home");
 mkdirSync(homeDir);
 writeFileSync(join(homeDir, ".bash_profile"), `export PATH="${bin}:$PATH"\n`);
 const pick = join(dir, "pick");
+const save = join(dir, "save");
 // 深链的确认框也点不了：要点的按钮名写进这个文件（没写就是取消），问过的话记在旁边的 .asked 里
 const answer = join(dir, "answer");
 // 三个系统上都是 Unix 套接字
@@ -103,7 +106,7 @@ const environment = (home) => ({
 	...(packaged ? {} : {
 		// 和装好的应用一样：服务器的网页调不了外壳
 		MYGO_ENV: "production", MYGO_AUTOMATION: socket, MYGO_AUTOMATION_SESSION: `smoke-${process.pid}`,
-		TNA_SERVER_DIR: server, TNA_SMOKE_PICK: pick, TNA_SMOKE_ANSWER: answer, ...(POSIX ? { TNA_NODE: bundledNode } : {}),
+		TNA_SERVER_DIR: server, TNA_SMOKE_PICK: pick, TNA_SMOKE_SAVE: save, TNA_SMOKE_ANSWER: answer, ...(POSIX ? { TNA_NODE: bundledNode } : {}),
 	}),
 });
 /** 命令行用的也是应用自带的那个 Node */
@@ -116,6 +119,33 @@ const tna = (home, ...a) => {
 
 const mine = join(dir, "mine");
 let running;
+/** 应用自己往标准错误里说的话：平时不看，出了事才翻出来 */
+const errors = join(dir, "app.err");
+const stderrOf = () => (process.env.DEBUG_SMOKE ? "inherit" : openSync(errors, "a"));
+/** 出了事：让应用把每个 goroutine 正卡在哪儿说出来（Go 收到 SIGQUIT 会打印后退出），连同它之前说的一起给人看 */
+const scene = async () => {
+	const log = join(profile, "tna.log");
+	if (existsSync(log)) console.error(`── tna.log ──\n${readFileSync(log, "utf8").split("\n").slice(-30).join("\n")}`);
+	const alive = running && running.exitCode === null && running.signalCode === null;
+	// 卡在系统库里的话 Go 自己的调用栈看不到：有 gdb 就先把每个线程停在哪儿问出来
+	if (process.platform === "linux" && alive) {
+		// 不去网上找调试符号：网页引擎的符号有几百兆，等不起
+		const bt = spawnSync("sudo", ["-n", "gdb", "-p", String(running.pid), "-batch", "-iex", "set debuginfod enabled off", "-iex", "set pagination off", "-ex", "bt 80", "-ex", "info threads"], { encoding: "utf8", timeout: 60_000 });
+		const lines = (bt.stdout ?? "").split("\n").filter((line) => /^(Thread|#|\*?\s+\d+\s)/.test(line));
+		console.error(`── gdb：主线程停在哪儿 ──\n${lines.slice(0, 300).join("\n") || `没问出来（${bt.status ?? bt.signal ?? bt.error}）：${(bt.stderr ?? "").slice(-600)}`}`);
+	}
+	if (POSIX && alive) {
+		running.kill("SIGQUIT");
+		await Promise.race([running.exited, new Promise((r) => setTimeout(r, 5000))]);
+	}
+	if (existsSync(errors)) {
+		const lines = readFileSync(errors, "utf8").split("\n");
+		const at = lines.findIndex((line) => /^(SIG[A-Z]+: |fatal error: |panic: )/.test(line));
+		const said = at < 0 ? lines : lines.slice(0, at);
+		console.error(`── 应用的标准错误 ──\n${said.slice(-60).join("\n")}`);
+		if (at >= 0) console.error(`── 每个 goroutine 停在哪儿 ──\n${lines.slice(at, at + 1500).join("\n")}`);
+	}
+};
 /** 卡住了就早点说 */
 const STEP_MS = 20_000;
 const auto = (...a) => {
@@ -144,7 +174,7 @@ const submit = (id, value) => assert.equal(run(id, `const i = document.querySele
 const trayTip = () => JSON.parse(attempt("trays", "--json") ?? '{"trays":[]}').trays?.[0]?.tooltip ?? "";
 const shot = (id, name) => shots && attempt("screenshot", "--window", String(id), join(shots, `${name}.png`));
 const open = async (...extra) => {
-	running = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", process.env.DEBUG_SMOKE ? "inherit" : "ignore"] });
+	running = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", stderrOf()] });
 	const exited = new Promise((done) => running.once("exit", done));
 	running.exited = exited;
 	await until("应用起来", () => attempt("open", "--socket", socket) !== undefined, 60_000);
@@ -167,7 +197,7 @@ const quit = async () => {
 if (packaged) {
 	try {
 		const launch = (...extra) => {
-			const child = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", process.env.DEBUG_SMOKE ? "inherit" : "ignore"] });
+			const child = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", stderrOf()] });
 			child.exited = new Promise((done) => child.once("exit", done));
 			return child;
 		};
@@ -181,6 +211,20 @@ if (packaged) {
 			const { url } = await until("本机服务启动", () => existsSync(join(mine, "run.json")) && JSON.parse(readFileSync(join(mine, "run.json"), "utf8")), 90_000);
 			assert.equal((await fetch(`${url}/auth/config`)).status, 200);
 		}
+		if (sandboxed) {
+			step("页面沙箱开着：页面进程是包在 bwrap 里跑的");
+			// 开着沙箱时，网页引擎把页面进程交给 bwrap 去起：应用的子进程里看得到它
+			const wrapped = () => spawnSync("ps", ["-eo", "ppid=,args="], { encoding: "utf8" }).stdout.split("\n").some((line) => {
+				const [, parent, command] = /^\s*(\d+)\s+(.*)$/.exec(line) ?? [];
+				return Number(parent) === running.pid && /(^|\/)bwrap .*WebKitWebProcess/.test(command);
+			});
+			try {
+				await until("包在 bwrap 里的页面进程", wrapped, 30_000);
+			} catch (err) {
+				const log = existsSync(join(profile, "tna.log")) ? readFileSync(join(profile, "tna.log"), "utf8") : "";
+				throw new Error(/web sandbox off/.test(log) ? "应用是关着页面沙箱跑的：.deb 带的 AppArmor 授权没生效" : err.message);
+			}
+		}
 		step("第二次启动：把链接交给第一个就退出");
 		assert.equal(await within("第二次启动退出", launch("tna://open?to=%23%2Fpolicy").exited), 0);
 		assert.equal(running.exitCode, null, "第一个还在");
@@ -192,8 +236,7 @@ if (packaged) {
 		console.log("安装包走通了");
 	} catch (err) {
 		console.error(err);
-		const log = join(profile, "tna.log");
-		if (existsSync(log)) console.error(readFileSync(log, "utf8").split("\n").slice(-30).join("\n"));
+		await scene();
 		process.exitCode = 1;
 	} finally {
 		running?.kill("SIGKILL");
@@ -362,6 +405,22 @@ try {
 	assert.equal(knocks, 0, "链接里多出来的地址没人去碰");
 	assert.equal(windowsNow().find((w) => w.id === second).title, "studio — TNA", "链接里另起的名字不算数");
 
+	step("页面下载东西：先问存到哪儿，取消就不下");
+	const download = (name) => run(second, `const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["from the page"], { type: "text/plain" })); a.download = ${JSON.stringify(name)}; document.body.append(a); a.click(); a.remove(); return true`);
+	const saved = join(dir, "kept", "report.txt");
+	mkdirSync(join(dir, "kept"));
+	writeFileSync(save, saved);
+	assert.equal(download("report.txt"), true);
+	await until("文件存到人选的地方", () => existsSync(saved) && readFileSync(saved, "utf8") === "from the page");
+	if (POSIX) {
+		// 人点了取消：哪儿都不存，「下载」文件夹里也没有
+		writeFileSync(save, "");
+		assert.equal(download("cancelled.txt"), true);
+		await new Promise((done) => setTimeout(done, 2_000));
+		assert.equal(existsSync(join(homeDir, "Downloads", "cancelled.txt")), false, "取消了还是下到了「下载」里");
+		assert.equal(existsSync(join(homeDir, "Downloads", "report.txt")), false, "选了别处，「下载」里不该再有一份");
+	}
+
 	step("第二台断了：说清楚，恢复后自己连回去");
 	if (POSIX) {
 		remote.kill();
@@ -388,12 +447,11 @@ try {
 } catch (err) {
 	// 先说原因：后面取现场、清理都可能再出错
 	console.error(err);
-	const log = join(profile, "tna.log");
-	if (existsSync(log)) console.error(readFileSync(log, "utf8").split("\n").slice(-30).join("\n"));
 	for (const w of windowsNow()) {
 		console.error(w.id, w.title, w.url, text(w.id).slice(0, 500));
 		shot(w.id, `failed-${w.id}`);
 	}
+	await scene();
 	process.exitCode = 1;
 } finally {
 	attempt("close");

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +24,75 @@ func TestOnlyTheBundledPageIsTheShell(t *testing.T) {
 		if isShell(url) {
 			t.Errorf("%q 不是向导页", url)
 		}
+	}
+}
+
+// 外壳装载向导页那一次要放行（Windows 上会被拿来问）；带了参数的、别的自带文件、别处的同名页不算。
+func TestOnlyTheWelcomePageItselfIsLetThrough(t *testing.T) {
+	if !isWelcome("mygo://localhost/welcome.html") {
+		t.Fatal("向导页自己被拦了：Windows 上窗口会停在白页")
+	}
+	for _, url := range []string{
+		"mygo://localhost/welcome.html?x=1", "mygo://localhost/welcome.html#login=abc", "mygo://localhost/", "mygo://localhost/welcome.js",
+		"http://mygo.localhost/welcome.html", "https://evil.example/welcome.html", "mygo://evil/welcome.html", "",
+	} {
+		if isWelcome(url) {
+			t.Errorf("isWelcome(%q)", url)
+		}
+	}
+}
+
+// 页面沙箱：做得成就不动；做不成才关；人自己设过开关的（设成什么都算，空的也算）不动。
+func TestWebSandboxIsOnlyTurnedOffWhereItCannotWork(t *testing.T) {
+	lookup := func(vars map[string]string) func(string) (string, bool) {
+		return func(name string) (string, bool) { value, ok := vars[name]; return value, ok }
+	}
+	probed := 0
+	works := func(ok bool) func() bool { return func() bool { probed++; return ok } }
+	if needsSandboxOff(lookup(nil), works(true)) {
+		t.Error("沙箱做得成却关了")
+	}
+	if !needsSandboxOff(lookup(nil), works(false)) {
+		t.Error("沙箱做不成却没关：应用会在开第一个窗口时中止")
+	}
+	for _, value := range []string{"1", "0", ""} {
+		probed = 0
+		if needsSandboxOff(lookup(map[string]string{sandboxOff: value}), works(false)) || probed != 0 {
+			t.Errorf("人把开关设成了 %q，应用不该再动它", value)
+		}
+	}
+}
+
+// 关沙箱的开关不跟着环境传给别的程序。
+func TestTheSandboxSwitchStaysWithTheApp(t *testing.T) {
+	got := without([]string{"PATH=/bin", sandboxOff + "=1", "HOME=/h", sandboxNote + "=1", sandboxOff + "_X=keep"}, sandboxOff, sandboxNote)
+	if want := []string{"PATH=/bin", "HOME=/h", sandboxOff + "_X=keep"}; !slices.Equal(got, want) {
+		t.Errorf("得到 %q，要 %q", got, want)
+	}
+}
+
+// 页面要下载东西：先问人存到哪儿；取消就不下，选了就存到选的地方。
+func TestDownloadsAskWhereToSave(t *testing.T) {
+	original := chooseSave
+	defer func() { chooseSave = original }()
+	var asked mygo.SaveDialogOptions
+	answer := ""
+	chooseSave = func(options mygo.SaveDialogOptions) string { asked = options; return answer }
+
+	e := &mygo.DownloadEvent{URL: "https://tna.example.com/export", SuggestedName: "export.json", Path: "/home/me/Downloads/export.json"}
+	saveTo(e, nil)
+	if asked.DefaultPath != "/home/me/Downloads/export.json" {
+		t.Errorf("对话框里该先填好「下载」里的那个名字，填的是 %q", asked.DefaultPath)
+	}
+	if !e.DefaultPrevented() {
+		t.Error("人取消了，却还是下了")
+	}
+
+	answer = "/home/me/Desktop/report.json"
+	e = &mygo.DownloadEvent{URL: "https://tna.example.com/export", SuggestedName: "export.json", Path: "/home/me/Downloads/export.json"}
+	saveTo(e, nil)
+	if e.DefaultPrevented() || e.Path != answer {
+		t.Errorf("人选了 %q，结果：取消=%v，存到 %q", answer, e.DefaultPrevented(), e.Path)
 	}
 }
 

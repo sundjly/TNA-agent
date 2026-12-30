@@ -56,6 +56,8 @@ function render() {
 }
 
 for (const [type, on] of [["dragenter", true], ["dragover", true], ["dragleave", false], ["drop", false]]) window.addEventListener(type, () => document.body.classList.toggle("over", on && state?.screen === "welcome"));
-shell.onState((next) => { state = next; render(); });
-state = await shell.state();
-render();
+// 问来的第一份状态可能比推过来的旧（问的时候它正好变了）：已经收到过推送，就不用问来的那份盖掉它
+let pushed = false;
+shell.onState((next) => { pushed = true; state = next; render(); });
+const first = await shell.state();
+if (!pushed && first) { state = first; render(); }

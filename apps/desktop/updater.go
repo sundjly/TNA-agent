@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -54,7 +53,8 @@ func swapsInPlace(goos string, env func(string) string) bool {
 	if goos == "darwin" {
 		return false
 	}
-	return !(goos == "linux" && filepath.IsAbs(env("APPIMAGE")) && filepath.IsAbs(env("APPDIR")))
+	// 只有 Linux 上有 AppImage，那边的绝对路径以 / 开头（不用 filepath.IsAbs：它按跑测试的那个系统判断）
+	return !(goos == "linux" && strings.HasPrefix(env("APPIMAGE"), "/") && strings.HasPrefix(env("APPDIR"), "/"))
 }
 
 // 能自己更新时去哪里找、找到的那一版怎么装；测试里换掉。
@@ -223,7 +223,7 @@ func (u *updater) watch() {
 	}()
 }
 
-func download() { _ = mygo.Shell.OpenExternal("https://github.com/" + repo + "/releases/latest") }
+func download() { _ = openExternal("https://github.com/" + repo + "/releases/latest") }
 
 // updateChanged：有新版本了提醒一次；同一个要手动下载的版本不反复提。
 func updateChanged(state updateState) {
@@ -233,6 +233,73 @@ func updateChanged(state updateState) {
 	}
 	settings.Update(func(d *core.Data) { d.SkippedVersion = state.Version })
 	notify(core.T("有新版本 {0}", state.Version), "", func() { offerUpdate(false) })
+}
+
+// stopBeforeSwap：换文件前等本机服务停稳，最多这么久。比 LocalServer.Stop 自己的上限（约 65 秒）长。
+const stopBeforeSwap = 90 * time.Second
+
+var (
+	errStillRunning = errors.New("the local server is still running")
+	errSwapping     = errors.New("an update is already being installed")
+)
+
+// swap 换应用的文件，一次只有一份在做。从开始停服务到换完，退出和关窗都被拦着（holdsForSwap）。
+// stopped 说本机确实没有服务在跑了：它还在用装的目录里的东西时不换。
+func swap(stopped func() bool, install func() error) error {
+	if !installing.CompareAndSwap(false, true) {
+		return errSwapping
+	}
+	defer installing.Store(false)
+	if !stopped() {
+		return errStillRunning
+	}
+	return install()
+}
+
+// localStopped 停掉自己启动的本机服务，再看一眼确实没有服务在跑：终端里启动的那一份不归这里停，但它在跑就不能换文件。
+func localStopped() bool {
+	if !stopLocal(stopBeforeSwap) {
+		return false
+	}
+	mu.Lock()
+	server := local
+	mu.Unlock()
+	return server == nil || server.Quiet()
+}
+
+// leaveAfterSwap：换完（或者没换成）之后重启用上。这期间系统叫它退出过（关机、注销、kill）的话就退出，不再回来。
+func leaveAfterSwap(askedToQuit bool, quit, relaunch func()) {
+	if askedToQuit {
+		quit()
+		return
+	}
+	relaunch()
+}
+
+// updateInPlace 是就地换文件的装法（Windows、解压到目录里的 Linux 版）：停服务、下载、换文件、重启。
+func updateInPlace(owner *mygo.Window, version string) {
+	mu.Lock()
+	target := open[localID]
+	mu.Unlock()
+	if target != nil {
+		target.screen(view{Screen: "busy", Title: core.T("正在更新到 {0}…", version)})
+	}
+	err := swap(localStopped, updates.installNow)
+	if errors.Is(err, errSwapping) {
+		return
+	}
+	// 没装上也重启：服务已经停了，回到原来的版本接着用
+	if !shuttingDown.Load() {
+		switch {
+		case errors.Is(err, errStillRunning):
+			ask(owner, mygo.MessageOptions{Type: mygo.MessageInfo, Message: core.T("没能更新到 {0}", version), Detail: core.T("本机的 TNA 还在运行，这次先不更新。它要是在终端里启动的，先运行 tna stop 再更新。")})
+		case err != nil:
+			if ask(owner, mygo.MessageOptions{Type: mygo.MessageInfo, Message: core.T("没能更新到 {0}", version), Detail: core.T("这一版要手动下载安装。"), Buttons: []string{core.T("去下载"), core.T("以后再说")}, DefaultButton: 0, CancelButton: 1}) == 0 {
+				download()
+			}
+		}
+	}
+	leaveAfterSwap(shuttingDown.Load(), mygo.App.Quit, func() { mygo.App.Relaunch() })
 }
 
 // offerUpdate 问人要不要更新；asked 表示是人自己点的「检查更新」，没有新版本也要回个话。
@@ -253,19 +320,7 @@ func offerUpdate(asked bool) {
 		}
 	case state.Status == "found":
 		if ask(owner, mygo.MessageOptions{Type: mygo.MessageInfo, Message: core.T("有新版本 {0}", state.Version), Detail: core.T("更新时会先停下本机的 TNA，下载装好后自动重启，要一两分钟。没做完的任务会接着做。"), Buttons: []string{core.T("更新并重启"), later}, DefaultButton: 0, CancelButton: 1}) == 0 {
-			leave(func() {
-				mu.Lock()
-				target := open[localID]
-				mu.Unlock()
-				if target != nil {
-					target.screen(view{Screen: "busy", Title: core.T("正在更新到 {0}…", state.Version)})
-				}
-				// 没装上也重启：服务已经停了，回到原来的版本接着用
-				if err := updates.installNow(); err != nil && ask(owner, mygo.MessageOptions{Type: mygo.MessageInfo, Message: core.T("没能更新到 {0}", state.Version), Detail: core.T("这一版要手动下载安装。"), Buttons: []string{core.T("去下载"), later}, DefaultButton: 0, CancelButton: 1}) == 0 {
-					download()
-				}
-				mygo.App.Relaunch()
-			})
+			updateInPlace(owner, state.Version)
 		}
 	case state.Status == "available":
 		if ask(owner, mygo.MessageOptions{Type: mygo.MessageInfo, Message: core.T("有新版本 {0}", state.Version), Detail: core.T("这一版要手动下载安装。"), Buttons: []string{core.T("去下载"), later}, DefaultButton: 0, CancelButton: 1}) == 0 {

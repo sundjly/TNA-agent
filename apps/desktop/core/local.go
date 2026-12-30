@@ -220,11 +220,40 @@ type LocalServer struct {
 	exited   chan struct{}
 	tail     []string
 	stopping bool
+	// left：应用要走了（Close）。从此不再启动、不再改配置
+	left bool
 }
 
 // NewLocalServer：version 是应用自带的那份的版本。
 func NewLocalServer(runner *Runner, env map[string]string, version string) *LocalServer {
 	return &LocalServer{runner: runner, env: env, version: version, capture: Capture, OnLog: func(string) {}, OnCrash: func(int) {}}
+}
+
+// Close 是应用要走了：停掉自己启动的那一份，从此不再启动、不再改配置。
+// 光停不记的话，「看过不在跑」和「启动起来」之间走掉会留下一份没人管的服务（spawn 里和这里用同一把锁）。
+func (l *LocalServer) Close() {
+	l.mu.Lock()
+	l.left = true
+	l.mu.Unlock()
+	if l.Owned() {
+		l.Stop()
+	}
+}
+
+// gone：应用要走了之后，启动、重启、登记仓库都不做。
+func (l *LocalServer) gone() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.left {
+		return &LocalError{Message: T("应用正在退出")}
+	}
+	return nil
+}
+
+// Quiet 说本机确实没有服务在跑，不管是谁启动的。问不出来算在跑：拿不准就不动它用着的文件。
+func (l *LocalServer) Quiet() bool {
+	state, err := l.Status()
+	return err == nil && !state.Running
 }
 
 // Owned 说服务是不是这个应用启动的：不是就不替人停。
@@ -286,6 +315,9 @@ func (l *LocalServer) Status() (LocalState, error) {
 
 // Add 登记一个仓库；第一次会顺便找出本机的 agent 并生成配置。
 func (l *LocalServer) Add(dir string) error {
+	if err := l.gone(); err != nil {
+		return err
+	}
 	path, err := l.runner.Path(dir)
 	if err != nil {
 		return err
@@ -329,6 +361,9 @@ func (l *LocalServer) link() (string, error) {
 func (l *LocalServer) Start() (*Run, error) {
 	l.starting.Lock()
 	defer l.starting.Unlock()
+	if err := l.gone(); err != nil {
+		return nil, err
+	}
 	state, err := l.Status()
 	if err != nil {
 		return nil, err
@@ -359,6 +394,9 @@ func (l *LocalServer) Start() (*Run, error) {
 
 // Restart 让新配置生效。别处启动的那个仍留在后台，不变成跟着应用退出。
 func (l *LocalServer) Restart() (*Run, error) {
+	if err := l.gone(); err != nil {
+		return nil, err
+	}
 	if l.Owned() {
 		l.Stop()
 	} else {
@@ -386,17 +424,19 @@ func (l *LocalServer) spawn() error {
 	failed := func() error {
 		return &LocalError{Message: T("TNA 没有启动成功"), Detail: firstOf(clean(l.Log()), T("没有输出"))}
 	}
+	// 「还没走」和「登记上这个进程」在同一把锁里：Close 要么看得到它（把它停掉），要么它根本不启动
 	l.mu.Lock()
+	if l.left {
+		l.mu.Unlock()
+		return &LocalError{Message: T("应用正在退出")}
+	}
 	l.stopping = false
 	l.tail = nil
-	l.mu.Unlock()
 	if err := cmd.Start(); err != nil {
-		l.mu.Lock()
 		l.tail = append(l.tail, err.Error())
 		l.mu.Unlock()
 		return failed()
 	}
-	l.mu.Lock()
 	l.child, l.exited = cmd, exited
 	l.mu.Unlock()
 	go func() {

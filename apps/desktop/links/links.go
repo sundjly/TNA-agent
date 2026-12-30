@@ -83,6 +83,10 @@ var (
 	hostLabel = regexp.MustCompile(`^[a-z0-9_-]+$`)
 )
 
+// hostnames 照浏览器的办法把主机名化成 ASCII：和查 DNS 用的那一套一样，只是不要求每一段只有字母、数字和连字符。
+// 内网里带下划线的名字（my_host.corp）浏览器认，这里也认；别的符号由 hostLabel 挡。
+var hostnames = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.StrictDomainName(false))
+
 // normalHost 把主机名写成浏览器会写成的样子。浏览器肯接受但写法会被改掉的怪东西
 // （十进制整数当 IP、十六进制、省略段）这里一律不认：宁可说看不懂，也不让两边对同一个地址的理解不一样。
 func normalHost(host string) (string, bool) {
@@ -108,7 +112,7 @@ func normalHost(host string) (string, bool) {
 			return "", false
 		}
 	}
-	ascii, err := idna.Lookup.ToASCII(host)
+	ascii, err := hostnames.ToASCII(host)
 	if err != nil {
 		return "", false
 	}
@@ -470,7 +474,8 @@ var pagePattern = regexp.MustCompile(`^#/[\w\-./%~]{0,300}$`)
 
 // ParseOpen 认 tna://open?to=%23%2Freview%2Ftask_1，给出 #/review/task_1；别的返回空。
 func ParseOpen(input string) string {
-	if len(input) < 4 || input[:4] != "tna:" {
+	// 协议名不分大小写：系统交过来的可能是 TNA://open
+	if len(input) < 4 || !strings.EqualFold(input[:4], "tna:") {
 		return ""
 	}
 	where, query, ok := custom(input)
@@ -495,6 +500,13 @@ type Navigation struct {
 }
 
 func NewNavigation(base string) *Navigation { return &Navigation{base: base} }
+
+// OwnData 认这台服务器的页面自己造出来的数据：blob:<本站>/…。
+// 页面的「导出」「保存」就是点一条这样的链接；它不通向别处，只会变成一次下载。
+func (n *Navigation) OwnData(target string) bool {
+	rest, ok := strings.CutPrefix(target, "blob:")
+	return ok && n.base != "" && Origin(rest) == n.base
+}
 
 func (n *Navigation) Allow(target string) bool {
 	w, ok := parseWeb(target)

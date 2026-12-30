@@ -11,7 +11,7 @@
     "start": "node scripts/prepare.js && go run .",
     "test": "node --test --test-reporter=spec \"test/*.test.js\" && go vet ./... && go test ./...",
     "prepare:server": "node scripts/prepare.js",
-    "dist": "node scripts/prepare.js --runtime=all && go tool mygo build",
+    "dist": "node scripts/prepare.js --runtime=all && go tool mygo build && node scripts/deb-apparmor.js",
     "smoke": "node scripts/smoke.js"
   }
 }

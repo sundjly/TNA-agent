@@ -53,7 +53,7 @@ jobs:
       # 应用用系统自带的网页引擎：Linux 上是 GTK 4 和 WebKitGTK 6，测试机上要装；没有显示器，用 Xvfb
       - name: Install the webview and a display
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb dbus-x11 libgtk-4-1 libwebkitgtk-6.0-4
+        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb dbus-x11 libgtk-4-1 libwebkitgtk-6.0-4 gdb
       - name: Unit tests
         working-directory: apps/desktop
         env:
@@ -110,6 +110,8 @@ jobs:
           if [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then unset MYGO_UPDATER_PRIVATE_KEY; fi
           if [ -z "$MYGO_WINDOWS_CERTIFICATE_PASSWORD" ]; then unset MYGO_WINDOWS_CERTIFICATE_PASSWORD; fi
           go tool mygo build -platform "${{ matrix.platforms }}"
+          # Ubuntu 24.04 起页面沙箱要 AppArmor 授权：补进 .deb（别的系统上没有 .deb，什么都不做）
+          node scripts/deb-apparmor.js
           node scripts/collect.js ${{ inputs.release && '--release' || '' }}
       - name: Install the .deb
         if: runner.os == 'Linux'
@@ -118,7 +120,7 @@ jobs:
         run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a dbus-run-session --) node apps/desktop/scripts/smoke.js --shots shots
       # 发出去的安装包不带测试用的遥控，上一步看不到它：这里核对安装包自己带的服务端和 Node 用得起来
       - name: Open the packaged app
-        run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a dbus-run-session --) node apps/desktop/scripts/smoke.js --packaged "${{ matrix.app }}"
+        run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a dbus-run-session --) node apps/desktop/scripts/smoke.js --packaged "${{ matrix.app }}" ${{ matrix.name == 'Linux' && '--sandboxed' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
