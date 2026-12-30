@@ -129,7 +129,38 @@ describe("本机模式", () => {
 		assert.doesNotMatch(cli(["--no-open"], join(dir, "node"), { TNA_LANG: "en" }).text, /[\u4e00-\u9fff]/);
 		assert.doesNotMatch(cli(["--help"], dir, { TNA_LANG: "en" }).text, /[\u4e00-\u9fff]/);
 		assert.equal(cli(["--port", "x"], dir).code, 2);
+		const restart = cli(["restart"], dir, { TNA_HOME: join(dir, "never-made") });
+		assert.deepEqual([restart.code, restart.text.trim()], [1, "还没有配置：在仓库目录里运行 tna 就会生成"]);
+		assert.match(cli(["key", "openrouter"], dir).text, /标准输入里什么都没有/);
 		assert.equal(cli(["--version"], dir).text.trim(), JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version);
+	});
+
+	test("再登记一次同一个仓库、配置生成后再给 --port：都说一声，不装作没事", async () => {
+		const TNA_HOME = join(dir, "home-again");
+		const app = repo("again", { "package.json": JSON.stringify({ name: "again", scripts: { test: "node --test" } }) });
+		const claude = join(dir, "bin/claude");
+		mkdirSync(join(dir, "bin"), { recursive: true });
+		// 端口有人占着：start 说完话就停在那里，不会真起一个服务
+		const taken = createServer().listen(0, "127.0.0.1");
+		await once(taken, "listening");
+		const { port } = taken.address() as AddressInfo;
+		writeFileSync(claude, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n", { mode: 0o755 });
+		try {
+			const extra = { TNA_HOME, ANTHROPIC_API_KEY: "placeholder" };
+			const first = cli(["add", "--port", String(port)], app, extra);
+			assert.equal(first.code, 0, first.text);
+			const again = cli(["add"], app, extra);
+			assert.deepEqual([again.code, again.text.includes("这个仓库已经登记过了：again")], [0, true], again.text);
+			assert.doesNotMatch(first.text, /已经登记过/);
+			for (const line of [["add"], ["restart"]]) assert.match(cli([...line, "--port", "9"], app, extra).text, new RegExp(`这次仍用 ${port}；`), line[0]);
+			const start = cli(["start", "--no-open", "--port", "9"], app, extra);
+			assert.equal(start.code, 1, start.text);
+			assert.match(start.text, new RegExp(`--port 只在第一次生成配置时起作用，这次仍用 ${port}；`));
+		} finally {
+			taken.close();
+			taken.closeAllConnections();
+			rmSync(claude);
+		}
 	});
 
 	test("给 agent 的环境：滤掉密钥与嵌套标记，保留它自己的登录与限额", () => {

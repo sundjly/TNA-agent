@@ -114,7 +114,7 @@ describe("OIDC 登录", () => {
 	test("完整流程：发现 → 授权 → 换令牌 → 会话 → CSRF 写入 → 登出", async () => {
 		const provider = idp();
 		const h = await site(provider);
-		assert.deepEqual(await (await fetch(`${h.base}/auth/config`)).json(), { oidc: true });
+		assert.deepEqual(await (await fetch(`${h.base}/auth/config`)).json(), { oidc: true, mode: "production" });
 		const b = browser(h);
 		const location = await b.begin(`?return=${encodeURIComponent("#/task/abc")}`);
 		assert.ok(location.startsWith(`${ISSUER}/authorize?`));
@@ -141,7 +141,7 @@ describe("OIDC 登录", () => {
 	test("没配 OIDC 时入口不存在", async () => {
 		const h = await harness();
 		open.push(h);
-		assert.deepEqual(await (await fetch(`${h.base}/auth/config`)).json(), { oidc: false });
+		assert.deepEqual(await (await fetch(`${h.base}/auth/config`)).json(), { oidc: false, mode: "production" });
 		assert.equal((await fetch(`${h.base}/auth/oidc/login`, { redirect: "manual" })).status, 404);
 	});
 

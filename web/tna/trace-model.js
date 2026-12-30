@@ -38,13 +38,35 @@ export function formatTokens(n) {
 }
 
 /**
+ * 每一步真正占着的时段：{ lane, from, to }。工具停下来等人批准时，工具和它所在的运行都没在干活，
+ * 那一段从它们身上扣掉，只留给「等人」；是哪个工具在等，认同一任务里罩住这段等待、开始得最晚的那个。
+ */
+function occupied(spans, now) {
+	const holes = new Map();
+	for (const wait of spans.filter((s) => laneOf(s.kind) === "human")) {
+		const until = endOf(wait, now);
+		const asker = spans.filter((s) => s.kind === "tool" && s.taskId === wait.taskId && s.startedAt <= wait.startedAt && endOf(s, now) >= until).sort((a, b) => b.startedAt - a.startedAt)[0];
+		if (asker) for (const id of [asker.id, asker.parentId]) if (id !== undefined) holes.set(id, [...(holes.get(id) ?? []), [wait.startedAt, until]]);
+	}
+	return spans.flatMap((s) => {
+		const pieces = [];
+		let from = s.startedAt;
+		for (const [a, b] of (holes.get(s.id) ?? []).sort((x, y) => x[0] - y[0])) {
+			if (a > from) pieces.push({ lane: laneOf(s.kind), from, to: a });
+			from = Math.max(from, b);
+		}
+		return [...pieces, { lane: laneOf(s.kind), from, to: Math.max(from, endOf(s, now)) }];
+	});
+}
+
+/**
  * 从第一步到最后一步，每一刻算给谁。各段加起来等于总时长。
  * 返回 { from, to, total, lanes: { human, model, … } }
  */
 export function breakdown(spans, now) {
 	const lanes = Object.fromEntries(Object.keys(LANE_LABELS).map((k) => [k, 0]));
 	if (spans.length === 0) return { from: now, to: now, total: 0, lanes };
-	const edges = spans.flatMap((s) => [[s.startedAt, laneOf(s.kind), 1], [endOf(s, now), laneOf(s.kind), -1]]).sort((a, b) => a[0] - b[0]);
+	const edges = occupied(spans, now).flatMap((s) => [[s.from, s.lane, 1], [s.to, s.lane, -1]]).sort((a, b) => a[0] - b[0]);
 	const open = Object.fromEntries(PRIORITY.map((k) => [k, 0]));
 	let last = edges[0][0];
 	for (const [at, lane, delta] of edges) {
@@ -70,10 +92,10 @@ export function createScale(spans, now, { compress = true } = {}) {
 	const to = Math.max(from + 1, ...spans.map((s) => endOf(s, now)));
 	const linear = { from, to, at: (t) => clamp((t - from) / (to - from)), breaks: [] };
 	const busy = [];
-	for (const s of spans.filter((x) => !WAITS.includes(laneOf(x.kind))).sort((a, b) => a.startedAt - b.startedAt)) {
+	for (const s of occupied(spans, now).filter((x) => !WAITS.includes(x.lane)).sort((a, b) => a.from - b.from)) {
 		const last = busy.at(-1);
-		if (last && s.startedAt <= last[1]) last[1] = Math.max(last[1], endOf(s, now));
-		else busy.push([s.startedAt, endOf(s, now)]);
+		if (last && s.from <= last[1]) last[1] = Math.max(last[1], s.to);
+		else busy.push([s.from, s.to]);
 	}
 	if (!compress || busy.length === 0) return linear;
 	const work = busy.reduce((n, [a, b]) => n + b - a, 0);

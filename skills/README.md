@@ -5,7 +5,7 @@
 | skill | 什么时候用 | 用到的命令 |
 |---|---|---|
 | `skills/tna-check/SKILL.md` | 改完代码、要说「做完了」之前 | `check`、`receipt` |
-| `skills/tna-delegate/SKILL.md` | 人要把一整件事交给 TNA 去做 | `status`、`delegate`、`show`、`wait`、`decide`、`review`、`diff`、`changes`、`comment`、`inbox`、`tasks` |
+| `skills/tna-delegate/SKILL.md` | 人要把一整件事交给 TNA 去做 | `status`、`add`、`restart`、`delegate`、`show`、`wait`、`decide`、`review`、`diff`、`changes`、`comment`、`inbox`、`tasks` |
 
 ## 怎么装
 

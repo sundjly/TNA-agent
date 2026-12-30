@@ -7,6 +7,27 @@
 - 做了一次[租户隔离评审](docs/tna/isolation-review.md)（agent 做的代码评审，不是第三方渗透测试），修了 6 处：别的租户接进来的机器会出现在可选的 agent 里；驾驶舱的名额数到了别的租户；管理员看得到整个服务的接口耗时（现在部署里不止一个租户时不给）；同一个浏览器或手机换团队登录后还收到旧团队的推送；出站 webhook 的主机名单对所有租户可见（新增 `outbound.tenantHosts`，只给某个租户用）；接进来的机器能探出别的租户的运行在不在跑。
   - 加了两份「漏掉就变红」的守卫：`tests/tna-isolation-api.test.ts` 从路由表里取全部路由逐条打，`tests/tna-isolation-sql.test.ts` 扫 `src/tna` 里的全部 SQL。加路由、加表忘了隔离，测试就过不去。
   - 互不信任的客户还不能共用一台服务器：本机 agent 和验收命令没有隔离，资源没有按租户设上限。上云前要补的列在评审里。
+- 照着文档从头走了一遍，把走不通、看不懂的地方改了：
+  - 系统语言写成 `zh_CN.UTF-8` 这种常见形式时，命令行误显示英文。
+  - `tna changes`、`comment`、`cancel` 等不再把整个任务对象倒出来，只说是哪个任务、现在到哪、下一步；`tna metrics` 改成一张表，没有基线写「尚未校准」；记一条、删一条记忆只回一句话。脚本要的完整内容照旧用 `--json`。
+  - `tna confirm` 带 `--budget`、`--autonomy`、`--constraints` 时，打印的契约是改过之后的那一份（原来打印改之前的）。
+  - 还没到待审阅就 `tna accept`，说现在到哪了；`tna review` 这时也不再教人去验收。
+  - 从没启动过就 `tna restart`、配置生成后再给 `--port`（`add`、`restart` 也一样）、管道里没有内容、重复登记同一个仓库，都说清楚怎么回事。
+  - 登录页写明怎么进去：自己电脑上的执行 `tna link`，团队的问管理员要令牌。demo 登录的服务端不能从浏览器授权命令行，改为告诉你用配对码，不再叫已经登录的人去登录。
+  - 自主程度 L1 的说明和 L2 一样，改成「每步都问」。
+  - 轨迹页里，工具停下来等人批准的时间算「等人」，不再算成工具耗时。
+  - 手机上驾驶舱指标表的「目标」一列不再被挤成一字一行。英文界面里漏译的审阅结论和空列表补上译文。
+  - 企业登录的服务端没接 OIDC 时，登录页只剩企业凭证这一种填法，不再让人填用不上的「访问令牌 + 名字」。`/auth/config` 在主通道上多报一个 `mode`。
+  - 登录失效时地址恰好变了（点了链接、按了后退），登录页也会说「登录已失效」，不再是一张没有解释的空登录页。
+  - `tna guard` 再装一次只加不减：加 `--ask` 不会丢掉之前的 `--strict`，用 `--no-prompts`、`--no-memory`、`--no-skills` 关掉的也不会又打开；`--no-strict`、`--no-ask` 单独去掉一个，`--off` 仍是全部卸掉。再装一次不删已经记下的话；`.git/tna-guard.json` 里写着不要、可明明装着的，按装着的算并说出来，免得被查的 agent 改这份文件就把检查关小。
+  - `tna remote relay` 连不上时退出码是 1，并说清楚怎么办。`tna remote`、`observe`、`billing`、`token`、`message reassign` 的输出改成给人看的文字，`--json` 不变。
+  - `tna check --for-agent` 没能跑起测试时说「没有查成」，不再说「没有要补的」（退出码一直是 2）。
+  - `tna check` 到了 9 分钟总时限，会把已经查出的说出来并写明还剩几处没试，不再全部丢掉。时间用完、新代码一处都没试时算没有查成，退出码从 0 改成 2：PR 上的检查遇到很慢的测试会因此失败，用 `command` 只跑相关的测试。
+  - `--out` 对排成文字的命令（`tasks`、`show`、`inbox`、`metrics` 等）也管用，写进文件的是完整的 JSON；以前除 `metrics` 外被悄悄忽略。
+  - `tna decided` 接着上次看、没有新改动时，不再说「0 个文件有改动」。
+  - 等你回答的问题不再打印两遍；`--budget` 少写字段时说缺哪几项并给例子；`TNA_ACCESS_TOKEN` 不管用时说是这个变量的事；委派后的说明改成看得懂的话。
+  - 两个 skill：仓库没登记、一句话归不准时该怎么做写进了 `tna-delegate`；`tna-check` 的退出码说明补全。
+  - 文档：`tna check` 没能跑起测试、但单看改动就看得出测试被动过时，退出码是 1 不是 2；写明接受之后分支推到哪里、怎么合进来。
 - 仓库改名为 [`sundjly/TNA-agent`](https://github.com/sundjly/TNA-agent)，旧地址 `sundjly/perimeter-agent` 由 GitHub 自动跳转。`package.json`、两份首页、使用文档、桌面与手机应用里的地址，以及 PR 上用的 `uses: sundjly/TNA-agent@…` 都换成了新名字；桌面应用的 Go 模块路径一并改了。Perimeter 网关还叫 Perimeter，镜像仍是 `ghcr.io/<owner>/tna`。npm 可信发布者里登记的仓库名要由仓库主人手动改（见[发布](docs/operations/release.md)）。
 - 首页开头改成先说 TNA 是什么：任务原生的 agent 系统（Task-Native Agent），管三件事：任务不是会话、证据不是自述、注意力有预算。新增「为未来的 agent 设计」一节，写 agent 变强之后哪些会变、TNA 各自怎么做。`tna tonight` 从大标题挪成第一个小节，内容没动。
 - 桌面应用从 Electron 换成 [MyGo](https://github.com/egoist/mygo)（Go 加系统自带的网页引擎），功能和界面照旧：欢迎页、选仓库和拖文件夹登记、自动登录、每台服务器一个窗口、关窗后接着干活、托盘与角标、通知、不让电脑睡着、`tna://` 链接、经中转的端到端加密连接、把 `tna` 装进终端、检查更新。安装包不再带一整个浏览器：Linux 的 `.deb` 和 `.AppImage` 约 50 MB，Windows 的安装程序约 6 MB；服务端要的 Node.js 仍带在里面。和以前不一样的地方：

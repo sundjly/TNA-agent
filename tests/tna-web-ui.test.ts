@@ -121,6 +121,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 	test("主流程：登录、收件箱、决策、委派、契约、审阅、R3、清单", async () => {
 		const s = await open({ login: false, allow: [401] });
 		const { page, fx } = s;
+		await page.locator("#login-form", { hasText: "tna link" }).waitFor();
 		await page.fill("#token", fx.token);
 		await page.fill("#actor", "lin");
 		await page.click("#login-form button");
@@ -488,12 +489,22 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		// 事件流接通后会重读一次并重绘；点按落在重绘当中会丢，等它过去
 		await until(() => fx.log.filter((e: any) => e.path === "/inbox").length >= 2, "接通后的重读");
 		await page.waitForTimeout(100);
+		assert.equal(await page.locator('li[data-id="decision:t-decide:d-1"] .keys').isVisible(), false, "没有键盘就不提按数字键");
 		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().tap();
 		await until(() => state(fx, "t-decide") === "running", "手机决策");
 
 		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-login", "#/trace/t-auth", "#/observe", "#/metrics", "#/admin/members", "#/admin/tokens", "#/admin/baselines", "#/admin/billing", "#/admin/webhooks", "#/admin/audit", "#/integrations", "#/task/t-ship", "#/task/t-ci", "#/review/t-login", "#/review/t-auth"]) {
 			await go(page, hash);
 			assert.equal(await overflow(page), 0, hash);
+			if (hash === "#/cockpit") {
+				const cells = await page.locator("#view .table-wrap td").evaluateAll((all: HTMLElement[]) => all.map((c) => {
+					const range = document.createRange();
+					range.selectNodeContents(c);
+					return { text: c.innerText, lines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size };
+				}));
+				assert.ok(cells.length > 0);
+				assert.deepEqual(cells.filter((c: any) => c.lines > 1), [], "指标表的列被挤成一字一行");
+			}
 			if (/trace|observe|integrations|metrics|admin/.test(hash)) assert.deepEqual(await smallTargets(page), [], hash);
 		}
 		assert.deepEqual(await smallTargets(page), []);
@@ -521,7 +532,8 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		const s = await open({ fixture: { mode: "production", token: "corp-jwt" }, login: false, allow: [401] });
 		const { page, fx } = s;
 		const signIn = async () => {
-			await page.locator("#login details").evaluate((el: HTMLDetailsElement) => (el.open = true));
+			// 企业登录的站点：共享令牌那一组不出现，凭证的输入框直接可用
+			await page.locator("#login-form").waitFor({ state: "hidden" });
 			await page.fill("#credential", "corp-jwt");
 			await page.click("#credential-form button");
 			await page.locator(".item-row").first().waitFor();
@@ -549,6 +561,32 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});
+
+	for (const old of [false, true]) for (const late of [false, true]) {
+		test(`登录失效、页面还没重载时地址又变了（${late ? "重载已经开始" : "重载之前"}${old ? "，没有 Navigation API 的浏览器" : ""}）：原因照样说`, async () => {
+			const s = await open({ allow: [401] });
+			const { page } = s;
+			await page.context().clearCookies();
+			await page.evaluate(([old, late]: readonly [boolean, boolean]) => {
+				if (old) Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
+				const real = history.replaceState;
+				history.replaceState = function (state: any, title: string, url?: any) {
+					real.call(this, state, title, url);
+					if (!state?.signout) return;
+					history.replaceState = real;
+					// 重载是异步的，点链接、按后退正好落在这中间
+					const click = () => void (location.hash = "#/memory");
+					if (late) queueMicrotask(click);
+					else click();
+				};
+				location.hash = "#/cockpit";
+			}, [old, late] as const).catch((err: unknown) => assert.match(String(err), /navigation/));
+			await page.locator("#login-error", { hasText: "登录已失效" }).waitFor();
+			assert.equal(await page.evaluate(() => sessionStorage.length), 0, "看过就不留");
+			assert.deepEqual(s.problems, []);
+			await s.close();
+		});
+	}
 
 	test("启动链接：直接进来，地址里不留令牌，刷新不用重登；换人的链接换成那个人", async () => {
 		const s = await open({ login: false, hash: `#login=demo-token&actor=${encodeURIComponent("王小明")}` });

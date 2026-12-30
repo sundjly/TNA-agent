@@ -15,7 +15,17 @@ See whether TNA is running on this computer.
 npx -y tna-cli status
 ```
 
-If it is not running, tell the user before you go on: the next command starts TNA in the background and registers the current repository with it. `tna stop` stops it again. Go on once they are fine with that.
+If it is not running, tell the user before you go on: the next command starts TNA in the background. The very first time, it also registers the current repository. `tna stop` stops it again. Go on once they are fine with that.
+
+If a command says this repository isn't registered, tell the user that registering it means restarting TNA. Once they are fine with that, run these two and hand off again.
+
+```bash
+npx -y tna-cli add
+```
+
+```bash
+npx -y tna-cli restart
+```
 
 If the command says you may not operate TNA, you are an agent that TNA itself started. Stop here and do your own task.
 
@@ -29,7 +39,7 @@ The output of these commands often ends with a suggested next step such as `tna 
    npx -y tna-cli delegate "Add a gift-wrap fee to checkout"
    ```
 
-   It prints the task's short id and waits for the draft contract.
+   It prints the task's short id and waits for the draft contract. If it says it isn't sure where this belongs, no task was made yet: show the user the choices it lists and run the `tna message reassign …` line for the one they pick.
 
 2. Show the user the draft contract.
 
@@ -39,7 +49,7 @@ The output of these commands often ends with a suggested next step such as `tna 
 
    Confirming the contract is the user's step, not yours. Ask them to run `tna confirm TASK_ID` in their own terminal, or to confirm it in the TNA page in their browser. Work starts once they do.
 
-3. Wait until the task needs the user or ends. This can take a long time; it exits with 1 if the task failed.
+3. Wait until the task needs the user or ends. This can take a long time; it exits with 1 if the task failed or was cancelled.
 
    ```bash
    npx -y tna-cli wait TASK_ID

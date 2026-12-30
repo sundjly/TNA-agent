@@ -56,8 +56,19 @@ function takeLogin() {
 	return link;
 }
 let linkLogin = takeLogin();
-// 上一页退出时只留下原因，记在本条历史记录上：不写浏览器存储，也不拼地址跳转
-const left = history.state?.signout;
+const LEFT = "tna-signout";
+/** 上一页为什么退出。只留原因，不拼地址跳转；存储里只会是这两个词，读过就删 */
+function takeLeft() {
+	let kept;
+	try {
+		kept = sessionStorage.getItem(LEFT);
+		sessionStorage.removeItem(LEFT);
+	} catch {
+		// 存储被禁用
+	}
+	return history.state?.signout ?? (kept === "user" || kept === "expired" ? kept : undefined);
+}
+const left = takeLeft();
 /** 登录前在这一页选的语言；登录后存到服务端 */
 let pickedLang = history.state?.lang;
 if (left) history.replaceState(pickedLang ? { lang: pickedLang } : null, "");
@@ -459,6 +470,8 @@ if (loginResult) history.replaceState(history.state, "", `${location.pathname}${
 
 /** 没登录时才问：这个站点有没有接公司账号 */
 let oidc;
+/** 企业登录的站点不认共享令牌：那一组输入框收起来，只留凭证 */
+let corporate = false;
 /** 从设备通道进来的只能配对，共享令牌在这里不管用 */
 let unpaired = false;
 async function offerOidc() {
@@ -468,12 +481,16 @@ async function offerOidc() {
 		const config = await (await fetch("/auth/config", { cache: "no-store" })).json();
 		oidc = config.oidc === true;
 		unpaired = config.pairing === true;
+		corporate = config.mode === "production";
 	} catch {
 		// 问不到就只留粘贴凭证那条路
 	}
 	$("oidc-login").hidden = !oidc;
-	$("login-form").hidden = oidc || unpaired;
-	$("credential-form").closest("details").hidden = unpaired;
+	$("login-form").hidden = oidc || unpaired || corporate;
+	const credential = $("credential-form").closest("details");
+	credential.hidden = unpaired;
+	// 只剩这一种进法，不用再点开
+	if (corporate && !oidc && !unpaired) credential.open = true;
 	$("pair-link").hidden = !unpaired;
 }
 $("pair-link").addEventListener("click", () => visit("/pair"));
@@ -567,6 +584,12 @@ function signOut(reason = leaving ? "user" : "expired", away) {
 	tellHost({ type: "signed-out", reason });
 	// 路由也清掉：下一个人不该落在上一个人看的任务上
 	history.replaceState({ signout: reason, lang: currentLang() }, "", location.pathname);
+	// 重载是异步的：这中间地址又变了（点了链接、按了后退）会换到一条新的历史记录，上面记的就丢了，所以这里也留一份
+	try {
+		sessionStorage.setItem(LEFT, reason);
+	} catch {
+		// 存储被禁用：只剩历史记录那一份
+	}
 	// 公司账号那边的会话也要退，不然下一个人点一下就又是你
 	if (!away || !visit(away)) location.reload();
 }

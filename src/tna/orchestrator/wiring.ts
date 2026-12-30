@@ -72,7 +72,7 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 		switch (decision.action) {
 			case "chat": return { action: "chat", reason: byModel ? "模型判断不是在交代工作" : "看起来不是在交代工作", ...(scores.project ? { project: scores.project } : {}) };
 			case "attach": return { action: "attach", taskId: decision.taskId, reason: byModel ? "模型判断是在说这个任务" : reasons(decision.taskId) };
-			case "new": return { action: "new", taskType: decision.taskType, reason: byModel ? "模型判断是一件新事" : "没有足够接近的进行中任务", ...(decision.project ? { project: decision.project } : {}) };
+			case "new": return { action: "new", taskType: decision.taskType, reason: byModel ? "模型判断是一件新事" : "进行中的任务里没有相关的，所以新建了一个", ...(decision.project ? { project: decision.project } : {}) };
 			case "ask": return {
 				action: "ask", reason: byModel ? "模型分不清是哪一个" : "几个任务都可能相关", taskType: scores.taskType, ...(scores.project ? { project: scores.project } : {}),
 				options: decision.options.map((taskId) => ({

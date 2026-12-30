@@ -97,7 +97,7 @@ export const cockpitView = {
 				h("progress", { max: r.progress.total || 1, value: doneCount(r.progress), ariaLabel: tr`子任务完成进度` }),
 				h("span", { className: "hint" }, progressText(r.progress)))))),
 			section(tr`阻塞中`, cockpit.blocked.length === 0 ? empty(tr`没有阻塞。`) : h("ul", { className: "plain" }, cockpit.blocked.map((b) => h("li", null, task(b.task), h("span", { className: "hint" }, ` ${ts(b.reason)}`))))),
-			section(tr`指标`, h("div", { className: "table-wrap" }, h("table", null,
+			section(tr`指标`, h("div", { className: "table-wrap" }, h("table", { className: "metrics" },
 				h("thead", null, h("tr", null, [tr`指标`, tr`当前`, tr`目标`, tr`样本`].map((t) => h("th", null, t)))),
 				h("tbody", null, metrics.items.filter((m) => HEADLINES.includes(m.id)).map((m) => h("tr", null,
 					h("th", { scope: "row" }, ts(m.label), m.pending && h("span", { className: "hint block-hint" }, tr`尚未校准：${ts(m.pending)}`), m.note && h("span", { className: "hint block-hint" }, ts(m.note))),

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { openFork } from "../src/tna/agents/fork.ts";
-import { breakLine, counterCheck, counterGaps, fixable, maskCode, mutantsOf, revert, vouches } from "../src/tna/evidence/counter.ts";
+import { CUT, breakLine, counterCheck, counterGaps, fixable, maskCode, mutantsOf, revert, vouches } from "../src/tna/evidence/counter.ts";
 import { hazardLines } from "../src/tna/evidence/hazard.ts";
 import { narrow, siblings } from "../src/tna/evidence/quick.ts";
 import { counterFeedback } from "../src/tna/orchestrator/prompt.ts";
@@ -168,6 +168,42 @@ test("时间用完就停，说清楚还剩多少没试", async () => {
 	assert.deepEqual([c.old, c.fresh, c.tried], ["pass", "fail", 0]);
 	assert.ok(c.left > 0);
 	assert.ok(vouches(c), "前两问不受这个时限影响");
+});
+
+test("到了总时限：已经查出的照样交回来，没问的不当成没问题；命令是被掐断的，不算测试没通过", async () => {
+	const change = { "src/cart.js": CART + SHIPPING, "test/cart.test.js": STRONG };
+	const { dir, diff } = repo(change);
+	const { signal } = new AbortController();
+	/** 每条命令花 10；第几条开始就超时 */
+	const until = async (deadline: number, results: number[] = []) => {
+		let clock = 0;
+		const fork = await openFork(dir, signal);
+		try {
+			return await counterCheck({
+				files: parseDiff(diff), commands: ["npm test"], signal, budgetMs: 60_000, commandMs: 30_000, deadline, now: () => clock,
+				fork: { ...fork, exec: async (_command, ms) => {
+					assert.ok(ms > 0, "时间已经用完，不该再起命令");
+					const cut = ms < 10;
+					clock += Math.min(ms, 10);
+					return { code: cut ? 124 : results.shift() ?? 0, stdout: "", stderr: "", timedOut: cut } as never;
+				} },
+				isCheck: (p) => classifyFile(p) === "test", isTest: (p) => classifyFile(p) === "test", isInert: () => false,
+			});
+		} finally {
+			await fork.close();
+		}
+	};
+	assert.equal((await until(5)).skipped, CUT.first);
+	assert.equal((await until(15, [1])).skipped, CUT.before);
+	assert.equal((await until(15)).skipped, CUT.old);
+	assert.equal((await until(10)).skipped, CUT.old, "正好用完");
+	assert.equal((await until(25, [0, 1])).skipped, CUT.control);
+	const fresh = await until(25);
+	assert.deepEqual([fresh.skipped, fresh.old, fresh.fresh, fresh.cut, fresh.tried], [undefined, "pass", undefined, true, 0]);
+	assert.ok(fresh.left > 0);
+	const some = await until(45, [0, 0, 1, 1]);
+	assert.deepEqual([some.old, some.fresh, some.tried, some.caught], ["pass", "fail", 1, 1]);
+	assert.ok(some.left > 0);
 });
 
 test("倒回改动：新增、删除、改名、多段都还原成改动前的样子", () => {

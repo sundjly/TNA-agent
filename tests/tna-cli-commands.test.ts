@@ -14,7 +14,8 @@ import { EXTRA, HANDLERS } from "../src/tna/cli/daily.ts";
 import { openHome } from "../src/tna/cli/home.ts";
 import { browserLogin } from "../src/tna/cli/login.ts";
 import { clean, generic, table } from "../src/tna/cli/render.ts";
-import { createTask, type Harness, harness, ORIGIN, toReview } from "./tna-api-fixture.test.ts";
+import { contract, createTask, type Harness, harness, HUMAN, ORIGIN, SYSTEM, toReview } from "./tna-api-fixture.test.ts";
+import { VIEWS } from "../src/tna/cli/views.ts";
 
 const CLI = resolve(import.meta.dirname, "../src/tna/cli.ts");
 const root = mkdtempSync(join(tmpdir(), "tna-commands-"));
@@ -97,6 +98,10 @@ test("确认契约：--step 拆成一步接一步，--assign 改谁来做；写�
 	const drafted = [{ key: "api", goal: "接口", repo: "web", criteriaIds: ["c1"], dependsOn: [] }, { key: "ui", goal: "界面", repo: "web", criteriaIds: [], dependsOn: ["api"] }];
 	assert.deepEqual((await confirm(["--assign", "api=codex,ui=claude"], drafted)).subtasks.map((s: any) => s.executor.agent), ["codex", "claude"]);
 	assert.equal((await confirm([], drafted)).subtasks, undefined);
+	// 打印出来让人点头的，是改过之后的那一份
+	await confirm(["--autonomy", "L1", "--budget", '{"timeMin":7,"costUsd":2,"interrupts":3}', "--constraints", "不新增依赖"]);
+	await assert.rejects(confirm(["--budget", '{"costUsd":2}'], drafted), /三项要一起给，还缺 timeMin、interrupts.*"costUsd":2/);
+	assert.match(lines.join("\n"), /不新增依赖[^]*7 分钟，\$2\.00，最多打断 3 次；L1 每步都问/);
 	await assert.rejects(confirm(["--assign", "nope=codex"], drafted), /子任务有 api、ui/);
 	await assert.rejects(confirm(["--step", "x"], drafted), /已经拆好了/);
 	await assert.rejects(confirm(["--step", "x", "--step", "y"], [], ["a", "b"]), /--subtasks/);
@@ -107,6 +112,19 @@ test("输出：控制符进不了终端；中英文混排对得齐", () => {
 	assert.equal(clean("正常\x1b[2K\x1b[1A已通过\u202e\x07\n下一行"), "正常[2K[1A已通过\n下一行");
 	assert.equal(table([["中文", "b"], ["abcdef", "d"]]), "中文    b\nabcdef  d");
 	assert.doesNotMatch(generic({ title: "\x1b[31m红", items: [{ a: "\x1b]0;x\x07" }] }), /[\x1b\x07]/);
+});
+
+test("运行状况的英文输出：标点也是英文的", () => {
+	const observe = VIEWS.observe as (value: unknown) => string;
+	setLang("en");
+	try {
+		const failure = { kind: "run", name: "Run", status: "error", startedAt: 0, detail: "Timeout", task: { id: "t", title: "x" } };
+		const out = observe({ now: 1, from: 0, truncated: false, denied: 0, slots: { used: 0, total: 1 }, queue: { waiting: 0, oldestSince: null }, kinds: [], running: [], failures: [failure] });
+		assert.match(out, /Run: Timeout/);
+		assert.doesNotMatch(out, /：/);
+	} finally {
+		setLang("zh");
+	}
 });
 
 describe("对着真的服务", () => {
@@ -141,7 +159,16 @@ describe("对着真的服务", () => {
 		assert.match(shown.out, new RegExp(`tna review ${short(task.id)}`));
 		assert.equal(JSON.parse(json.out).task.id, task.id);
 		assert.equal(commented.code, 0, commented.err);
-		assert.equal((await run("alice", ["changes", short(task.id), "补上测试"])).code, 0);
+		const sent = await run("alice", ["changes", short(task.id), "补上测试"]);
+		assert.equal(sent.code, 0, sent.err);
+		// 说一声成了、现在到哪、下一步，不把整个任务对象倒出来
+		for (const { out } of [commented, sent]) {
+			assert.ok(out.trim().split("\n").length <= 6, out);
+			assert.match(out, new RegExp(`${task.id}\\n`));
+			assert.doesNotMatch(out, /enteredAt|contractConfirmed|submissionRunId/);
+		}
+		assert.match(commented.out, new RegExp(`待审阅 · alpha[^]*→ tna review ${short(task.id)}`));
+		assert.equal(JSON.parse((await run("alice", ["comment", short(task.id), "再看", "--json"])).out).task.id, task.id);
 		assert.deepEqual(h.calls.filter((c) => c.name === "requestChanges").map((c) => (c.args[1] as { summary: string }).summary), ["补上测试"]);
 		const none = await run("alice", ["show", "deadbeef"]);
 		assert.deepEqual([none.code, none.err.trim()], [1, "对象不存在或无权查看"]);
@@ -167,6 +194,87 @@ describe("对着真的服务", () => {
 		assert.match(blocked.err, /这些区块要先看：/);
 		const first = await run("alice", ["accept", task.id, "--inspected", card.mustInspect.join(",")]);
 		assert.match(first.out, /已确认 1\/2 次/, first.err);
+	});
+
+	test("没到待审阅就去验收：说现在到哪了，不叫人去看区块；审阅卡也不教这一步", async () => {
+		const task = createTask(h.app, "alice", "alpha", "还没开工");
+		const early = await run("alice", ["accept", task.id]);
+		assert.equal(early.code, 2);
+		assert.match(early.err, /现在还不能验收（(待确认契约|草稿)）/);
+		assert.match(early.err, new RegExp(`tna show ${short(task.id)}`));
+		assert.doesNotMatch((await run("alice", ["review", task.id])).out, /tna accept/);
+	});
+
+	test("度量给人看：没有基线写「尚未校准」不写倍数，数字按单位写；机器要的用 --json", async () => {
+		const [shown, json] = await Promise.all([run("alice", ["metrics"]), run("alice", ["metrics", "--json"])]);
+		assert.match(shown.out, /尚未校准[^\n]*VOAH/, shown.err);
+		assert.doesNotMatch(shown.out, /\d\.\d{4,}|numerator|points_per_hour/);
+		assert.equal(JSON.parse(json.out).items.find((i: { id: string }) => i.id === "voah").value, null);
+	});
+
+	test("记一条、删一条记忆：回一句话，删成了不说「没有」", async () => {
+		const added = await run("alice", ["memory", "add", "project:alpha", "金额用整数分", "--layer", "project"]);
+		assert.equal(added.code, 0, added.err);
+		assert.equal(added.out.trim().split("\n").length, 1, added.out);
+		const id = /mem_\w+/.exec(added.out)![0];
+		assert.match(added.out, /生效 +project:alpha +金额用整数分/);
+		assert.equal((await run("alice", ["memory", "delete", id])).out.trim(), "完成");
+	});
+
+	test("运行状况、令牌、账单给人看：不露字段名；--json 原样", async () => {
+		const made = await run("alice", ["token", "create", "ci", "--kind", "personal", "--scopes", "read,delegate", "--days", "7"]);
+		assert.equal(made.code, 0, made.err);
+		assert.match(made.out, /^ci +tok_\w+\n查看、委派与评论 · 有效到 [^]*\ntna_tok_\S+\n[^]*只显示这一次/);
+		const shown: string[] = [];
+		for (const args of [["token", "list"], ["observe"], ["observe", "integrity"], ["billing"], ["remote"]]) {
+			const [human, json] = await Promise.all([run("root", args), run("root", [...args, "--json"])]);
+			assert.equal(human.code, 0, `${args.join(" ")} ${human.err}`);
+			assert.equal(typeof JSON.parse(json.out), "object");
+			assert.doesNotMatch(human.out, /^\s*[a-z]+[A-Za-z]*(?: {2}|$)/m, `${args.join(" ")} 露出了字段名`);
+			shown.push(human.out);
+		}
+		assert.match(shown[1]!, /执行槽[^]*最近的问题/);
+		assert.match(shown[2]!, /条事件都对得上/);
+		assert.match(shown[3]!, /应付 \$0\.00/);
+		assert.match(shown[4]!, /本来就能从外面访问/);
+	});
+
+	test("--out：排成人看的命令也写进文件，内容是原样的 JSON，不打印表格", async () => {
+		const task = createTask(h.app, "alice", "alpha", "导出表格");
+		for (const [i, args] of [["metrics"], ["tasks"], ["inbox"], ["show", task.id], ["billing"]].entries()) {
+			const file = join(root, `out-${i}.json`);
+			const { code, out, err } = await run(args[0] === "show" ? "alice" : "root", [...args, "--out", file]);
+			assert.equal(code, 0, err);
+			assert.equal(out, `已写入 ${file}\n`, args[0]);
+			assert.equal(typeof JSON.parse(readFileSync(file, "utf8")), "object");
+			assert.equal(statSync(file).mode & 0o777, 0o600);
+		}
+		assert.equal((await run("root", ["watch", "--out", join(root, "w.json")])).code, 2);
+	});
+
+	test("归不准的一句话改归之后：回一句人话和下一步", async () => {
+		const task = createTask(h.app, "alice", "alpha", "导出表格");
+		const sent = JSON.parse((await run("alice", ["delegate", "加上日期", "--task-id", task.id, "--json"])).out);
+		const { out, err } = await run("alice", ["message", "reassign", sent.messageId, "--task-id", task.id]);
+		assert.match(out, /^归入已有任务：导出表格 +\w{8} [^\n]*\n→ tna show \w{8}\n$/, err);
+	});
+
+	test("等你回答时，问题只说一遍", async () => {
+		const task = createTask(h.app, "alice", "alpha", "存哪里");
+		h.app.store.append(SYSTEM(), task.id, [
+			{ type: "contract.drafted", draft: { ...contract(), subtasks: [], origin: { kind: "template" }, openQuestions: [] } },
+		]);
+		h.app.store.append(HUMAN("alice"), task.id, [{ type: "contract.confirmed", ...contract(), subtasks: [] }]);
+		h.app.store.append(SYSTEM(), task.id, [{ type: "run.started", runId: "r1", manifestId: "ctx_none", model: "m", reason: "first" }, { type: "decision.requested", request: {
+			id: "d-1", taskId: task.id, question: "用哪种存储？", recommended: 0, reversible: true, kind: "choice", status: "open", createdAt: 1, timeout: { afterMin: 60, defaultOption: "keep_waiting" },
+			options: [{ label: "文件", consequence: "1" }, { label: "数据库", consequence: "2" }],
+		} } as never]);
+		const { out, err } = await run("alice", ["show", task.id]);
+		assert.equal(out.split("用哪种存储？").length - 1, 1, out + err);
+	});
+
+	test("空列表：英文界面里也是英文", async () => {
+		assert.equal((await run("alice", ["proposal", "list"], { TNA_LANG: "en" })).out.trim(), "(none)");
 	});
 
 	test("结果写进文件只有自己能读；服务端的拒绝照样返回非零", async () => {
@@ -256,5 +364,11 @@ describe("团队登录", () => {
 		assert.equal(checkUrl("http://127.0.0.1:8788/x"), "http://127.0.0.1:8788");
 		const target = targetOf(openHome({ TNA_HOME: join(root, "team") }), { TNA_ACCESS_TOKEN: "tna_tok_x", TNA_URL: "https://tna.example/" }, () => "local");
 		assert.deepEqual([target.where, target.url], ["env", "https://tna.example"]);
+	});
+
+	test("TNA_ACCESS_TOKEN 不管用：说是这个环境变量的事，不只说「请先登录」", async () => {
+		const home = openHome({ TNA_HOME: join(root, "team") });
+		const client = new Client(targetOf(home, { TNA_ACCESS_TOKEN: "tna_tok_wrong", TNA_URL: h.base }, () => "local"), home);
+		await assert.rejects(client.json("GET", "/me"), /TNA_ACCESS_TOKEN[^]*tna token create/);
 	});
 });

@@ -113,7 +113,7 @@ Agents write their own tests now, so a green check mark proves less than it used
 
 The first line is the verdict. Bent tests are a problem: one was skipped, deleted or loosened, or your original tests no longer pass. Lines that no test is watching are only pointed out, because honest changes have them too. `--strict` counts both.
 
-It looks at your uncommitted changes. If there are none, it looks at your branch, or else at the last commit. `--base main` compares with something else, `--command "npm test"` names the test command, and `--for-agent` prints the findings as instructions you can paste into any agent. It exits with 1 when tests were bent and 2 when it couldn't run them. Even then it tells you what the changes alone give away.
+It looks at your uncommitted changes. If there are none, it looks at your branch, or else at the last commit. `--base main` compares with something else, `--command "npm test"` names the test command, and `--for-agent` prints the findings as instructions you can paste into any agent. It exits with 1 when tests were bent and 2 when it couldn't run them and the changes alone show nothing wrong. When it can't run them, it still tells you what the changes give away.
 
 `--history` reads your last 300 commits and picks up to five that changed the code and loosened, skipped or rewrote a test along with it. Changing a test is often right, so treat it as a short reading list, not a verdict.
 

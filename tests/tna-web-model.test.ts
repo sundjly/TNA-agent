@@ -6,7 +6,7 @@ import { createApi } from "../web/tna/api.js";
 import { normalizeAppearance, THEMES } from "../web/tna/appearance.js";
 import { changedParts, groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import { addSubtask, splitTask, orderOptions, droppedRepos, dropSubtask, 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
-	decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
+	AUTONOMY_LABELS, decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
 	goalState, niceMax, sidebarGroups, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
@@ -356,6 +356,12 @@ test("搜索：每个词都要命中，标题开头的在前；列表时间按�
 	assert.deepEqual([formatWhen(new Date(2026, 2, 1, 0, 5).getTime(), now), formatWhen(new Date(2026, 1, 28, 23, 59).getTime(), now), formatWhen(new Date(2026, 1, 27, 9).getTime(), now)], ["00:05", "昨天", "2月27日"]);
 });
 
+test("自主程度：每一档的说法不一样，L1 是每步都问", () => {
+	const shown = Object.entries(AUTONOMY_LABELS).map(([level, text]) => String(text).replace(level, "").trim());
+	assert.equal(new Set(shown).size, 5);
+	assert.equal(AUTONOMY_LABELS.L1, "L1 每步都问");
+});
+
 // ── 链路与外观 ──
 
 const span = (over: Partial<Span>): Span => ({ id: "x", taskId: "t", kind: "tool", name: "x", status: "ok", startedAt: 0, attrs: {}, ...over });
@@ -373,6 +379,24 @@ test("时间占用：每一刻只算给一处，有人干活就不算等，各�
 	assert.deepEqual(lanes, { human: 100, model: 40, tool: 30, system: 30, queue: 50, idle: 50 });
 	assert.equal(Object.values(lanes).reduce((a, b) => a + b), total);
 	assert.equal(breakdown([], 5).total, 0);
+});
+
+test("时间占用：工具停下来等人批准的那段算等人，不算工具在跑；同时在跑的别的事照旧不算等", () => {
+	const spans = [
+		span({ id: "r", kind: "run", startedAt: 0, endedAt: 1000 }),
+		span({ id: "slow", parentId: "r", startedAt: 0, endedAt: 40 }),
+		span({ id: "tag", parentId: "r", startedAt: 100, endedAt: 950 }),
+		span({ id: "h", kind: "human", startedAt: 110, endedAt: 910 }),
+	];
+	const { total, lanes } = breakdown(spans, 1000);
+	assert.deepEqual([total, lanes.human, lanes.tool, lanes.system], [1000, 800, 90, 110]);
+	const other = [...spans, span({ id: "m", kind: "model", taskId: "sibling", startedAt: 200, endedAt: 300 })];
+	assert.deepEqual([breakdown(other, 1000).lanes.human, breakdown(other, 1000).lanes.model], [700, 100]);
+	assert.equal(createScale(spans, 1000).breaks.length, 0, "短的照实画");
+	const twice = [span({ id: "t", startedAt: 0, endedAt: 1000 }), span({ id: "h2", kind: "human", startedAt: 600, endedAt: 800 }), span({ id: "h1", kind: "human", startedAt: 0, endedAt: 300 })];
+	assert.deepEqual([breakdown(twice, 1000).lanes.human, breakdown(twice, 1000).lanes.tool], [500, 500], "停下来两次，记录的先后不影响");
+	const night = [...spans.slice(0, 2), span({ id: "tag", parentId: "r", startedAt: 100, status: "running" }), span({ id: "h", kind: "human", startedAt: 110, status: "running" })];
+	assert.deepEqual(createScale(night, 28_800_000).breaks.map((b) => [b.from, b.to]), [[110, 28_800_000]], "等了一夜的批准也压窄");
 });
 
 test("坐标：长等待压窄并报出断口，顺序不乱；可以按真实比例画", () => {

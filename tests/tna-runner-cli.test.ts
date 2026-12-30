@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
+import type { AddressInfo } from "node:net";
+import { createRelay } from "../src/tna/relay/server.ts";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { announce } from "../src/tna/cli/daemon.ts";
@@ -88,6 +90,36 @@ exec "${process.execPath}" "${FAKE}" claude "$@"
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	test("中转没连上：说清楚怎么办，退出码不是 0；不用了是 0", async () => {
+		// 只连本机一个没人听的端口
+		const down = await cli(["remote", "relay", "http://127.0.0.1:1"]);
+		assert.equal(down.code, 1, down.out + down.err);
+		assert.match(down.out, /没有连上中转 127\.0\.0\.1:1：[^]*tna remote relay/);
+		const json = await cli(["remote", "relay", "http://127.0.0.1:1", "--json"]);
+		assert.deepEqual([json.code, JSON.parse(json.out).relay.state], [1, "failed"]);
+		assert.equal((await cli(["remote"])).code, 0, "只是看一眼，不算出错");
+		assert.match(await ok(["remote", "relay"]), /^手机访问开着/);
+		assert.match(await ok(["remote", "set", "off"]), /^手机访问关着[^]*tna remote set network/);
+	});
+
+	test("中转是好的：换成别的走法、或只走中转，都是 0，不说地址写错了", async () => {
+		const relay = createRelay({ webRoot: join(dir, "public") });
+		await new Promise<void>((done) => relay.listen(0, "127.0.0.1", done));
+		const url = `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+		try {
+			assert.match(await ok(["remote", "relay", url]), /已连上中转/);
+			const network = await cli(["remote", "set", "network"]);
+			assert.equal(network.code, 0, network.out);
+			assert.doesNotMatch(network.out, /写错了/);
+			assert.match(await ok(["remote", "set", "relay"]), /已连上中转/);
+		} finally {
+			await cli(["remote", "relay"]);
+			await cli(["remote", "set", "off"]);
+			relay.close();
+			relay.closeAllConnections();
+		}
+	});
+
 	test("配对登录、接入、派活、送审、断开", async () => {
 		// 没登录别处：说清楚先做什么
 		const lonely = await cli(["runner"], laptop);
@@ -135,6 +167,8 @@ exec "${process.execPath}" "${FAKE}" claude "$@"
 		assert.equal(ready.verifier.conclusion, "pass", JSON.stringify(ready.verifier));
 		// 写的是笔记本上的 agent，改动在这边看得到
 		assert.match(await ok(["diff", id]), /^\+来自笔记本$/m);
+		await ok(["diff", id, "--out", join(dir, "saved.patch")]);
+		assert.equal(readFileSync(join(dir, "saved.patch"), "utf8"), (await cli(["diff", id])).out, "--out 存的是补丁本身");
 		// 笔记本上的工作区带着仓库的历史（经真的命令行下载的），HEAD 就是仓库的那个提交
 		const spaces = join(laptop.TNA_HOME, "runner", "workspaces");
 		const [there] = readdirSync(spaces).filter((name) => !name.startsWith("."));

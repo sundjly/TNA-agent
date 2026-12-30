@@ -278,7 +278,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	async function login(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }, channel: Channel): Promise<void> {
 		if (req.method !== "GET") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "GET" });
 		label.route = url.pathname;
-		if (url.pathname === "/auth/config") return sendJson(res, 200, { oidc: gate.oidc !== undefined, ...(channel === "main" ? {} : { pairing: true }) });
+		if (url.pathname === "/auth/config") return sendJson(res, 200, { oidc: gate.oidc !== undefined, ...(channel === "main" ? { mode: gate.config.mode } : { pairing: true }) });
 		if (!gate.oidc) throw notFound();
 		const { location, cookies } = url.pathname === "/auth/oidc/login" ? await gate.oidc.begin(url.searchParams.get("return")) : await gate.oidc.finish(req, url.searchParams, sessionCookie);
 		res.writeHead(303, { location, "set-cookie": cookies }).end();

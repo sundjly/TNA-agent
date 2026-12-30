@@ -5,12 +5,12 @@
  * 再装一个会话开始钩子：本机 TNA 在运行就把这个项目记下的记忆带进去。
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ts } from "../../../web/tna/i18n.js";
 import { AGENT_MARK } from "../agents/proc.ts";
-import { bent, check, CheckProblem, type CheckReport, dirty, forAgent, invokedAs, snapshot, tampered, unwatched, verdict } from "./check.ts";
-import { git } from "../evidence/local.ts";
+import { bent, check, CheckProblem, type CheckReport, dirty, forAgent, invokedAs, snapshot, tampered, unfinished, unwatched, verdict } from "./check.ts";
+import { git, writeAtomic } from "../evidence/local.ts";
 import { lastAsked, logTurn, type Outcome, sentBack } from "./ledger.ts";
 import { gitRoot, hasCommits } from "./project.ts";
 
@@ -62,7 +62,8 @@ function judge(report: CheckReport, strict: boolean, soft: boolean): { outcome: 
 	if (report.diff && tampered(report).length) return { outcome: bent(report) ? "needs_you" : "unwatched" };
 	if (!r) return { outcome: "not_checked", reason: NO_COMMAND };
 	if (r.skipped !== undefined) return { outcome: "not_checked", reason: report.output ? "测试没有通过" : r.skipped };
-	return { outcome: unwatched(report) ? "unwatched" : "clean" };
+	if (unwatched(report)) return { outcome: "unwatched" };
+	return unfinished(report) ? { outcome: "not_checked", reason: "测试太慢，时间用完了" } : { outcome: "clean" };
 }
 
 /** 退给它时先摆出人交代的那句：改了的期望是不是要的，照着它判断 */
@@ -211,6 +212,7 @@ async function onTests(input: HookInput, env: NodeJS.ProcessEnv, strict: boolean
 		if (report.diff?.length) return tell(`${verdict(report).text}${ts("（只从改动看）")} · ${details()}`);
 		if (r!.skipped !== undefined) return tell(ts(report.output ? "测试没有通过，这次没有查" : `没有查成：${r!.skipped}`));
 		if (unwatched(report)) return tell(`${verdict(report).text} · ${details()}`);
+		if (unfinished(report)) return tell(`${verdict(report).text} · ${details()}`);
 		return tell(ts(r!.tried > 0 ? `查过测试了，没有发现问题；故意改坏 ${r!.tried} 处，全都被发现` : "查过测试了，没有发现问题"));
 	} catch (err) {
 		const problem = err instanceof Error ? err.message : String(err);
@@ -268,6 +270,68 @@ export function editSettings(text: string | undefined, command: string | undefin
 	put("Stop", command ? { type: "command", command, timeout: TIMEOUT_S } : undefined);
 	const { hooks: _, ...plain } = settings;
 	return `${JSON.stringify(Object.keys(hooks).length ? { ...plain, hooks } : plain, null, 2)}\n`;
+}
+
+const OPTIONAL = ["prompts", "memory", "skills"] as const;
+export type Optional = (typeof OPTIONAL)[number];
+export interface Choices { strict: boolean; ask: boolean; prompts: boolean; memory: boolean; skills: boolean }
+/** broken：记着「不要」的那份文件看不懂。conflict：记着不要、可明明装着的几样，按装着的算 */
+export interface Chosen extends Choices { broken: boolean; conflict: Optional[] }
+/** 说过不要的那几样记在 .git 里：光看设置文件，分不出是不要，还是旧版本装的时候还没有 */
+const declinedFile = (root: string): string => resolve(root, git(root, "rev-parse", "--git-path", "tna-guard.json")!);
+
+/** undefined = 看不懂（空的、格式不对、不是普通文件） */
+function readDeclined(root: string): Optional[] | undefined {
+	const path = declinedFile(root);
+	const found = lstatSync(path, { throwIfNoEntry: false });
+	if (!found) return [];
+	if (!found.isFile()) return undefined;
+	try {
+		const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
+		return Array.isArray(value) && value.every((v) => (OPTIONAL as readonly unknown[]).includes(v)) ? value as Optional[] : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * 上次装的时候选了什么；没装着就是 undefined。
+ * 记着「不要」的文件在工作区旁边，被查的 agent 也写得到：只有那一样确实没装着才认，装着的一律按装着算。
+ * skillsHere：Claude Code 的 skill 目录里有没有我们放的
+ */
+export function chosen(root: string, skillsHere: boolean): Chosen | undefined {
+	let hooks: Settings["hooks"];
+	try {
+		hooks = (JSON.parse(readFileSync(join(root, ".claude/settings.local.json"), "utf8")) as Settings | null)?.hooks;
+	} catch {
+		// 没有这个文件，或读不懂：读不懂的由安装那一步说
+		return undefined;
+	}
+	const ours = (event: string): string | undefined => {
+		const groups = hooks?.[event];
+		return Array.isArray(groups) ? groups.flatMap((g) => g.hooks ?? []).find((h) => OURS.test(h.command ?? ""))?.command : undefined;
+	};
+	const stop = ours("Stop");
+	if (stop === undefined) return undefined;
+	const here: Record<Optional, boolean> = { prompts: ours("UserPromptSubmit") !== undefined, memory: ours("SessionStart") !== undefined, skills: skillsHere };
+	const declined = readDeclined(root);
+	// 看不懂时照装着的推断：有这份文件，说明当初关掉过什么
+	const wanted = (name: Optional): boolean => here[name] || (declined !== undefined && !declined.includes(name));
+	return {
+		strict: /--strict\b/.test(stop), ask: /--ask\b/.test(stop), prompts: wanted("prompts"), memory: wanted("memory"), skills: wanted("skills"),
+		broken: declined === undefined, conflict: (declined ?? []).filter((name) => here[name]),
+	};
+}
+/** 返回有没有记成。先写临时文件再改名：那里要是个软链接，换掉的是链接本身，写不到别处去 */
+export function rememberChoices(root: string, choices: Choices | undefined): boolean {
+	const declined = choices ? OPTIONAL.filter((name) => !choices[name]) : [];
+	try {
+		if (declined.length) writeAtomic(declinedFile(root), JSON.stringify(declined));
+		else rmSync(declinedFile(root), { force: true });
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /** 写进只属于这台电脑的那份设置，不替整个团队做主 */

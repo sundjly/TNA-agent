@@ -353,7 +353,8 @@ export function render(r: DecidedReport): string {
 		"", ...(finished.length ? [`  ${bold(ts("照你说的改了，已记下"))}`, "", ...finished] : []), `  ${r.decisions.length ? "" : `${green("✓")} `}${bold(head)}${r.decisions.length ? `  ${dim(ts("最可能不合你意的在前；结果都是真跑出来的"))}` : ""}`, "",
 		...r.decisions.flatMap((d, i) => lines(d, i + 1)),
 		...(r.clipped ? [`  ${yellow("!")} ${ts("改动太大，后面的没有看到")}`] : []),
-		`  ${dim(ts(`${r.files.length} 个文件有改动，和 ${r.base} 比；用时 ${(r.ms / 1000).toFixed(0)} 秒`))}`,
+		// 接着上次看的，没有新改动不等于和起点比没有改动
+		...(r.unchanged ? (r.decisions.length ? [`  ${dim(ts("上次看过之后没有新的改动"))}`] : []) : [`  ${dim(ts(`${r.files.length} 个文件有改动，和 ${r.base} 比；用时 ${(r.ms / 1000).toFixed(0)} 秒`))}`]),
 	].join("\n");
 }
 

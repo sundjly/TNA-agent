@@ -16,15 +16,19 @@ import { type Call, fieldsOf, type Globals, parseCall, readInput, requireAll, ty
 import { ApiError, checkUrl, Client, forgetRemote, saveRemote, type Target, targetOf } from "./cli/client.ts";
 import { AUTOMATIC, type Command, commands, daily, findCommand, grouped, inGroup, local } from "./cli/commands.ts";
 import { announce, BACKGROUND, halt, launch, logTail, running } from "./cli/daemon.ts";
-import { EXTRA, HANDLERS } from "./cli/daily.ts";
+import { EXTRA, HANDLERS, memoryChanged, routed, taskChanged } from "./cli/daily.ts";
+import { remoteFailed, VIEWS } from "./cli/views.ts";
 import { addAgents, addPiModels, addPreview, addProject, createConfig, DEFAULT_PORT, type Home, localActor, localToken, needsPreview, openHome, projectAt, setSandbox, TOKEN_ENV } from "./cli/home.ts";
 import { detectPreview, detectProject, gitRoot, hasCommits } from "./cli/project.ts";
-import { bold, cyan, dim, generic, green, red, table, yellow } from "./cli/render.ts";
+import { bold, cyan, dim, generic, green, red, shortId, table, yellow } from "./cli/render.ts";
 import type { TnaRuntime } from "./main.ts";
 import type { ServerConfig } from "./server-config.ts";
+import type { RemoteStatus } from "./devices/remote.ts";
+import type { Task } from "./types.ts";
 
 const ROOT = join(import.meta.dirname, "../..");
 const env = process.env;
+const NO_CONFIG = "还没有配置：在仓库目录里运行 tna 就会生成";
 setLang(resolveLang(env.TNA_LANG, env.LC_ALL || env.LC_MESSAGES || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale));
 
 const say = (line: string): void => console.log(ts(line));
@@ -94,7 +98,10 @@ async function register(home: Home, dir: string | undefined, port: number, askPr
 		say(`可用的 agent：${agents.map((a) => a.name).join("、")}`);
 		const pi = agents.find((a) => a.pi)?.pi;
 		if (pi) say(pi.ambient && agents.length > 1 ? `pi 用的是环境变量 ${pi.source}，按量计费：你选它时才会用到` : `pi 用的是 ${pi.provider}（${pi.source}）`);
-	} else if (!addProject(home, project)) return propose();
+	} else if (!addProject(home, project)) {
+		if (askPreview) say(`这个仓库已经登记过了：${project.name}`);
+		return propose();
+	}
 	say(`已登记仓库：${project.name}`);
 	say(project.checks.length ? `自动验收命令：${project.checks.map((c) => c.command).join("、")}` : "没有认出测试命令：机器判据需要你在配置的 checks 里补上");
 	if (project.setup) say(`每个任务的新工作区会先运行：${project.setup}`);
@@ -206,7 +213,7 @@ async function doctor(home: Home, options: { probe: boolean; fix: boolean }): Pr
 	if (isolation.state === "ready" || isolation.state === "missing") line("ok", isolation.state === "ready" ? sandboxLine(isolation) : "没有装 Docker Sandboxes（可选）：agent 直接在本机运行，靠策略拦截");
 	else line("warn", sandboxLine(isolation));
 	if (!existsSync(home.config)) {
-		line("warn", "还没有配置：在仓库目录里运行 tna 就会生成");
+		line("warn", NO_CONFIG);
 		return ok;
 	}
 	if (options.fix) {
@@ -304,7 +311,7 @@ function sandboxLine(found: SandboxState): string {
 
 async function sandbox(home: Home, mode: string | undefined): Promise<number> {
 	if (mode !== undefined && mode !== "on" && mode !== "off") throw new UsageError("用法：tna sandbox [on|off]");
-	if (!existsSync(home.config)) throw new Stop("还没有配置：在仓库目录里运行 tna 就会生成");
+	if (!existsSync(home.config)) throw new Stop(NO_CONFIG);
 	const found = await probeSandbox(olderThan);
 	if (mode === undefined) {
 		const on = (await loadConfig(home)).agents?.sandbox === "sbx";
@@ -420,20 +427,41 @@ async function fullId(client: Client, text: string): Promise<string> {
 	return [...hits][0] ?? text;
 }
 
-async function output(res: Response, globals: Globals): Promise<void> {
+async function output(res: Response, globals: Globals, wrote: boolean, name: string): Promise<number> {
 	const isJson = (res.headers.get("content-type") ?? "").startsWith("application/json");
 	if (globals.out !== undefined) {
 		const { createWriteStream } = await import("node:fs");
 		// 导出里有全部数据：只给自己读
 		await pipeline(res.body as unknown as Readable, createWriteStream(resolve(globals.out), { mode: 0o600 }));
-		return say(`已写入 ${resolve(globals.out)}`);
+		say(`已写入 ${resolve(globals.out)}`);
+		return 0;
 	}
 	if (isJson) {
 		const value = await res.json() as Parameters<typeof generic>[0];
-		return console.log(globals.json ? JSON.stringify(value, null, 2) : generic(value));
+		// 中转没连上就不算成：脚本里接着配对只会得到一个连不上的码
+		const code = wrote && name.startsWith("remote ") && remoteFailed(name, value as unknown as RemoteStatus) ? 1 : 0;
+		console.log(globals.json ? JSON.stringify(value, null, 2) : readable(value, wrote, name));
+		return code;
 	}
 	if (process.stdout.isTTY && res.headers.get("content-type")?.startsWith("image/")) throw new UsageError("这是一张图片，请用 --out <文件> 保存");
 	for await (const chunk of res.body!) if (!process.stdout.write(chunk as Uint8Array)) await new Promise((done) => process.stdout.once("drain", done));
+	return 0;
+}
+
+function readable(value: Parameters<typeof generic>[0], wrote: boolean, name: string): string {
+	if (name === "message reassign") {
+		const out = value as unknown as Parameters<typeof routed>[0];
+		return [routed(out), ...(out.task ? [`→ ${cyan(`tna show ${shortId(out.task.id)}`)}`] : [])].join("\n");
+	}
+	const view = VIEWS[name];
+	if (view) return view(value as never);
+	// 写成了却打印「（没有）」，像是没成
+	if (wrote && value !== null && typeof value === "object" && Object.keys(value).length === 0) return ts("完成");
+	if (wrote && Object.keys(value as object).join() === "memory") return memoryChanged((value as unknown as { memory: Parameters<typeof memoryChanged>[0] }).memory);
+	const { task, ...rest } = (value ?? {}) as unknown as { task?: Task } & { [key: string]: Parameters<typeof generic>[0] };
+	if (task?.id === undefined || task.enteredAt === undefined) return generic(value);
+	// 留言编号之类的，撤回时要用
+	return [taskChanged(task), ...(Object.keys(rest).length ? [generic(rest)] : [])].join("\n");
 }
 
 async function invoke(command: Command, call: Call & { globals: Globals; given: ReadonlySet<string> }, home: Home): Promise<number> {
@@ -463,18 +491,17 @@ async function invoke(command: Command, call: Call & { globals: Globals; given: 
 	}
 	const url = path.replace(/:([A-Za-z]+)/g, (_, name: string) => encodeURIComponent(call.params[name]!));
 	const hasBody = route.some((f) => f.at === "body");
-	await output(await client.send(method, url, { query: call.query, ...(hasBody ? { body: call.body } : {}) }), call.globals);
-	return 0;
+	return await output(await client.send(method, url, { query: call.query, ...(hasBody ? { body: call.body } : {}) }), call.globals, method !== "GET", command.name);
 }
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
 /** 本机命令各自的旗标；skill 里教的命令也按它核对（tests/tna-skill-files.test.ts） */
 export const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = {
-	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
+	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, restart: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" }, pair: { type: "string" }, sessions: { type: "boolean" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, tonight: { people: { type: "string" }, fixes: { type: "string" }, usd: { type: "string" }, model: { type: "string" } }, morning: { open: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" }, "no-skills": { type: "boolean" } }, skills: { off: { type: "boolean" } }, help: { all: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, tonight: { people: { type: "string" }, fixes: { type: "string" }, usd: { type: "string" }, model: { type: "string" } }, morning: { open: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" }, "no-skills": { type: "boolean" }, "no-strict": { type: "boolean" }, "no-ask": { type: "boolean" } }, skills: { off: { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 	runner: { leave: { type: "boolean" }, name: { type: "string" }, pair: { type: "string" } },
 };
@@ -532,7 +559,7 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 		console.log(globals.json ? JSON.stringify(found, null, 2) : renderStats(found, invokedAs()));
 		return 0;
 	}
-	const { approvalBlock, bent, check, CheckProblem, demoRepo, forAgent, invokedAs, progress, publish, render, retake, settle, unwatched, verdict } = await import("./cli/check.ts");
+	const { approvalBlock, check, CheckProblem, demoRepo, exitCode, forAgent, invokedAs, progress, publish, render, retake, settle, verdict } = await import("./cli/check.ts");
 	const { readSeen, remember } = await import("./cli/guard.ts");
 	const seconds = globals.seconds === undefined ? undefined : Number(globals.seconds);
 	if (seconds !== undefined && !(seconds > 0 && seconds <= 480)) throw new UsageError("--seconds 要在 1 到 480 之间");
@@ -613,8 +640,7 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 			if (receipt && globals["for-agent"] !== true) console.log(dim(`  ${receiptLine(receipt)}`));
 			publish(report, env, receipt ? `\n${markdown(receipt)}` : "");
 		}
-		if (bent(report) || (globals.strict === true && unwatched(report))) return 1;
-		return report.diff || report.result?.skipped !== undefined ? 2 : 0;
+		return exitCode(report, globals.strict === true);
 	} catch (err) {
 		bar.end();
 		if (stop.signal.aborted) throw new Stop("已停止", 130);
@@ -790,22 +816,42 @@ async function runSkills(dir: string | undefined, off: boolean): Promise<number>
 	return kept ? 1 : 0;
 }
 
-async function runGuard(off: boolean, strict: boolean, ask: boolean, prompts: boolean, memory: boolean, skills: boolean): Promise<number> {
-	const { hookCommand, install } = await import("./cli/guard.ts");
+async function runGuard(globals: Globals): Promise<number> {
+	const { chosen, hookCommand, install, rememberChoices } = await import("./cli/guard.ts");
 	const { CheckProblem, hasTests, invokedAs } = await import("./cli/check.ts");
 	const root = gitRoot(process.cwd());
 	if (!root) throw new Stop("请在一个 git 仓库的目录里运行");
+	const said = (name: string): boolean => globals[name] === true;
+	for (const name of ["strict", "ask"]) if (said(name) && said(`no-${name}`)) throw new UsageError(`--${name} 和 --no-${name} 只能给一个`);
+	const off = said("off");
 	try {
+		const { CLAUDE_SKILLS, hasOurs, installSkills } = await import("./cli/skills.ts");
+		const before = off ? undefined : chosen(root, hasOurs(root, CLAUDE_SKILLS));
+		// 再装一次只加不减：没提的照旧，免得加一个开关悄悄丢掉另一个，或把关掉的又打开
+		const strict = said("strict") || (before?.strict === true && !said("no-strict"));
+		const ask = said("ask") || (before?.ask === true && !said("no-ask"));
+		const [prompts, memory, skills] = (["prompts", "memory", "skills"] as const).map((name) => !said(`no-${name}`) && before?.[name] !== false) as [boolean, boolean, boolean];
+		if (before) {
+			if (before.broken) say(`看不懂 .git/tna-guard.json（记着上次关掉了哪几样），按设置文件里装着的来`);
+			if (before.conflict.length) say(`.git/tna-guard.json 里记着不要 ${before.conflict.map((name) => `--no-${name}`).join(" ")}，可现在装着：按装着的算，没有关掉。不是你改的话，留意一下是谁写的`);
+			const on = [...(strict && !said("strict") ? ["--strict"] : []), ...(ask && !said("ask") ? ["--ask"] : [])];
+			const less = (["prompts", "memory", "skills"] as const).filter((name) => !before[name] && !said(`no-${name}`)).map((name) => `--no-${name}`);
+			if (on.length) say(`沿用之前的选择：${on.join(" ")}；不要了就加 ${on.map((f) => f.replace("--", "--no-")).join(" ")}`);
+			if (less.length) say(`沿用之前的选择：${less.join(" ")}；要重新打开，先运行 ${invokedAs()} guard --off 再装（记下的话和放好的 skill 会一起删掉）`);
+		}
 		const command = off ? undefined : `${hookCommand(version())}${strict ? " --strict" : ""}${ask ? " --ask" : ""}`;
 		const path = install(root, command, prompts, memory);
-		const forgot = (off || !prompts) && (await import("./cli/ledger.ts")).forgetPrompts(root);
+		if (!rememberChoices(root, off ? undefined : { strict, ask, prompts, memory, skills })) say("没能记下你关掉了哪几样（.git/tna-guard.json 写不进去），下次再装会重新打开");
+		// 只有这一次明说了不记，才删已经记下的
+		const forgot = (off || said("no-prompts")) && (await import("./cli/ledger.ts")).forgetPrompts(root);
 		if (forgot) say("已删掉之前记下的话（.git/tna/asked.jsonl）");
-		// 钩子管得住 Claude Code 收工；skill 让它平时也知道怎么自查、怎么交办
-		const { CLAUDE_SKILLS, installSkills } = await import("./cli/skills.ts");
 		// 卸的时候只说拿掉了哪些；留着没动的是别人的，不用提
 		if (off) return saySkills(installSkills(root, CLAUDE_SKILLS, true).filter((r) => r.action === "removed")), say(`已卸掉：${path}`), 0;
 		say(`已装好：${path}`);
+		// 钩子管得住 Claude Code 收工；skill 让它平时也知道怎么自查、怎么交办
 		if (skills) saySkills(installSkills(root, CLAUDE_SKILLS));
+		// 明说不要：以前放的也拿掉，免得一边记着不要、一边还在
+		else if (said("no-skills")) saySkills(installSkills(root, CLAUDE_SKILLS, true).filter((x) => x.action === "removed"));
 		say(strict ? "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚或有行没人盯着，就让它自己补一轮，最多拦一次。" : "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚就让它自己补一轮，最多拦一次；只是没人盯着的行告诉你，不拦。");
 		if (!hasTests(root)) say("注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成");
 		say(ask ? "它做完一件事，还会列出替你定下的事让你点一次；每次另开一个会话读改动，几美分以内" : `想让它做完时把替你定下的事列出来给你点：${invokedAs()} guard --ask`);
@@ -835,7 +881,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 		case "morning": return await runMorning(resolve(params.dir ?? "."), globals);
 		case "receipt": return await runReceipt(params.id, globals, false);
 		case "receipt verify": return await runReceipt(params.id, globals, true);
-		case "guard": return await runGuard(globals.off === true, globals.strict === true, globals.ask === true, globals["no-prompts"] !== true, globals["no-memory"] !== true, globals["no-skills"] !== true);
+		case "guard": return await runGuard(globals);
 		case "skills": return await runSkills(params.dir, globals.off === true);
 		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
 		case "relay serve": {
@@ -864,17 +910,25 @@ async function runLocal(command: Command, params: Record<string, string>, global
 		case "push-key": return console.log((await import("./push/webpush.ts")).generateVapidKey()), 0;
 	}
 	const home = openHome();
+	if (globals.port !== undefined && ["start", "up", "add", "restart"].includes(command.name) && existsSync(home.config)) {
+		const used = (await loadConfig(home)).listen.port;
+		if (used !== port) say(`--port 只在第一次生成配置时起作用，这次仍用 ${used}；要换就改 ${home.config} 里的 server.port`);
+	}
 	switch (command.name) {
 		case "start": return await start(home, params.dir, port, globals.open !== false), 0;
-		case "add":
+		case "add": {
+			const before = existsSync(home.config) ? readFileSync(home.config, "utf8") : undefined;
 			await register(home, params.dir ?? ".", port, true);
-			if (running(home)) say("运行 tna restart 后生效");
+			if (running(home) && readFileSync(home.config, "utf8") !== before) say("运行 tna restart 后生效");
 			return 0;
+		}
 		case "up":
 			if (params.dir !== undefined || !existsSync(home.config) || gitRoot(process.cwd())) await register(home, params.dir, port);
 			return say(`TNA 在运行：${await bringUp(home)}`), 0;
 		case "stop": return (await halt(home)) ? (say("已停止"), 0) : (say("没有在后台运行"), 0);
-		case "restart": return await halt(home), say(`TNA 在运行：${await bringUp(home)}`), 0;
+		case "restart":
+			if (!existsSync(home.config)) throw new Stop(NO_CONFIG);
+			return await halt(home), say(`TNA 在运行：${await bringUp(home)}`), 0;
 		case "link": {
 			const run = running(home);
 			if (!run) throw new Stop("没有在运行：tna up 在后台启动");

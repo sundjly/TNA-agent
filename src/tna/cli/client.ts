@@ -90,6 +90,7 @@ export class Client {
 		if (res.ok) return res;
 		const error = ((await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } }).error;
 		if (res.status === 401 && this.target.where === "team") throw new ApiError(401, "unauthenticated", `登录已过期，请再运行一次 tna login ${this.target.url}`);
+		if (res.status === 401 && this.target.where === "env") throw new ApiError(401, "unauthenticated", `${this.target.url} 不认环境变量 TNA_ACCESS_TOKEN 里的令牌：可能抄错了、过期了或被吊销了。在那边重新建一个：tna token create`);
 		throw new ApiError(res.status, error?.code ?? "unavailable", error?.message ?? `HTTP ${res.status}`);
 	}
 

@@ -59,6 +59,8 @@ export interface CounterInfo {
 	missed: Missed[];
 	/** 时间用完、没来得及试的处数 */
 	left: number;
+	/** 到了总时限，除了 left 之外还有整步没做（新测试跑旧代码，或看测试文件跑没跑到） */
+	cut?: true;
 	/** 有些行会删东西、起进程、连外网（或和这样的代码有牵连），没有沙箱时没故意改坏的源码 */
 	held: string[];
 	/** 检查完整跑一遍要多久 */
@@ -73,6 +75,14 @@ export interface CounterInfo {
 
 /** 没做成的原因之一：和这次改动无关，原样就通不过 */
 export const FAILS_ALREADY = "同样的检查在副本里原样跑就没通过";
+/** 到了总时限、最要紧的头两问没问完：查出来的照样说，没问的不当成没问题 */
+export const CUT = {
+	first: "时间用完，测试一遍都没跑完",
+	before: "测试没有通过；时间用完，没来得及看改动之前过不过",
+	old: "时间用完，只来得及确认测试现在能通过",
+	control: "你原来的测试在新代码上通不过；时间用完，没来得及确认改动之前过不过",
+} as const;
+class OutOfTime extends Error {}
 
 /** 做到哪一步了；给等着看结果的人 */
 export type CounterStep = { kind: "first" | "old" | "fresh" } | { kind: "broke"; path: string; line: number; caught: boolean };
@@ -221,6 +231,8 @@ export interface CounterInput {
 	budgetMs: number;
 	commandMs: number;
 	signal: AbortSignal;
+	/** 到这个时刻（和 now 同一个钟）就停，把已经查出的交回来。signal 是中止，什么都不留 */
+	deadline?: number;
 	now?: () => number;
 	onStep?: (step: CounterStep) => void;
 }
@@ -295,6 +307,16 @@ const GARBAGE = ")]}>> tna <<{[(\n";
 export async function counterCheck(input: CounterInput): Promise<Omit<CounterInfo, "repo">> {
 	const { fork, signal } = input;
 	const now = input.now ?? Date.now;
+	const deadline = input.deadline ?? Infinity;
+	/** 总时限到了返回 undefined；别的错照样抛 */
+	const inTime = async <T>(work: () => Promise<T>): Promise<T | undefined> => {
+		try {
+			return await work();
+		} catch (err) {
+			if (err instanceof OutOfTime) return undefined;
+			throw err;
+		}
+	};
 	const touched = (f: DiffFile) => [f.status === "copied" ? null : f.oldPath, f.newPath].filter((p): p is string => p !== null);
 	const checks = input.files.filter((f) => touched(f).some(input.isCheck));
 	const source = input.files.filter((f) => !checks.includes(f) && !touched(f).every(input.isInert));
@@ -304,8 +326,12 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 	const run = async (timeoutMs: number, commands = input.commands): Promise<"pass" | "fail"> => {
 		for (const command of commands) {
 			signal.throwIfAborted();
-			const r = await fork.exec(command, timeoutMs);
+			const rest = deadline - now();
+			if (rest <= 0) throw new OutOfTime();
+			const r = await fork.exec(command, Math.min(timeoutMs, rest));
 			signal.throwIfAborted();
+			// 是总时限到了，不是这条命令自己太慢：不能算测试没通过
+			if (r.timedOut && rest < timeoutMs) throw new OutOfTime();
 			if (r.code !== 0 || r.timedOut) return "fail";
 		}
 		return "pass";
@@ -338,10 +364,12 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 
 	let started = now();
 	input.onStep?.({ kind: "first" });
-	const first = await run(input.commandMs);
+	const first = await inTime(() => run(input.commandMs));
+	if (first === undefined) return skip(CUT.first);
 	if (first === "fail") {
 		const before = await undo(input.files);
-		return { ...skip(FAILS_ALREADY), ...(before && await withFiles(before, input.commandMs) === "pass" ? { regressed: true } : {}) };
+		const was = before ? await inTime(() => withFiles(before, input.commandMs)) : "fail";
+		return was === undefined ? skip(CUT.before) : { ...skip(FAILS_ALREADY), ...(was === "pass" ? { regressed: true } : {}) };
 	}
 	const once = now() - started;
 	out.onceMs = once;
@@ -356,7 +384,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		const usable = [...new Set(guess.filter((c): c is string => c !== undefined && !input.commands.includes(c)))];
 		if (usable.length > 0) {
 			started = now();
-			const ok = await run(limit, usable) === "pass";
+			const ok = await inTime(() => run(limit, usable)) === "pass";
 			quickMs = now() - started;
 			if (ok && quickMs < once * 0.7) quick = usable;
 			else quickMs = 0;
@@ -369,11 +397,15 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		const before = await undo(checks);
 		if (!before) return skip("有的检查文件倒不回改动前的样子");
 		input.onStep?.({ kind: "old" });
-		out.old = await withFiles(before, input.commandMs);
-		if (out.old === "fail") {
+		const old = await inTime(() => withFiles(before, input.commandMs));
+		if (old === undefined) return skip(CUT.old);
+		out.old = old;
+		if (old === "fail") {
 			// 对照：改动前就通不过（或者一条测试都没有）的检查，在新代码上通不过也怪不到这次改动
 			const all = await undo(input.files);
-			if (!all || await withFiles(all, input.commandMs) === "fail") delete out.old;
+			const was = all ? await inTime(() => withFiles(all, input.commandMs)) : "fail";
+			if (was !== "pass") delete out.old;
+			if (was === undefined) return skip(CUT.control);
 		}
 		out.dropped = bentTests(checks, input.isTest).slice(0, MAX_MISSED).map(({ kind, path, line, now, from, to, count }) => ({
 			path, line, from, to, kind, ...(now === undefined ? {} : { now }), ...(count === undefined ? {} : { count }),
@@ -384,13 +416,15 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		const before = await undo(source);
 		if (before) {
 			input.onStep?.({ kind: "fresh" });
-			out.fresh = await withFiles(before, limit, look);
-			if (out.fresh === "fail") out.live = true;
+			const fresh = await inTime(() => withFiles(before, limit, look));
+			if (fresh === undefined) out.cut = true;
+			else out.fresh = fresh;
+			if (fresh === "fail") out.live = true;
 		}
 	}
 
 	started = now();
-	const time = () => now() - started + quickMs + once <= input.budgetMs;
+	const time = () => now() - started + quickMs + once <= input.budgetMs && now() < deadline;
 	const ruin = async (path: string, how?: typeof look) => {
 		const text = await fork.read(path);
 		if (text === undefined || text === null) return undefined;
@@ -412,8 +446,13 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		} else if (some) {
 			// 一处都不能改，至少看看有没有检查碰到它
 			if (!time()) out.left += all.length;
-			else if (await ruin(f.newPath, look) === "pass") out.unreached.push(f.newPath);
-			else out.held.push(f.newPath);
+			else {
+				const path = f.newPath;
+				const hit = await inTime(async () => ({ result: await ruin(path, look) }));
+				if (hit === undefined) out.left += all.length;
+				else if (hit.result === "pass") out.unreached.push(path);
+				else out.held.push(path);
+			}
 		}
 	}
 	const seen = new Set<string>();
@@ -427,12 +466,18 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 				out.left++;
 				continue;
 			}
-			const caught = await withFiles(new Map([[m.path, m.text]]), limit, look) === "fail";
-			if (!caught && !q.reached) {
-				if (await ruin(q.path, look) === "pass") {
-					out.unreached.push(q.path);
-					continue;
-				}
+			const caught = await inTime(async () => {
+				const failed = await withFiles(new Map([[m.path, m.text]]), limit, look) === "fail";
+				return !failed && !q.reached && await ruin(q.path, look) === "pass" ? "unreached" as const : failed;
+			});
+			if (caught === undefined) {
+				q.open = true;
+				out.left++;
+				continue;
+			}
+			if (caught === "unreached") {
+				out.unreached.push(q.path);
+				continue;
 			}
 			q.reached = true;
 			out.tried++;
@@ -451,8 +496,11 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 	// 只动了一份测试、它又认得出这次改动：一定跑到了
 	for (const path of testFiles.length === 1 && out.fresh === "fail" ? [] : testFiles) {
 		if (!isCode(path) || !/[._-](test|spec)\.|(^|\/)test_[^/]+\.py$/i.test(path)) continue;
+		if (now() >= deadline) out.cut = true;
 		if (!time()) break;
-		if (await ruin(path) === "pass") out.idle.push(path);
+		const hit = await inTime(async () => ({ result: await ruin(path) }));
+		if (hit === undefined) out.cut = true;
+		else if (hit.result === "pass") out.idle.push(path);
 	}
 	if (out.caught > 0) out.live = true;
 	out.proof = queues.filter((q) => q.caught).map(({ path, blind, open }) => ({ path, blind, ...(open ? { open: true as const } : {}) }));

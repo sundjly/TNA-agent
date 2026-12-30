@@ -307,7 +307,8 @@ export class Gate {
 
 	/** 已登录的浏览器替本机命令行要一个一次性 code。会话是同一份：续期与退出都跟着浏览器走 */
 	grantCli(caller: Caller, challenge: string): string {
-		if (this.config.mode !== "production" || caller.via !== "cookie") throw new HttpError(403, "forbidden", "要在浏览器里登录之后才能授权命令行");
+		if (this.config.mode !== "production") throw new HttpError(403, "forbidden", "这个服务端是 demo 登录，不能从浏览器授权命令行：在运行 TNA 的电脑上运行 tna device pair，再用 tna login <地址> --pair <配对码>");
+		if (caller.via !== "cookie") throw new HttpError(403, "forbidden", "要在浏览器里登录之后才能授权命令行");
 		const now = Date.now();
 		for (const [code, g] of this.#cliGrants) if (g.exp <= now) this.#cliGrants.delete(code);
 		if (this.#cliGrants.size >= 1000) throw new HttpError(503, "unavailable", "会话数已达上限，请稍后重试");

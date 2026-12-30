@@ -915,7 +915,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url, "http://fixture");
-		if (url.pathname === "/auth/config") return reply(res, 200, { oidc });
+		if (url.pathname === "/auth/config") return reply(res, 200, { oidc, mode });
 		if (url.pathname === "/auth/oidc/login" && oidc) {
 			log.push({ method: "GET", path: url.pathname, query: url.searchParams });
 			res.writeHead(303, { location: hooks.login ?? `/${url.searchParams.get("return")}`, "set-cookie": `tna_session=${session}.lin; Path=/; HttpOnly; SameSite=Strict` }).end();
