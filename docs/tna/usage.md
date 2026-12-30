@@ -57,7 +57,7 @@ tna --version
 
 本文后面都写 `tna`；没有全局安装时，把 `tna` 换成 `npx tna-cli`。
 
-- **桌面应用**（实验）：安装包在 [Releases](https://github.com/sundjly/perimeter-agent/releases)，自带 Node.js，见[桌面应用与手机应用](apps.md)。
+- **桌面应用**（实验）：安装包在 [Releases](https://github.com/sundjly/TNA-agent/releases)，自带 Node.js，见[桌面应用与手机应用](apps.md)。
 - **从源码运行**：见[第 9 节](#9-从源码运行)。
 - **语言**：命令行跟随系统语言，`TNA_LANG=zh` 或 `TNA_LANG=en` 可以指定。网页在设置里切换。
 - **数据放在哪**：全部在 `~/.tna`，用环境变量 `TNA_HOME` 换地方。清单见[第 8 节](#8-文件和环境变量)。
@@ -196,7 +196,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/perimeter-agent@v1.0.0-rc.2
+      - uses: sundjly/TNA-agent@v1.0.0-rc.2
 ```
 
 结果标在改动的那几行上，也写进任务摘要。测试被动了手脚时缺省只标出来，不让流水线失败；测试没能跑起来（退出码 2）时这一步仍然失败。
@@ -541,7 +541,7 @@ tna runner https://tna.example.com --pair <配对码>
 ## 9. 从源码运行
 
 ```bash
-git clone https://github.com/sundjly/perimeter-agent.git && cd perimeter-agent
+git clone https://github.com/sundjly/TNA-agent.git && cd TNA-agent
 ```
 
 ```bash

@@ -14,8 +14,8 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/sundjly/perimeter-agent/apps/desktop/core"
-	"github.com/sundjly/perimeter-agent/apps/desktop/links"
+	"github.com/sundjly/TNA-agent/apps/desktop/core"
+	"github.com/sundjly/TNA-agent/apps/desktop/links"
 )
 
 // 页面和外壳之间有两条通道，信任程度不一样：

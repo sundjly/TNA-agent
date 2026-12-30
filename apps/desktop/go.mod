@@ -1,4 +1,4 @@
-module github.com/sundjly/perimeter-agent/apps/desktop
+module github.com/sundjly/TNA-agent/apps/desktop
 
 go 1.27.5
 

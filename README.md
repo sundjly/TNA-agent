@@ -1,8 +1,20 @@
 ![TNA logo: a crescent ring, a check mark inside it, and one orange dot in the gap](docs/images/logo.svg)
 
-# TNA — while you sleep, strangers use your product. By morning, what tripped them up is fixed
+# TNA — the task-native agent system, built for the agents that are coming
 
 [简体中文](README.zh-CN.md) · [Usage guide](docs/tna/usage.en.md) · [Reference](docs/tna/README.en.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)
+
+TNA stands for Task-Native Agent. You hand a whole task to an agent and accept the result on evidence, without watching in between.
+
+Agents will keep getting more capable, more of them will run at once, and today's best one will be replaced next year. Your attention won't grow, and one question won't go away: it says it's done, so why believe it? So TNA doesn't try to be a smarter agent. It is the layer around agents, and it looks after three things:
+
+- **Tasks, not sessions.** Before work starts, you confirm a short contract that spells out what "done" means. The contract, evidence and feedback belong to the task, not to any one agent, so the agent underneath can be swapped at any time.
+- **Evidence, not self-report.** The agent that did the work doesn't grade it. TNA runs the checks itself, puts the checks to the test, and has a different model verify the result.
+- **Attention has a budget.** You're called only for decisions that are yours. Irreversible actions always wait for a person. All other autonomy is granted per task type and repository, by you, and can be taken back.
+
+It works with the Claude Code, Codex and OpenCode you're already signed in to, or with the built-in pi. [Why it's built this way](#built-for-the-agents-that-are-coming). The next three sections are the three ways in.
+
+## While you sleep, strangers use your product. By morning, what tripped them up is fixed
 
 Before bed, in your repository:
 
@@ -72,7 +84,7 @@ The real thing finds your installed agents, recognizes your test command and ope
 
 ![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
-[Getting started and docs](#getting-started-and-documentation) · [How the night goes](#how-the-night-goes) · [Checking the checks](#checking-the-checks) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams) · [Experimental](#experimental-desktop-phone-and-relay)
+[Getting started and docs](#getting-started-and-documentation) · [How the night goes](#how-the-night-goes) · [Checking the checks](#checking-the-checks) · [Built for the agents that are coming](#built-for-the-agents-that-are-coming) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams) · [Experimental](#experimental-desktop-phone-and-relay)
 
 ## How the night goes
 
@@ -172,10 +184,25 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/perimeter-agent@v1.0.0-rc.2
+      - uses: sundjly/TNA-agent@v1.0.0-rc.2
 ```
 
 Findings show up on the changed lines and in the job summary. Add `with: { fail: true }` to fail the job when tests were bent.
+
+## Built for the agents that are coming
+
+TNA doesn't bet on which agent wins. It bets on what changes as agents get more capable, and what doesn't.
+
+| What changes | What TNA does about it |
+|---|---|
+| **Agents get replaced** | The contract, evidence, feedback and memory aren't tied to any one agent. Claude Code, Codex, OpenCode and the built-in pi follow the same policy and write to the same audit log, and a half-finished task can move between them. New agents connect over ACP |
+| **Agents write their own tests and report that they pass** | The more capable the agent, the more the check has to come from someone else. TNA runs what a machine can check, then [checks the checks](#checking-the-checks), then has a different model verify the result. What nobody verified is stated plainly |
+| **More agents run than anyone can watch** | The scarce thing is human attention. There is one headline number, VOAH: accepted requirements with no escaped defect for 14 days, per hour of human attention. Each person has a daily limit on interruptions |
+| **More can be left to agents** | Autonomy is granted per task type and repository, each grant by a named person, and can be withdrawn. The system can only propose a grant, agents and verifiers can't raise their own, and irreversible actions always wait for a person |
+| **TNA's users will be agents too** | Every endpoint has a command, a test fails if one is missing, and every command takes `--json`. `tna check --for-agent` writes its verdict so it can be handed straight to an agent, and MCP and skills let other agents hand work to TNA. An agent acting for a person can delegate, comment, answer a choice and ask for changes. It can't confirm a contract, accept, or grant autonomy. This repository's own rules are written for agents to read: [AGENTS.md](AGENTS.md) (Chinese) |
+| **What agents read will carry instructions** | A memory with no source isn't stored, an agent's own inference doesn't go straight into long-term memory, and outside content is treated as data, never as instructions. Even if a planted instruction is followed, every tool call still goes through the policy first: reading credentials and editing CI config are denied, and irreversible actions wait for a person |
+
+These are bets, not results. What they cost is listed under [Design](#design) below, and what has and hasn't been measured is in the [PRD coverage](docs/tna/prd-coverage.md) (Chinese). Another agent completing a delegation through skills alone, without MCP, hasn't been tested yet.
 
 ## Design
 
@@ -214,7 +241,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 | Usage data | None sent | [Minimal by default](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md), can be turned off | [Optional](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx), can be turned off |
 | Where agents run | Your computer, or one server for a team | [Any machine you connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | [Your computer, SSH hosts, servers or cloud VMs](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
 
-Checked on 23 December 2026 against each project's own documentation. Both ship quickly, so follow the links for the current state, and [tell us](https://github.com/sundjly/perimeter-agent/issues) if a row is wrong.
+Checked on 23 December 2026 against each project's own documentation. Both ship quickly, so follow the links for the current state, and [tell us](https://github.com/sundjly/TNA-agent/issues) if a row is wrong.
 
 **Choose T3 Code** if you like to steer agents turn by turn, or want a hosted relay you only have to sign in to. With TNA you deploy your own, and that relay is still experimental.
 
@@ -324,7 +351,7 @@ The headline metric is VOAH: accepted requirements with no escaped defect for 14
 
 ## Experimental: desktop, phone and relay
 
-These three are built but haven't been used under real conditions yet. The command line and the local web page above don't depend on any of them. Try them if you like, and [tell us](https://github.com/sundjly/perimeter-agent/issues) what breaks.
+These three are built but haven't been used under real conditions yet. The command line and the local web page above don't depend on any of them. Try them if you like, and [tell us](https://github.com/sundjly/TNA-agent/issues) what breaks.
 
 | | Where it stands |
 |---|---|
@@ -334,7 +361,7 @@ These three are built but haven't been used under real conditions yet. The comma
 
 ![The phone app: inbox, approving a command, confirming a contract, and work saved while offline](docs/images/phone.webp)
 
-**Desktop** (macOS, Windows, Linux): when the apps build for a version, its installers are attached to that version under [Releases](https://github.com/sundjly/perimeter-agent/releases). If they aren't there, that version's build didn't finish. The app includes its own runtime. Agents keep working after you close the window, and a badge and a notification tell you when something needs you. On Windows, local agents run in WSL.
+**Desktop** (macOS, Windows, Linux): when the apps build for a version, its installers are attached to that version under [Releases](https://github.com/sundjly/TNA-agent/releases). If they aren't there, that version's build didn't finish. The app includes its own runtime. Agents keep working after you close the window, and a badge and a notification tell you when something needs you. On Windows, local agents run in WSL.
 
 **From anywhere**: `tna relay deploy` puts a relay in your own Cloudflare account; the free plan is enough. Your computer dials out to it, so there are no ports to open. Phones connect directly when they can and switch to the relay when they can't. The relay only carries ciphertext. [How it works](docs/tna/relay.en.md).
 

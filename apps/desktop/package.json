@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Hand work to your coding agents and review the evidence",
   "author": "TNA contributors",
-  "homepage": "https://github.com/sundjly/perimeter-agent",
+  "homepage": "https://github.com/sundjly/TNA-agent",
   "license": "Apache-2.0",
   "scripts": {
     "start": "node scripts/prepare.js && go run .",

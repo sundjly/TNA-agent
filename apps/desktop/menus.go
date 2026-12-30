@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/sundjly/perimeter-agent/apps/desktop/core"
+	"github.com/sundjly/TNA-agent/apps/desktop/core"
 )
 
 // 菜单和托盘由一个协程照着当前状态重画：谁觉得该变了就敲它一下，敲得再密也只按最新的状态画。

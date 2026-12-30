@@ -19,7 +19,7 @@
    ```
 
 2. **登记可信发布者。** npmjs.com → 包的 Settings → Trusted Publisher → GitHub Actions，填仓库、工作流 `release.yml`、环境 `npm`。之后的发布不需要任何令牌，并自动带来源证明。
-3. **仓库改名（可选）。** 产品叫 TNA，仓库仍是 `sundjly/perimeter-agent`。在 GitHub 的 Settings → General 里改名后旧地址会自动跳转；之后把 `package.json` 里的 `homepage`、`repository`、`bugs` 换成新地址，并在可信发布者里同步仓库名。
+3. **仓库改名之后。** 仓库已经从 `sundjly/perimeter-agent` 改名为 `sundjly/TNA-agent`，旧地址由 GitHub 自动跳转。`package.json` 里的 `homepage`、`repository`、`bugs` 已经换成新地址。可信发布者里登记的仓库名要手动改成新名字：npm 拿发布时的仓库名去比，对不上就拒绝发布。
 4. **建 GitHub 环境 `npm`**，按需要加审批人：发布会停在这里等人点头。
 
 首发用 `1.0.0-rc.1`。发完再推 `v1.0.0-rc.1` 标签：npm 那一步看到版本已存在会跳过，镜像和 GitHub Release 照常出。登记好可信发布者之后，`v1.0.0` 起就只要推标签。

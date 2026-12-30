@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sundjly/perimeter-agent/apps/desktop/links"
-	"github.com/sundjly/perimeter-agent/apps/desktop/tunnel"
+	"github.com/sundjly/TNA-agent/apps/desktop/links"
+	"github.com/sundjly/TNA-agent/apps/desktop/tunnel"
 )
 
 const (

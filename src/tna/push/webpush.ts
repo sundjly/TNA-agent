@@ -21,7 +21,7 @@ export function vapidFrom(privateKey: string, subject: string): Vapid {
 export function localVapid(store: { meta(key: string): string | undefined; setMeta(key: string, value: string): void }): Vapid {
 	let key = store.meta("vapid");
 	if (!key) store.setMeta("vapid", key = generateVapidKey());
-	return vapidFrom(key, "https://github.com/sundjly/perimeter-agent");
+	return vapidFrom(key, "https://github.com/sundjly/TNA-agent");
 }
 
 export function generateVapidKey(): string {

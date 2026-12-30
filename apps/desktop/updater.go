@@ -13,7 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/sundjly/perimeter-agent/apps/desktop/core"
+	"github.com/sundjly/TNA-agent/apps/desktop/core"
 )
 
 // 自动更新：从 GitHub 发布页下载，核对签名后换掉自己，重启前先停好本机服务。
@@ -25,7 +25,7 @@ import (
 //     所以先问人，点了「更新并重启」才停服务、下载、换文件、重启；不在服务还跑着的时候换。
 
 const (
-	repo       = "sundjly/perimeter-agent"
+	repo       = "sundjly/TNA-agent"
 	checkEvery = 6 * time.Hour
 )
 
