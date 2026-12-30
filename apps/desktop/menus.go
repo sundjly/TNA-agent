@@ -163,7 +163,7 @@ func drawMenus() {
 		list = append(list, &mygo.MenuItem{Label: core.T("断开 {0}", s.Name), Click: click(func() { forget(s) })})
 	}
 	menu = append(menu, &mygo.MenuItem{Label: core.T("服务器"), Submenu: list}, &mygo.MenuItem{Label: core.T("窗口"), Role: mygo.RoleWindowMenu})
-	help := one(&mygo.MenuItem{Label: core.T("使用说明"), Click: click(func() { _ = mygo.Shell.OpenExternal(docs) })}, &mygo.MenuItem{Label: core.T("查看日志"), Click: click(openLog)})
+	help := one(&mygo.MenuItem{Label: core.T("使用说明"), Click: click(func() { _ = openExternal(docs) })}, &mygo.MenuItem{Label: core.T("查看日志"), Click: click(openLog)})
 	if !mac {
 		help = append(help, check(), aboutItem)
 	}

@@ -188,7 +188,7 @@ func newServerWindow(server core.Server) *serverWindow {
 	})
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		if openable(req.URL) {
-			go mygo.Shell.OpenExternal(req.URL)
+			go openExternal(req.URL)
 		}
 		return nil
 	})
@@ -198,7 +198,7 @@ func newServerWindow(server core.Server) *serverWindow {
 		}
 		e.PreventDefault()
 		if openable(e.URL) {
-			go mygo.Shell.OpenExternal(e.URL)
+			go openExternal(e.URL)
 		}
 	})
 	page.OnDidNavigate(func(url string) {

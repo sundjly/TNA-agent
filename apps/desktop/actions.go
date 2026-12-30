@@ -320,7 +320,7 @@ func openLink(link string) {
 	connectTo(link, askTarget)
 }
 
-func openLog() { _ = mygo.Shell.OpenPath(logFile()) }
+func openLog() { _ = openPath(logFile()) }
 
 // page 去最近用的那个窗口的某个页面。
 func page(hash string) func() {

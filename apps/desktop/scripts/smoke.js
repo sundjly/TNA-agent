@@ -200,6 +200,20 @@ if (packaged) {
 			const { url } = await until("本机服务启动", () => existsSync(join(mine, "run.json")) && JSON.parse(readFileSync(join(mine, "run.json"), "utf8")), 90_000);
 			assert.equal((await fetch(`${url}/auth/config`)).status, 200);
 		}
+		if (sandboxed) {
+			step("页面沙箱开着：页面进程是包在 bwrap 里跑的");
+			// 开着沙箱时，网页引擎把页面进程交给 bwrap 去起：应用的子进程里看得到它
+			const wrapped = () => spawnSync("ps", ["-eo", "ppid=,args="], { encoding: "utf8" }).stdout.split("\n").some((line) => {
+				const [, parent, command] = /^\s*(\d+)\s+(.*)$/.exec(line) ?? [];
+				return Number(parent) === running.pid && /(^|\/)bwrap .*WebKitWebProcess/.test(command);
+			});
+			try {
+				await until("包在 bwrap 里的页面进程", wrapped, 30_000);
+			} catch (err) {
+				const log = existsSync(join(profile, "tna.log")) ? readFileSync(join(profile, "tna.log"), "utf8") : "";
+				throw new Error(/web sandbox off/.test(log) ? "应用是关着页面沙箱跑的：.deb 带的 AppArmor 授权没生效" : err.message);
+			}
+		}
 		step("第二次启动：把链接交给第一个就退出");
 		assert.equal(await within("第二次启动退出", launch("tna://open?to=%23%2Fpolicy").exited), 0);
 		assert.equal(running.exitCode, null, "第一个还在");
@@ -208,11 +222,6 @@ if (packaged) {
 		await within("退出", running.exited);
 		running = undefined;
 		if (POSIX) assert.equal(existsSync(join(mine, "run.json")), false, "本机服务已停");
-		if (sandboxed) {
-			step("页面沙箱开着：没有退到关掉沙箱那条路上");
-			const log = existsSync(join(profile, "tna.log")) ? readFileSync(join(profile, "tna.log"), "utf8") : "";
-			assert.doesNotMatch(log, /web sandbox off/, "应用是关着页面沙箱跑的：.deb 带的 AppArmor 授权没生效");
-		}
 		console.log("安装包走通了");
 	} catch (err) {
 		console.error(err);

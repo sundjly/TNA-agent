@@ -223,7 +223,7 @@ func (u *updater) watch() {
 	}()
 }
 
-func download() { _ = mygo.Shell.OpenExternal("https://github.com/" + repo + "/releases/latest") }
+func download() { _ = openExternal("https://github.com/" + repo + "/releases/latest") }
 
 // updateChanged：有新版本了提醒一次；同一个要手动下载的版本不反复提。
 func updateChanged(state updateState) {

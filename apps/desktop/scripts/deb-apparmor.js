@@ -9,11 +9,10 @@
  *   DEBIAN/conffiles             它是配置文件，升级时不覆盖人改过的
  *   DEBIAN/postinst              装完当场装载，不用等重启
  *
- * 用法：node scripts/deb-apparmor.js [out 目录]。没有 .deb 时什么都不做（macOS、Windows 上）。
+ * 用法：node scripts/deb-apparmor.js [out 目录]。没有 Linux 的构建产物时什么都不做（macOS、Windows 上）；有却找不到 .deb 算失败。
  */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,15 +37,18 @@ export function addProfile(deb, profile = join(here, "linux/tna-desktop.apparmor
 		chmodSync(dir, 0o755);
 		const text = readFileSync(profile);
 		mkdirSync(join(dir, PROFILE, ".."), { recursive: true, mode: 0o755 });
-		writeFileSync(join(dir, PROFILE), text, { mode: 0o644 });
+		writeFileSync(join(dir, PROFILE), text);
+		// 权限写死，不跟着打包那台机器的 umask 走
+		chmodSync(join(dir, PROFILE), 0o644);
 		chmodSync(join(dir, "etc"), 0o755);
 		chmodSync(join(dir, "etc/apparmor.d"), 0o755);
+		// 配置文件只进 conffiles，不进 md5sums：人改过它不算包坏了
 		appendFileSync(join(dir, "DEBIAN/conffiles"), `/${PROFILE}\n`);
-		appendFileSync(join(dir, "DEBIAN/md5sums"), `${createHash("md5").update(text).digest("hex")}  ${PROFILE}\n`);
+		chmodSync(join(dir, "DEBIAN/conffiles"), 0o644);
 		const postinst = join(dir, "DEBIAN/postinst");
-		// MyGo 以后要是自己也写 postinst：接在它后面，不顶掉
-		if (existsSync(postinst)) appendFileSync(postinst, POSTINST.split("\n").slice(2).join("\n"));
-		else writeFileSync(postinst, POSTINST);
+		// MyGo 以后要是自己也写 postinst：两份怎么合得人来看，不在这里瞎接
+		if (existsSync(postinst)) throw new Error("包里已经有 postinst 了：要把装载 AppArmor 授权那几行合进去");
+		writeFileSync(postinst, POSTINST);
 		chmodSync(postinst, 0o755);
 		// 压缩方式和 MyGo 打的一样（gzip），老一点的 dpkg 也拆得开
 		execFileSync("dpkg-deb", ["--root-owner-group", "-Zgzip", "-b", dir, deb], { stdio: ["ignore", "ignore", "inherit"] });
@@ -56,15 +58,17 @@ export function addProfile(deb, profile = join(here, "linux/tna-desktop.apparmor
 	}
 }
 
-/** out 目录下各平台打出来的 .deb */
+/** out 目录下各平台打出来的 .deb。打了 Linux 的包却一个 .deb 都没有，是出错了，不是没事可做 */
 export function debsIn(out) {
 	if (!existsSync(out)) return [];
-	return readdirSync(out, { withFileTypes: true })
-		.filter((entry) => entry.isDirectory() && entry.name.startsWith("linux-"))
-		.flatMap((entry) => readdirSync(join(out, entry.name)).filter((name) => name.endsWith(".deb")).map((name) => join(out, entry.name, name)));
+	const linux = readdirSync(out, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name.startsWith("linux-"));
+	const debs = linux.flatMap((entry) => readdirSync(join(out, entry.name)).filter((name) => name.endsWith(".deb")).map((name) => join(out, entry.name, name)));
+	if (linux.length && !debs.length) throw new Error(`${out} 里有 Linux 的构建产物，却没有 .deb`);
+	return debs;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// 路径里有符号链接时两边写法不一样，都化成真实路径再比
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
 	const debs = debsIn(resolve(process.argv[2] ?? join(here, "out")));
 	for (const deb of debs) {
 		try {

@@ -60,7 +60,7 @@ cd apps/desktop && go tool mygo keygen -o .
 
 `go tool mygo build` 在 `apps/desktop/out/<系统>-<架构>/` 下出包，`apps/desktop/scripts/collect.js` 把要发的收到 `out/release/`：安装包、更新包和更新清单。预发布版的 `.deb` 文件名里有 `~`，GitHub 会把它改掉，所以收的时候就换成 `-`。
 
-两步之间还有一步 `apps/desktop/scripts/deb-apparmor.js`：给 `.deb` 补上 `/etc/apparmor.d/tna-desktop`（内容在 `apps/desktop/linux/tna-desktop.apparmor`）和装完当场装载它的 `postinst`。MyGo 打的 `.deb` 里放不了 `/etc` 下的文件；少了这一份，Ubuntu 24.04 起页面沙箱建不起来，应用只能关着沙箱跑。`npm run dist` 和 CI 都带着这一步，手动只跑 `go tool mygo build` 的话要自己补上。
+两步之间还有一步 `apps/desktop/scripts/deb-apparmor.js`：给 `.deb` 补上 `/etc/apparmor.d/tna-desktop`（内容在 `apps/desktop/linux/tna-desktop.apparmor`）和装完当场装载它的 `postinst`。MyGo 打的 `.deb` 里放不了 `/etc` 下的文件；少了这一份，Ubuntu 24.04 起页面沙箱建不起来，应用只能关着沙箱跑。`npm run dist` 和 CI 都带着这一步，手动只跑 `go tool mygo build` 的话要自己补上。这份授权只放开「建用户命名空间」一项，不限制别的；应用启动的本机服务和 agent 跟着也有这一项，和 Ubuntu 23.10 以前任何程序都有的一样。CI 在 Ubuntu 24.04 上装这个 `.deb`，核对页面进程确实是包在 `bwrap` 里跑的。
 
 ## 每次发布
 

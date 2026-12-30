@@ -157,11 +157,6 @@ func locate() {
 	}
 }
 
-// needsSandboxOff：人没有自己设过开关、而沙箱又做不成时，要关掉页面沙箱。
-func needsSandboxOff(env func(string) string, works func() bool) bool {
-	return env(sandboxOff) == "" && !works()
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if value != "" {
@@ -289,7 +284,7 @@ func start(launchLink string) {
 	env := core.LoginEnv(exe, core.EnvMap(os.Environ()), runtime.GOOS)
 	env["TNA_LANG"] = core.Locale()
 	// 页面沙箱的开关只管这个应用自己，不传给本机服务和它启动的 agent
-	if os.Getenv(sandboxNote) != "" {
+	if webSandboxOff {
 		logLine("web sandbox off: this system does not let bwrap create a user namespace (docs/tna/apps.md)")
 		delete(env, sandboxOff)
 		delete(env, sandboxNote)
