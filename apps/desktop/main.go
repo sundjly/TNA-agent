@@ -249,14 +249,26 @@ func main() {
 					app.Exit(1)
 				}
 			}()
-			start(linkIn(os.Args[1:]))
+			launchLink := linkIn(os.Args[1:])
+			start(launchLink)
 			early.Lock()
 			early.ready = true
 			pending := early.links
 			early.links = nil
 			early.Unlock()
+			// 链接可能要等人答话，所以放在启动做完之后。带着链接启动、人又没答应：和平常打开一样
+			if launchLink != "" && !openLink(launchLink) && !startedHidden() {
+				if w := current(); w != nil {
+					w.show()
+				}
+			}
+			// 同一条链接常常从命令行参数和系统的打开事件各来一次：等人答完话再处理第二次，就会再问一遍
+			seen := []string{launchLink}
 			for _, link := range pending {
-				openLink(link)
+				if !slices.Contains(seen, link) {
+					seen = append(seen, link)
+					openLink(link)
+				}
 			}
 		}()
 	})
@@ -264,6 +276,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// startedHidden：开机自启、或者带着 --hidden 启动的，不主动开窗口。
+func startedHidden() bool {
+	return slices.Contains(os.Args[1:], "--hidden") || mygo.App.WasOpenedAtLogin()
 }
 
 func start(launchLink string) {
@@ -328,7 +345,7 @@ func start(launchLink string) {
 	}
 	rebuildMenus()
 
-	hidden := slices.Contains(os.Args[1:], "--hidden") || app.WasOpenedAtLogin()
+	hidden := startedHidden()
 	// 每台连着的服务器都在后台开着，有事才能提醒
 	servers := store.Get().Servers
 	for _, s := range servers {
@@ -339,9 +356,8 @@ func start(launchLink string) {
 	if (err == nil && state.Configured) || len(servers) == 0 {
 		serverWindowFor(localID)
 	}
-	if launchLink != "" {
-		openLink(launchLink)
-	} else if !hidden {
+	// 带着链接启动的先不开窗口：链接要去哪个窗口、人答不答应，等 start 回去之后才知道
+	if launchLink == "" && !hidden {
 		if w := current(); w != nil {
 			w.show()
 		}

@@ -17,7 +17,7 @@ When the apps build for a version, its installers are attached to that version u
 - The first time you open it, it finds your installed agents and asks you to pick a repository. After that it goes straight to the inbox. Drag a folder into the window to register another repository.
 - Agents keep working after you close the window. While a task is running, it keeps the computer from sleeping. The badge is the number of items waiting for you.
 - It shares `~/.tna` with the `tna` command: tasks created on the command line show up in the app too. From the app you can install the `tna` command into your terminal.
-- You can connect more servers (your team's, or another computer). Each gets its own window, and sign-ins aren't shared between them.
+- You can connect more servers (your team's, or another computer). Each gets its own window, and sign-ins aren't shared between them. Clicking a `tna://pair` pairing link on a web page or in a document connects too, but the app asks you first: before it connects to a server it hasn't connected to, it shows you the address and the name the link gives it, and it also asks before it takes a server you've already connected to its pairing page with a code from a link. Cancel if you didn't mean to connect.
 - The app tells you when there's a new version. On macOS and as an AppImage it downloads in the background and asks whether to restart into it. On Windows, and on Linux when unpacked into a folder, updating replaces files the local TNA is using, so it stops the server, downloads and restarts only after you click "Update and restart". An app installed from the `.deb` can't replace itself, so it tells you to download the new installer.
 
 ## Phone app

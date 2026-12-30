@@ -1,5 +1,5 @@
 /**
- * 真的把应用打开走一遍：向导 → 选仓库 → 自动登录 → 交办到验收 → 关窗后服务还在 → 深链 → 配对连上第二台 → 断线重连 → 退出时收干净 → 再打开都还在。
+ * 真的把应用打开走一遍：向导 → 选仓库 → 自动登录 → 交办到验收 → 关窗后服务还在 → 深链 → 别处点来的配对链接先问人 → 配对连上第二台 → 断线重连 → 退出时收干净 → 再打开都还在。
  *
  * 用法：node scripts/smoke.js [--shots 目录] [--packaged 装好的可执行文件]
  * 先跑过 scripts/prepare.js。脚本自己编译一份带 automation 标签的应用（automation.go），
@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -91,6 +92,8 @@ const homeDir = join(dir, "home");
 mkdirSync(homeDir);
 writeFileSync(join(homeDir, ".bash_profile"), `export PATH="${bin}:$PATH"\n`);
 const pick = join(dir, "pick");
+// 深链的确认框也点不了：要点的按钮名写进这个文件（没写就是取消），问过的话记在旁边的 .asked 里
+const answer = join(dir, "answer");
 // 三个系统上都是 Unix 套接字
 const socket = join(dir, "app.sock");
 const profile = join(dir, "profile");
@@ -100,7 +103,7 @@ const environment = (home) => ({
 	...(packaged ? {} : {
 		// 和装好的应用一样：服务器的网页调不了外壳
 		MYGO_ENV: "production", MYGO_AUTOMATION: socket, MYGO_AUTOMATION_SESSION: `smoke-${process.pid}`,
-		TNA_SERVER_DIR: server, TNA_SMOKE_PICK: pick, ...(POSIX ? { TNA_NODE: bundledNode } : {}),
+		TNA_SERVER_DIR: server, TNA_SMOKE_PICK: pick, TNA_SMOKE_ANSWER: answer, ...(POSIX ? { TNA_NODE: bundledNode } : {}),
 	}),
 });
 /** 命令行用的也是应用自带的那个 Node */
@@ -147,6 +150,13 @@ const open = async (...extra) => {
 	await until("应用起来", () => attempt("open", "--socket", socket) !== undefined, 60_000);
 	return until("第一个窗口", () => windowsNow()[0], 60_000);
 };
+/** 像系统那样把一条 tna:// 链接递给开着的应用：再启动一次，它交给第一个就退出 */
+const hand = (link) => assert.equal(spawnSync(app, [`--user-data-dir=${profile}`, link], { env: environment(mine), timeout: 30_000 }).status, 0, "第二次启动把链接交给第一个就退出");
+/** 深链的确认框到现在问过的话 */
+const asked = () => (existsSync(`${answer}.asked`) ? readFileSync(`${answer}.asked`, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
+const savedServers = () => (existsSync(join(profile, "settings.json")) ? JSON.parse(readFileSync(join(profile, "settings.json"), "utf8")).servers ?? [] : []);
+/** 等一会儿再看：用来确认「什么都没发生」 */
+const settle = () => new Promise((r) => setTimeout(r, 2000));
 const quit = async () => {
 	// macOS 的退出在应用菜单里
 	auto("menu", ...(process.platform === "darwin" ? ["TNA"] : ["File"]), "Quit TNA");
@@ -199,6 +209,7 @@ if (packaged) {
 
 let remote;
 let relay;
+let stranger;
 let secondOrigin;
 try {
 	step("打开应用");
@@ -246,13 +257,32 @@ try {
 			assert.equal(running.exitCode, null, "应用还在");
 		}
 		assert.equal((await fetch(`${base}/auth/config`)).status, 200);
-		const second = spawnSync(app, [`--user-data-dir=${profile}`, "tna://open?to=%23%2Fpolicy"], { env: environment(mine), timeout: 30_000 });
-		assert.equal(second.status, 0, "第二次启动把链接交给第一个就退出");
+		hand("tna://open?to=%23%2Fpolicy");
 		await until("深链把窗口带回来", () => {
 			const w = windowsNow().find((w) => w.id === first);
 			return w?.visible && w.url.endsWith("#/policy");
 		});
 	}
+
+	step("别处点来的配对链接指着没连过的服务器：先问，取消就什么都不做");
+	// 一台没见过的服务器：只数有没有人来敲门
+	let knocks = 0;
+	stranger = createHttpServer((_, res) => {
+		knocks += 1;
+		res.end("{}");
+	});
+	await new Promise((done) => stranger.listen(0, "127.0.0.1", done));
+	const strange = `http://127.0.0.1:${stranger.address().port}`;
+	const untouched = new Set(windowsNow().map((w) => w.id));
+	hand(`tna://pair?${new URLSearchParams([["url", strange], ["code", "ABCDE-FGHJK"], ["name", "stranger"]])}`);
+	await until("确认框问了一句", () => asked().length === 1);
+	assert.equal(asked()[0].message, "Connect to this server?");
+	assert.ok(asked()[0].detail.startsWith(`${strange}\nName given in the link: stranger\n`), asked()[0].detail);
+	assert.deepEqual(asked()[0].buttons, ["Connect", "Cancel"]);
+	await settle();
+	assert.equal(knocks, 0, "没答应就不去探测");
+	assert.deepEqual(savedServers(), [], "没答应就不记下");
+	assert.deepEqual(windowsNow().map((w) => w.id).filter((id) => !untouched.has(id)), [], "没答应就不开窗口");
 
 	step("用配对链接连上第二台");
 	const other = join(dir, "other");
@@ -303,6 +333,34 @@ try {
 	assert.notEqual(secondOrigin, `http://127.0.0.1:${port}`, "走的是本机转发，不是直接连");
 	assert.equal(secondWindow.title, "studio — TNA");
 	shot(second, "5-second");
+	assert.equal(asked().length, 1, "人自己在应用里填的链接不用再问");
+
+	step("别处点来的配对链接指着连过的服务器：带配对码的先问，不带的直接打开");
+	// 第二台自己的地址（同一把钥匙），前面再塞一个没见过的，名字也另起一个：说的还是连过的那一台，多出来的不看
+	const urls = await until("第二台记进设置", () => savedServers()[0]?.urls);
+	assert.ok(urls.length > 0, "第二台是经隧道连的");
+	const relink = (code) => `tna://pair?${new URLSearchParams([["url", strange], ...urls.map((u) => ["url", u]), ...(code ? [["code", code]] : []), ["name", "renamed"]])}`;
+	const whereNow = () => windowsNow().find((w) => w.id === second)?.url ?? "";
+	hand(relink("ABCDE-FGHJK"));
+	await until("确认框问了第二句", () => asked().length === 2);
+	assert.equal(asked()[1].message, "Sign in to studio again with the pairing code from this link?");
+	assert.ok(!asked()[1].detail.includes(strange), "给人看的是记着的地址，不是链接里多出来的");
+	assert.deepEqual(asked()[1].buttons, ["Continue", "Cancel"]);
+	await settle();
+	assert.ok(!whereNow().includes("/pair"), "没答应就不去配对页");
+	assert.ok(run(second, `Boolean(document.querySelector("#side"))`), "没答应就还在原来的页面");
+	writeFileSync(answer, "Continue");
+	hand(relink("ABCDE-FGHJM"));
+	// 配对页一打开就把地址里的配对码抹掉，所以认页面，不认地址
+	await until("答应了就去配对页", () => whereNow().includes("/pair") && text(second).includes("Connect to studio"));
+	assert.equal(asked().length, 3);
+	hand(relink(""));
+	await until("不带配对码：回到登录着的页面", () => !whereNow().includes("/pair") && run(second, `Boolean(document.querySelector("#side"))`));
+	assert.equal(asked().length, 3, "连过的服务器、不带配对码：不问");
+	assert.equal(savedServers().length, 1, "还是那一台，没有多记");
+	assert.deepEqual(savedServers()[0].urls, urls, "链接改不了记着的地址");
+	assert.equal(knocks, 0, "链接里多出来的地址没人去碰");
+	assert.equal(windowsNow().find((w) => w.id === second).title, "studio — TNA", "链接里另起的名字不算数");
 
 	step("第二台断了：说清楚，恢复后自己连回去");
 	if (POSIX) {
@@ -342,6 +400,7 @@ try {
 	running?.kill();
 	remote?.kill();
 	relay?.kill();
+	stranger?.close();
 	if (POSIX && existsSync(join(mine, "run.json"))) spawnSync(node, [cli, "stop"], { env: environment(mine), timeout: 20_000 });
 	await new Promise((r) => setTimeout(r, 1000));
 	try {
