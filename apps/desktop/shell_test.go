@@ -26,6 +26,21 @@ func TestOnlyTheBundledPageIsTheShell(t *testing.T) {
 	}
 }
 
+// 外壳装载向导页那一次要放行（Windows 上会被拿来问）；带了参数的、别的自带文件、别处的同名页不算。
+func TestOnlyTheWelcomePageItselfIsLetThrough(t *testing.T) {
+	if !isWelcome("mygo://localhost/welcome.html") {
+		t.Fatal("向导页自己被拦了：Windows 上窗口会停在白页")
+	}
+	for _, url := range []string{
+		"mygo://localhost/welcome.html?x=1", "mygo://localhost/welcome.html#login=abc", "mygo://localhost/", "mygo://localhost/welcome.js",
+		"http://mygo.localhost/welcome.html", "https://evil.example/welcome.html", "mygo://evil/welcome.html", "",
+	} {
+		if isWelcome(url) {
+			t.Errorf("isWelcome(%q)", url)
+		}
+	}
+}
+
 // 页面报来的新地址只认同一把钥匙的：换路可以，换钥匙不行。
 func TestLearnedAddressesKeepTheKey(t *testing.T) {
 	mine, theirs := strings.Repeat("A", 43), strings.Repeat("B", 43)

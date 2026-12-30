@@ -43,6 +43,11 @@ const shellOrigin = "mygo://localhost/"
 // 页面自己看到的 http://mygo.localhost/ 到不了 Go 这边，到了的就只是本机 80 端口上随便哪个程序。
 func isShell(url string) bool { return strings.HasPrefix(url, shellOrigin) }
 
+// isWelcome 说一次跳转是不是正好去向导页本身（不带参数）。外壳自己装载向导页时，
+// Windows 上这一次也可能被报成「页面要跳转」来问；不认它，窗口就停在一张白页上。
+// 放行它不多给谁权限：那一页是应用自带的，画什么只听外壳的，不看地址。
+func isWelcome(url string) bool { return url == shellOrigin+"welcome.html" }
+
 type problem struct {
 	Message string `json:"message"`
 	Detail  string `json:"detail"`
@@ -100,7 +105,9 @@ type serverWindow struct {
 	learned   bool
 	// 到过服务端的页面了：这之后再出现向导页，就是页面自己退回去的
 	landed bool
-	inbox  chan []byte
+	// 已经叫页面去向导页了（建窗口时、或之后），还在路上：别再叫一遍
+	shelling bool
+	inbox    chan []byte
 	// gone 在窗口关掉时关上。inbox 自己不关：关窗前后要是还有一句话在路上，往关了的通道里送会让整个应用崩掉
 	gone chan struct{}
 }
@@ -124,7 +131,7 @@ func (w *serverWindow) nameLocked() string {
 func (w *serverWindow) id() string { return w.server.ID }
 
 func newServerWindow(server core.Server) *serverWindow {
-	w := &serverWindow{server: server, view: view{Screen: "busy"}, nav: links.NewNavigation(""), inbox: make(chan []byte, 64), gone: make(chan struct{})}
+	w := &serverWindow{server: server, view: view{Screen: "busy"}, shelling: true, nav: links.NewNavigation(""), inbox: make(chan []byte, 64), gone: make(chan struct{})}
 	title := w.nameLocked()
 	w.win = mygo.NewWindow(mygo.WindowOptions{
 		Title: title, URL: welcomePage, Width: 1240, Height: 820, MinWidth: 380, MinHeight: 480, Hidden: true,
@@ -186,8 +193,7 @@ func newServerWindow(server core.Server) *serverWindow {
 		return nil
 	})
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
-		// 向导页是外壳自己装进来的，页面不能带人去别处
-		if w.allow(e.URL) {
+		if isWelcome(e.URL) || w.allow(e.URL) {
 			return
 		}
 		e.PreventDefault()
@@ -205,6 +211,9 @@ func newServerWindow(server core.Server) *serverWindow {
 		// 到了服务端的页面之后又回到向导页，只可能是页面自己退了一步历史（界面里有「后退」）：
 		// 那一页停在「正在连接」上，不能把人留在那儿
 		if isShell(url) && landed && base != "" {
+			mu.Lock()
+			w.shelling = false
+			mu.Unlock()
 			go func() { _ = page.LoadURL(base + "/tna/") }()
 			return
 		}
@@ -327,6 +336,8 @@ func (w *serverWindow) screen(v view) {
 		w.nav = links.NewNavigation("")
 	}
 	state := v.state(w.server.ID == localID)
+	asked := w.shelling
+	w.shelling = true
 	mu.Unlock()
 	if w.win.IsDestroyed() {
 		return
@@ -336,7 +347,10 @@ func (w *serverWindow) screen(v view) {
 		_ = shellState.Emit(w.win, state)
 		return
 	}
-	_ = page.LoadURL(welcomePage)
+	// 向导页还在路上：它到了会自己来问现在该画什么
+	if !asked {
+		_ = page.LoadURL(welcomePage)
+	}
 }
 
 func (w *serverWindow) state() map[string]any {
@@ -350,6 +364,7 @@ func (w *serverWindow) load(url string) {
 	mu.Lock()
 	w.probe++
 	w.landed = false
+	w.shelling = false
 	w.base = origin
 	w.nav = links.NewNavigation(origin)
 	// 放行这一次自己发起的跳转（要是它正好是公司账号登录那一程）
@@ -719,7 +734,11 @@ func askTarget(failure *problem) {
 		_ = c.win.SetIcon(appIcon)
 	}
 	page := c.win.Page()
-	page.OnWillNavigate(func(e *mygo.NavigateEvent) { e.PreventDefault() })
+	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
+		if !isWelcome(e.URL) {
+			e.PreventDefault()
+		}
+	})
 	page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
 	page.OnPageTitleUpdated(func(e *mygo.TitleEvent) { e.PreventDefault() })
 	page.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })

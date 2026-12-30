@@ -12,7 +12,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -113,6 +113,19 @@ const tna = (home, ...a) => {
 
 const mine = join(dir, "mine");
 let running;
+/** 应用自己往标准错误里说的话：平时不看，出了事才翻出来 */
+const errors = join(dir, "app.err");
+const stderrOf = () => (process.env.DEBUG_SMOKE ? "inherit" : openSync(errors, "a"));
+/** 出了事：让应用把每个 goroutine 正卡在哪儿说出来（Go 收到 SIGQUIT 会打印后退出），连同它之前说的一起给人看 */
+const scene = async () => {
+	const log = join(profile, "tna.log");
+	if (existsSync(log)) console.error(`── tna.log ──\n${readFileSync(log, "utf8").split("\n").slice(-30).join("\n")}`);
+	if (POSIX && running && running.exitCode === null && running.signalCode === null) {
+		running.kill("SIGQUIT");
+		await Promise.race([running.exited, new Promise((r) => setTimeout(r, 5000))]);
+	}
+	if (existsSync(errors)) console.error(`── 应用的标准错误（最后 400 行）──\n${readFileSync(errors, "utf8").split("\n").slice(-400).join("\n")}`);
+};
 /** 卡住了就早点说 */
 const STEP_MS = 20_000;
 const auto = (...a) => {
@@ -141,7 +154,7 @@ const submit = (id, value) => assert.equal(run(id, `const i = document.querySele
 const trayTip = () => JSON.parse(attempt("trays", "--json") ?? '{"trays":[]}').trays?.[0]?.tooltip ?? "";
 const shot = (id, name) => shots && attempt("screenshot", "--window", String(id), join(shots, `${name}.png`));
 const open = async (...extra) => {
-	running = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", process.env.DEBUG_SMOKE ? "inherit" : "ignore"] });
+	running = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", stderrOf()] });
 	const exited = new Promise((done) => running.once("exit", done));
 	running.exited = exited;
 	await until("应用起来", () => attempt("open", "--socket", socket) !== undefined, 60_000);
@@ -157,7 +170,7 @@ const quit = async () => {
 if (packaged) {
 	try {
 		const launch = (...extra) => {
-			const child = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", process.env.DEBUG_SMOKE ? "inherit" : "ignore"] });
+			const child = spawn(app, [`--user-data-dir=${profile}`, ...extra], { env: environment(mine), stdio: ["ignore", "ignore", stderrOf()] });
 			child.exited = new Promise((done) => child.once("exit", done));
 			return child;
 		};
@@ -182,8 +195,7 @@ if (packaged) {
 		console.log("安装包走通了");
 	} catch (err) {
 		console.error(err);
-		const log = join(profile, "tna.log");
-		if (existsSync(log)) console.error(readFileSync(log, "utf8").split("\n").slice(-30).join("\n"));
+		await scene();
 		process.exitCode = 1;
 	} finally {
 		running?.kill("SIGKILL");
@@ -330,12 +342,11 @@ try {
 } catch (err) {
 	// 先说原因：后面取现场、清理都可能再出错
 	console.error(err);
-	const log = join(profile, "tna.log");
-	if (existsSync(log)) console.error(readFileSync(log, "utf8").split("\n").slice(-30).join("\n"));
 	for (const w of windowsNow()) {
 		console.error(w.id, w.title, w.url, text(w.id).slice(0, 500));
 		shot(w.id, `failed-${w.id}`);
 	}
+	await scene();
 	process.exitCode = 1;
 } finally {
 	attempt("close");
