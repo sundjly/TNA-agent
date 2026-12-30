@@ -60,6 +60,8 @@ cd apps/desktop && go tool mygo keygen -o .
 
 `go tool mygo build` 在 `apps/desktop/out/<系统>-<架构>/` 下出包，`apps/desktop/scripts/collect.js` 把要发的收到 `out/release/`：安装包、更新包和更新清单。预发布版的 `.deb` 文件名里有 `~`，GitHub 会把它改掉，所以收的时候就换成 `-`。
 
+两步之间还有一步 `apps/desktop/scripts/deb-apparmor.js`：给 `.deb` 补上 `/etc/apparmor.d/tna-desktop`（内容在 `apps/desktop/linux/tna-desktop.apparmor`）和装完当场装载它的 `postinst`。MyGo 打的 `.deb` 里放不了 `/etc` 下的文件；少了这一份，Ubuntu 24.04 起页面沙箱建不起来，应用只能关着沙箱跑。`npm run dist` 和 CI 都带着这一步，手动只跑 `go tool mygo build` 的话要自己补上。
+
 ## 每次发布
 
 1. 改三份 `package.json`（根目录、`apps/desktop`、`apps/mobile`）的 `version`，在 `CHANGELOG.md` 顶部写这一版的变化。

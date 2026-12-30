@@ -110,6 +110,8 @@ jobs:
           if [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then unset MYGO_UPDATER_PRIVATE_KEY; fi
           if [ -z "$MYGO_WINDOWS_CERTIFICATE_PASSWORD" ]; then unset MYGO_WINDOWS_CERTIFICATE_PASSWORD; fi
           go tool mygo build -platform "${{ matrix.platforms }}"
+          # Ubuntu 24.04 起页面沙箱要 AppArmor 授权：补进 .deb（别的系统上没有 .deb，什么都不做）
+          node scripts/deb-apparmor.js
           node scripts/collect.js ${{ inputs.release && '--release' || '' }}
       - name: Install the .deb
         if: runner.os == 'Linux'
