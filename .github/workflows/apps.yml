@@ -120,7 +120,7 @@ jobs:
         run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a dbus-run-session --) node apps/desktop/scripts/smoke.js --shots shots
       # 发出去的安装包不带测试用的遥控，上一步看不到它：这里核对安装包自己带的服务端和 Node 用得起来
       - name: Open the packaged app
-        run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a dbus-run-session --) node apps/desktop/scripts/smoke.js --packaged "${{ matrix.app }}"
+        run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a dbus-run-session --) node apps/desktop/scripts/smoke.js --packaged "${{ matrix.app }}" ${{ matrix.name == 'Linux' && '--sandboxed' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

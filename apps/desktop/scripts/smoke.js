@@ -1,7 +1,8 @@
 /**
  * 真的把应用打开走一遍：向导 → 选仓库 → 自动登录 → 交办到验收 → 关窗后服务还在 → 深链 → 配对连上第二台 → 断线重连 → 退出时收干净 → 再打开都还在。
  *
- * 用法：node scripts/smoke.js [--shots 目录] [--packaged 装好的可执行文件]
+ * 用法：node scripts/smoke.js [--shots 目录] [--packaged 装好的可执行文件 [--sandboxed]]
+ * --sandboxed：装好的应用得开着页面沙箱跑（Linux 上 .deb 带的 AppArmor 授权真的生效了），关着跑算失败。
  * 先跑过 scripts/prepare.js。脚本自己编译一份带 automation 标签的应用（automation.go），
  * 经 mygo-automation 看窗口、点菜单、在页面里跑脚本。Linux 上没有显示器时包一层：
  *   xvfb-run -a dbus-run-session -- node scripts/smoke.js
@@ -24,6 +25,7 @@ const flag = (name) => {
 };
 const shots = flag("--shots");
 const packaged = flag("--packaged");
+const sandboxed = args.includes("--sandboxed");
 const here = resolve(import.meta.dirname, "..");
 const root = resolve(here, "../..");
 const POSIX = process.platform !== "win32";
@@ -206,6 +208,11 @@ if (packaged) {
 		await within("退出", running.exited);
 		running = undefined;
 		if (POSIX) assert.equal(existsSync(join(mine, "run.json")), false, "本机服务已停");
+		if (sandboxed) {
+			step("页面沙箱开着：没有退到关掉沙箱那条路上");
+			const log = existsSync(join(profile, "tna.log")) ? readFileSync(join(profile, "tna.log"), "utf8") : "";
+			assert.doesNotMatch(log, /web sandbox off/, "应用是关着页面沙箱跑的：.deb 带的 AppArmor 授权没生效");
+		}
 		console.log("安装包走通了");
 	} catch (err) {
 		console.error(err);
