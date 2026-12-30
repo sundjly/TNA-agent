@@ -87,7 +87,7 @@ export function enterpriseRoutes(app: TnaAppPort, db: TnaDb, ent: Enterprise, te
 		route("GET", "/admin/members", {}, (r) => ({
 			admins: tenants.find((t) => t.id === r.ctx.tenantId)?.admins ?? [],
 			projects: governed(r.ctx).map((p) => ({ id: p.id, name: p.name, owners: p.owners, members: p.members, repos: p.repos.map((x) => x.id), maxAutonomy: p.maxAutonomy })),
-			outbound: { enabled: ent.outbound.enabled, hosts: app.isAdmin(r.ctx) ? ent.outbound.hosts : [], events: OUTBOUND_EVENTS },
+			outbound: { enabled: ent.outbound.enabled, hosts: app.isAdmin(r.ctx) ? ent.outbound.hosts(r.ctx.tenantId) : [], events: OUTBOUND_EVENTS },
 		})),
 
 		// ───────── 访问令牌 ─────────
@@ -183,7 +183,7 @@ export function enterpriseRoutes(app: TnaAppPort, db: TnaDb, ent: Enterprise, te
 		// ───────── 出站 webhook ─────────
 		route("GET", "/admin/webhooks", {}, (r) => {
 			requireAdmin(r.ctx);
-			return { enabled: ent.outbound.enabled, hosts: ent.outbound.hosts, events: OUTBOUND_EVENTS, subscriptions: ent.outbound.list(r.ctx.tenantId) };
+			return { enabled: ent.outbound.enabled, hosts: ent.outbound.hosts(r.ctx.tenantId), events: OUTBOUND_EVENTS, subscriptions: ent.outbound.list(r.ctx.tenantId) };
 		}),
 		route("POST", "/admin/webhooks", { body: obj({ url: str(2000), events: arr(oneOf(OUTBOUND_EVENTS), OUTBOUND_EVENTS.length), projects: opt(arr(ID, 100)) }) }, (r) => {
 			requireAdmin(r.ctx);

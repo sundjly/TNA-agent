@@ -134,7 +134,7 @@ export function enterpriseRoutes(route, { projects, summary, isGovernor, Fail, m
 		ent.audit.record(as(actor), "tenant.exported", TENANT, { blobs: body.blobs });
 		return { raw: { type: "application/x-ndjson", body: "{}\n" } };
 	}));
-	route("GET", "/admin/webhooks", admin(() => ({ enabled: true, hosts: ent.outbound.hosts, events: OUTBOUND_EVENTS, subscriptions: ent.outbound.list(TENANT) })));
+	route("GET", "/admin/webhooks", admin(() => ({ enabled: true, hosts: ent.outbound.hosts(TENANT), events: OUTBOUND_EVENTS, subscriptions: ent.outbound.list(TENANT) })));
 	route("POST", "/admin/webhooks", admin(({ body, actor }) => ent.outbound.subscribe(as(actor), { projects: [], ...body })));
 	route("POST", "/admin/webhooks/:id/disable", admin(({ params: [id], actor }) => ({ subscription: ent.outbound.disable(as(actor), id) })));
 	route("GET", "/admin/deliveries", admin(() => ({ deliveries: ent.outbound.deliveries(TENANT) })));

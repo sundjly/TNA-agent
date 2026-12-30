@@ -122,7 +122,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			memoryQuality: memoryQuality(db),
 		}),
 		...enterpriseRoutes(app, db, enterprise, options.tenants, now, log, () => routes, API_PREFIX),
-		...traceRoutes(app, db, stats, now),
+		...traceRoutes(app, db, stats, now, options.tenants.length > 1),
 		...(learning ? learningRoutes(app, learning) : []),
 		...integrationRoutes(options.integrations),
 		...reviewRoutes(app, db, options.review, pages),

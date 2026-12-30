@@ -284,6 +284,8 @@ npm run tna -- /etc/tna/tna.yaml      # or set TNA_CONFIG
 
 See the example in [config/tna.example.yaml](../../config/tna.example.yaml). Start the model gateway and the Perimeter gateway first, then TNA. The config is strictly validated at startup: unknown fields and missing environment variables both make it exit with an error at once. On SIGTERM / SIGINT it stops HTTP, the scheduler, the executors and the database, in that order.
 
+**Customers who don't trust each other must not share a server**: local agents and acceptance commands run as the service's system user and can read the whole database. Teams inside one company that trust each other can share one. See the [tenant isolation review](isolation-review.en.md).
+
 ### Sign in with company accounts
 
 Add `oidc` under `auth` (see the example in the config file), and register the callback address `https://<your domain>/auth/oidc/callback` with the IdP. The mapping from groups to tenants still uses `groupTenants`; the IdP has to put groups into the id_token. For sessions to outlast the id_token's lifetime, the IdP has to be willing to issue a refresh token (most need `offline_access` added). Tested only against a local fake IdP; never connected to a real one.
@@ -355,7 +357,7 @@ Personal memories aren't included; only their count is reported. Each person exp
 | `webhooks.<name>` | `secretEnv` (value of at least 16 characters), `tenant`, `project`, `kind` (`generic` by default, `github`, `linear`, `alertmanager`, `sentry`) |
 | `scheduler` | `slots`, `interruptLimit`, `askLimit` (the most times per person per day to ask when it isn't sure where a message belongs, 5 by default), `requireTwoPeople`, `checkTimeoutMs`, `modelTimeoutMs`, `counterMs` (how long each submission spends breaking the code on purpose to see whether the checks notice, 60000 by default, 0 = off), `sweepMs` |
 | `billing` | Optional. `currency`, `seatPrice`, `pointPrice`, `monthlyBudget`, `alertAt`, `hourlyRateUsd` (hourly rate of a person's work) |
-| `outbound` | Optional; without it there are no outgoing webhooks. `hosts` (exact hostnames), `signingKeyEnv` (value of at least 32 characters), `allowPrivate` |
+| `outbound` | Optional; without it there are no outgoing webhooks. `hosts` (exact hostnames, open to every tenant), `tenantHosts` (`{ tenant: [hostnames] }`, only for that tenant), `signingKeyEnv` (value of at least 32 characters), `allowPrivate` |
 | `schedules[]` | `id`, `tenant`, `project`, `title`, `everyMinutes` or `daily` + `timeZone` |
 
 Secrets are written only as environment variable names (`*Env`). In production mode a user's identifier is `issuer|sub`, and `owners` / `members` / `admins` must be written in that format.
@@ -412,7 +414,7 @@ TNA can't read the gateway's settings. At startup it can only print the reminder
 - PR bodies and issue comments are written in the language of the task's original wording: Chinese if it contains Chinese, otherwise English.
 - After a token's owner leaves the company, the token has to be revoked by hand, or you wait until they are removed from the members in the config: TNA doesn't check back with the IdP.
 - TNA's production sign-in and gateway credentials with a bearer haven't been tested against a real IdP. The bearer is read from an environment variable and isn't rotated.
-- A single process and a single SQLite database; horizontal scaling isn't supported.
+- A single process and a single SQLite database; horizontal scaling isn't supported. Tenants are separated only logically, so customers who don't trust each other shouldn't share a server; see the [tenant isolation review](isolation-review.en.md).
 - Push has never been sent to a real vendor's push service (encryption was checked against the example in RFC 8291, and receiving messages was tested in a real Chromium). Speech recognition has been tested only with a stand-in.
 - End-to-end tests use a mock model. The output quality of no real model has been verified.
 - Imported and distilled memories are written in Chinese, and show in Chinese in the English interface too.

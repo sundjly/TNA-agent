@@ -489,6 +489,8 @@ See [Connect the agents on this computer](README.en.md#connect-the-agents-on-thi
 
 One configuration file and one process (SQLite, single machine).
 
+**Customers who don't trust each other must not share a server**: local agents and acceptance commands run as the service's system user and can read the whole database. Teams inside one company that trust each other can share one. See the [tenant isolation review](isolation-review.en.md).
+
 1. Write a configuration from [config/tna.example.yaml](../../config/tna.example.yaml). Secrets are given only as environment variable names.
 2. Start it:
 

@@ -235,6 +235,12 @@ describe("TNA 服务端配置", () => {
 		}, env).enterprise;
 		assert.deepEqual(on, { billing: { currency: "USD", seatPrice: 30, pointPrice: 12, monthlyBudget: 500, alertAt: [0.8, 1] }, hourlyRateUsd: 60, outbound: { hosts: ["hooks.test"], signingKey: env.OUT } });
 		for (const host of ["*.test", "https://hooks.test", "HOOKS.test", "hooks.test/x"]) rejects("outbound.hosts[0]", /主机名/, (c) => (c.outbound = { hosts: [host], signingKeyEnv: "OUT" }), env);
+		rejects("outbound.hosts", /缺/, (c) => (c.outbound = { signingKeyEnv: "OUT" }), env);
+		const own = (tenantHosts: unknown) => (c: any) => (c.outbound = { hosts: ["hooks.test"], tenantHosts, signingKeyEnv: "OUT" });
+		const { id } = load().tenants[0]!;
+		assert.deepEqual(load(own({ [id]: ["mine.test"] }), env).enterprise.outbound!.tenantHosts, { [id]: ["mine.test"] });
+		rejects("outbound.tenantHosts.nobody", /没有这个租户/, own({ nobody: ["mine.test"] }), env);
+		rejects(`outbound.tenantHosts.${id}[0]`, /主机名/, own({ [id]: ["*.test"] }), env);
 		rejects("outbound.signingKeyEnv", /32/, (c) => (c.outbound = { hosts: ["hooks.test"], signingKeyEnv: "SHORT" }), env);
 		rejects("billing.currency", /大写/, (c) => (c.billing = { currency: "usd" }));
 	});

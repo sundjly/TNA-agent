@@ -16,7 +16,7 @@ import type { RunReason } from "./prompt.ts";
 import { RECALL_MIGRATION } from "./recall.ts";
 import { SESSION_NOTE_MIGRATIONS } from "./session-notes.ts";
 import type { AgentReport } from "./report.ts";
-import { ABORT_GRACE_MS, type Settings } from "./settings.ts";
+import { ABORT_GRACE_MS, type AgentCatalog, type Settings } from "./settings.ts";
 import { TASK_MEMORY_MIGRATION } from "./task-memory.ts";
 import { TRIAGE_MIGRATION } from "./triage.ts";
 import { Templates } from "./templates.ts";
@@ -371,18 +371,23 @@ export class Core {
 	sys(tenantId: string): Ctx {
 		return { tenantId, actor: { kind: "system", id: "orchestrator" } };
 	}
+	/** 这个租户能用的 agent：别的租户接进来的机器看不见也选不中 */
+	agents(tenantId: string): AgentCatalog["list"] {
+		return (this.settings.agents?.list ?? []).filter((a) => a.tenantId === undefined || a.tenantId === tenantId);
+	}
 	/** 这个任务交给谁做；label 同时用于展示、留痕与「是否同一个模型」的判断 */
 	executorOf(task: Pick<Task, "tenantId" | "project" | "contract">, purpose: ActiveRun["purpose"] = "work"): { agent?: string; model?: string; label: string; remote: boolean } {
 		const { agents, executorModel } = this.settings;
 		if (!agents) return { label: executorModel, remote: !this.settings.agentTools };
+		const list = this.agents(task.tenantId);
 		const chosen = task.contract?.executor ?? this.project(task.tenantId, task.project)?.executor;
 		// 接入的机器离开了名单：不悄悄换成别的 agent，开跑时说清楚是哪台不在，由人决定接回来还是换一个
-		if (chosen && looksLikeRunnerAgent(chosen.agent) && !agents.list.some((a) => a.id === chosen.agent)) {
+		if (chosen && looksLikeRunnerAgent(chosen.agent) && !list.some((a) => a.id === chosen.agent)) {
 			return { agent: chosen.agent, ...(chosen.model ? { model: chosen.model } : {}), label: chosen.model ? `${chosen.agent}/${chosen.model}` : chosen.agent, remote: true };
 		}
 		// 配置里已经删掉的 agent 退回默认，不让任务卡死
-		const known = agents.list.find((a) => a.id === chosen?.agent);
-		const agent = known ?? agents.list.find((a) => a.id === agents.default)!;
+		const known = list.find((a) => a.id === chosen?.agent);
+		const agent = known ?? list.find((a) => a.id === agents.default)!;
 		const model = (known && chosen?.model) ?? (purpose === "plan" ? agent.planModel : undefined) ?? agent.model;
 		return { agent: agent.id, ...(model ? { model } : {}), label: model ? `${agent.id}/${model}` : agent.id, remote: agent.remote === true };
 	}
@@ -454,9 +459,10 @@ export class Core {
 
 	// ───────────── 在途工作 ─────────────
 
-	usedSlots(): number {
+	/** 给了租户就只数它的：别的租户在忙什么不该从这个数里看出来 */
+	usedSlots(tenantId?: string): number {
 		let used = 0;
-		for (const d of this.drivers.values()) if (!d.parked) used++;
+		for (const d of this.drivers.values()) if (!d.parked && (tenantId === undefined || d.tenantId === tenantId)) used++;
 		return used;
 	}
 

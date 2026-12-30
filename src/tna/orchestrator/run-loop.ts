@@ -37,7 +37,7 @@ export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core
 export function compileManifest(core: Core, task: Task, runId: string, repo: string, executor = core.executorOf(task)) {
 	const { intent } = task;
 	const files = executor.remote ? undefined : core.settings.repoCheckout?.(repo, core.sessionOf(task.tenantId, task.id, repo));
-	const kind = core.settings.agents?.list.find((a) => a.id === executor.agent)?.kind;
+	const kind = core.agents(task.tenantId).find((a) => a.id === executor.agent)?.kind;
 	return core.memory.compileFor(core.sys(task.tenantId), {
 		id: task.id, taskType: task.taskType, project: task.project, goal: intent.goal,
 		...(intent.background ? { background: intent.background } : {}),

@@ -23,7 +23,7 @@ export const THEMES = ["graphite", "ocean", "forest", "dusk", "amber", "rose"] a
 const PREFERENCES = obj({ theme: oneOf(THEMES), mode: oneOf(["auto", "light", "dark"]), glass: bool, lang: opt(oneOf(["auto", "zh", "en"])), notify: opt(bool) });
 export interface Preferences { theme: typeof THEMES[number]; mode: "auto" | "light" | "dark"; glass: boolean; lang?: "auto" | "zh" | "en"; notify?: boolean }
 
-export function traceRoutes(app: TnaAppPort, db: TnaDb, stats: RequestStats, now: () => number): Route[] {
+export function traceRoutes(app: TnaAppPort, db: TnaDb, stats: RequestStats, now: () => number, shared: boolean): Route[] {
 	db.migrate([{
 		id: "api-prefs-1",
 		sql: "CREATE TABLE tna_api_prefs (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (tenant_id, actor)) STRICT;",
@@ -76,13 +76,13 @@ export function traceRoutes(app: TnaAppPort, db: TnaDb, stats: RequestStats, now
 			const queued = states.filter((t) => t.relations.children.length === 0 && (t.state === "ready" || t.state === "changes_requested"));
 			return {
 				now: at, from, truncated: scanned.length === SCAN,
-				slots: app.slots(),
+				slots: app.slots(r.ctx.tenantId),
 				queue: { waiting: queued.length, oldestSince: queued.length ? Math.min(...queued.map((t) => t.updatedAt)) : null },
 				...summarize(spans, from, at, BUCKETS),
 				running: spans.filter((s) => s.status === "running" && (s.kind === "run" || s.kind === "verify" || s.kind === "draft" || s.kind === "deliver")).slice(0, LISTED).map(brief),
 				failures: spans.filter((s) => s.startedAt >= from && isFailure(s)).slice(0, LISTED).map(brief),
-				// 接口耗时是全服务的，不分项目，也不含任何业务内容
-				...(app.isAdmin(r.ctx) || r.caller.via === "token" ? { api: stats.snapshot() } : {}),
+				// 接口耗时是全服务的：不止一个租户时，从次数上看得出别的团队在忙什么，就不给
+				...(!shared && (app.isAdmin(r.ctx) || r.caller.via === "token") ? { api: stats.snapshot() } : {}),
 			};
 		}),
 

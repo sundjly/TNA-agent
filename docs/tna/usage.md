@@ -489,6 +489,8 @@ tna runner https://tna.example.com --pair <配对码>
 
 一份配置文件加一个进程（SQLite，单机）。
 
+**互不信任的客户不能共用一台服务端**：本机 agent 和验收命令以服务的系统用户运行，能直接读到整个数据库。同一家公司里互相信任的几个团队可以共用。见[租户隔离评审](isolation-review.md)。
+
 1. 照 [config/tna.example.yaml](../../config/tna.example.yaml) 写一份配置。密钥只写环境变量名。
 2. 启动：
 

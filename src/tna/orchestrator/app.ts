@@ -130,8 +130,8 @@ export class TnaApp implements TnaCommands {
 		}
 	}
 
-	slots(): { used: number; total: number } {
-		return { used: this.#core.usedSlots(), total: this.#core.settings.slots };
+	slots(tenantId?: string): { used: number; total: number } {
+		return { used: this.#core.usedSlots(tenantId), total: this.#core.settings.slots };
 	}
 
 	#sweep(): void {
@@ -332,12 +332,12 @@ export class TnaApp implements TnaCommands {
 				constraints: input.constraints?.map((c) => text(c, "约束", 500)) ?? draft.contract.constraints,
 				autonomy,
 				...(autonomy === "L4" ? { grants: core.autonomy.l4Grants(plain, task.taskType, repos) } : {}),
-				...(input.executor ? { executor: this.#executor(input.executor) } : {}),
+				...(input.executor ? { executor: this.#executor(plain.tenantId, input.executor) } : {}),
 			};
 			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取
 			const plans = planSubtasks(task.intent.goal, scope, contract, input.subtasks ?? draft.subtasks, (repo) => core.settings.executor.relays?.(repo) ?? false)
-				.map((p) => (p.executor ? { ...p, executor: this.#executor(p.executor) } : p));
-			const rivals = (input.rivals ?? []).map((r) => this.#executor(r));
+				.map((p) => (p.executor ? { ...p, executor: this.#executor(plain.tenantId, p.executor) } : p));
+			const rivals = (input.rivals ?? []).map((r) => this.#executor(plain.tenantId, r));
 			checkRivals(core, task, contract, rivals, plans.length > 0);
 			const watched = plain.actor.via === undefined ? core.pace.credit(plain, taskId, millis(input.tookMs)) : 0;
 			const confirmed = core.store.append(plain, taskId, [
@@ -346,7 +346,7 @@ export class TnaApp implements TnaCommands {
 			], { expectedVersion: input.expectedVersion });
 			if (plans.length) createChildren(core, confirmed, plans);
 			if (rivals.length) {
-				const names = new Map(this.agents().map((a) => [a.id, a.name]));
+				const names = new Map(this.agents(plain.tenantId).map((a) => [a.id, a.name]));
 				enterRivals(core, plain, { ...confirmed, draft }, contract, scope, rivals.map((executor) => ({ executor, name: executor.model ? `${names.get(executor.agent)} ${executor.model}` : names.get(executor.agent)! })));
 			}
 			return core.store.get(plain, taskId);
@@ -453,13 +453,13 @@ export class TnaApp implements TnaCommands {
 		});
 	}
 
-	agents(): ReturnType<TnaCommands["agents"]> {
+	agents(tenantId: string): ReturnType<TnaCommands["agents"]> {
 		const { agents } = this.#core.settings;
-		return (agents?.list ?? []).map(({ id, name, model, models, offline }) => ({ id, name, ...(model ? { model } : {}), ...(models?.length ? { models } : {}), default: id === agents!.default, ...(offline ? { offline: true } : {}) }));
+		return this.#core.agents(tenantId).map(({ id, name, model, models, offline }) => ({ id, name, ...(model ? { model } : {}), ...(models?.length ? { models } : {}), default: id === agents!.default, ...(offline ? { offline: true } : {}) }));
 	}
 
-	#executor(choice: ExecutorChoice): ExecutorChoice {
-		if (!this.agents().some((a) => a.id === choice.agent)) throw new TnaError("invalid_input", `没有配置这个 agent：${choice.agent}`);
+	#executor(tenantId: string, choice: ExecutorChoice): ExecutorChoice {
+		if (!this.agents(tenantId).some((a) => a.id === choice.agent)) throw new TnaError("invalid_input", `没有配置这个 agent：${choice.agent}`);
 		if (choice.model !== undefined && !/^\w[\w./:@[\]-]{0,99}$/.test(choice.model)) throw new TnaError("invalid_input", "模型名不合法");
 		return { agent: choice.agent, ...(choice.model ? { model: choice.model } : {}) };
 	}
@@ -469,7 +469,7 @@ export class TnaApp implements TnaCommands {
 		return core.once(ctx, "setExecutor", { taskId, executor, reason }, (plain) => {
 			const task = core.actable(plain, taskId);
 			if (!task.contract) throw new TnaError("invalid_transition", "契约确认后才能更换 agent");
-			const chosen = this.#executor(executor);
+			const chosen = this.#executor(plain.tenantId, executor);
 			for (const t of [task, ...liveChildren(core, task).filter((c) => !settled(c))]) {
 				core.store.append(plain, t.id, [{ type: "executor.changed", executor: chosen, reason: reason ?? "" }]);
 				core.update(plain.tenantId, t.id, (s) => {

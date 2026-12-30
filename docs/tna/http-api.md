@@ -231,7 +231,7 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 ```ts
 Cockpit = {
   byState: Partial<Record<TaskState, number>>, active: number, waitingOnHuman: number,
-  slots: { used: number, total: number },
+  slots: { used: number, total: number },   // used 只数自己租户的，total 是全部署的
   requirements: { task: TaskSummary, progress: AggregateProgress }[],
   blocked: { task: TaskSummary, reason: string }[],
   spend: { todayUsd: number, totalUsd: number },
@@ -333,7 +333,7 @@ Observability = {
   now, from, truncated, slots: { used, total }, queue: { waiting, oldestSince: number|null }, denied,
   kinds: { kind, count, failed, p50, p95, max }[], series: { at, count, failed }[],   // 固定 24 段
   running: Brief[], failures: Brief[],                                               // 各最多 20 条
-  api?: { since, routes: { route, count, failed, p50, p95 }[] },                      // 只给管理员（demo 令牌也给）
+  api?: { since, routes: { route, count, failed, p50, p95 }[] },                      // 只给管理员（demo 令牌也给）；部署里不止一个租户时不给
 }
 Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: "auto"|"light"|"dark", glass: boolean }
 ```
@@ -462,4 +462,4 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /runners/runs/:runId/result` | `{ outcome, workspace?: { base?, commit, size } }`：`workspace` 指刚传完的那份；`outcome` 是 `completed`（带 `finalText`）、`aborted`、`lost` 或 `failed`（带 `reason`） | 同上，另有 `{ resend: true }` = 这边没有完整的那份，从头再传；`{ rejected: true }` = 改动收不进来，这次运行按失败记，那边自己留一份。改动先收进工作区再记结果；同一次运行只收第一份；只出计划的运行不收改动 |
 | `POST /runners/leave` | — | `{ left }`：从名单里拿掉，手上的活算丢了，这份凭证一起作废 |
 
-`GET /me` 的 `agents` 里，接入的 agent 那台机器没连着时带 `offline: true`。
+`GET /me` 的 `agents` 里，接入的 agent 那台机器没连着时带 `offline: true`；只列自己租户接进来的机器。

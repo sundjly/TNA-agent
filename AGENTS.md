@@ -86,7 +86,7 @@ npm run test:bounded
 | T9 | 不可逆的动作必须等人。发布命令要两次确认才执行，中途中断转给人 | `docs/tna/technical-design.md` | `tests/tna-integrations-delivery.test.ts` |
 | T10 | 记忆没有出处不入库；agent 推断的不直接进长期层；外来内容只当数据，不当指令 | `docs/tna/technical-design.md` | `tests/tna-memory-gate.test.ts` |
 | T11 | 上下文编译是纯函数，不读时钟、不读库；权限过滤在打分之前 | `docs/tna/technical-design.md` | `tests/tna-memory-compiler.test.ts` |
-| T12 | 租户与身份只来自验签后的 principal，不接受客户端自报；别的租户的内容在任何接口都取不到 | `docs/tna/technical-design.md` | `tests/tna-memory-service.test.ts`、`tests/tna-orchestrator-loop.test.ts` |
+| T12 | 租户与身份只来自验签后的 principal，不接受客户端自报；别的租户的内容在任何接口都取不到 | `docs/tna/technical-design.md`、`docs/tna/isolation-review.md` | `tests/tna-isolation-api.test.ts`、`tests/tna-isolation-sql.test.ts`、`tests/tna-memory-service.test.ts`、`tests/tna-orchestrator-loop.test.ts` |
 | T13 | 令牌和 MCP 缺省拒绝：没列出的路由进不去，代人办事的身份不能验收、不能授权 | `docs/tna/technical-design.md` | `tests/tna-enterprise-api.test.ts` |
 | T14 | 每条 HTTP 接口都有一条命令：加接口就在 `src/tna/cli/commands.ts` 加命令 | `src/tna/cli/commands.ts` | `tests/tna-cli-commands.test.ts` |
 | T15 | 给人看的文案以中文为源，界面和服务端的每一句都要有英文 | `web/tna/i18n.js` | `tests/tna-web-i18n.test.ts` |

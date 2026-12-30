@@ -159,7 +159,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			...(r.caller.access ? { agent: r.ctx.actor.via, scopes: r.caller.access.scopes } : {}),
 			...(r.caller.csrfToken === undefined ? {} : { csrfToken: r.caller.csrfToken }), admin: app.isAdmin(r.ctx),
 			// 只有一个固定执行端时没得选
-			...(app.agents().length ? { agents: app.agents() } : {}),
+			...(app.agents(r.ctx.tenantId).length ? { agents: app.agents(r.ctx.tenantId) } : {}),
 			...(practice ? { practice } : {}),
 		})),
 		route("GET", "/projects", {}, (r) => ({

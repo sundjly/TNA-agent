@@ -4,6 +4,9 @@
 
 ## 未发布
 
+- 做了一次[租户隔离评审](docs/tna/isolation-review.md)（agent 做的代码评审，不是第三方渗透测试），修了 6 处：别的租户接进来的机器会出现在可选的 agent 里；驾驶舱的名额数到了别的租户；管理员看得到整个服务的接口耗时（现在部署里不止一个租户时不给）；同一个浏览器或手机换团队登录后还收到旧团队的推送；出站 webhook 的主机名单对所有租户可见（新增 `outbound.tenantHosts`，只给某个租户用）；接进来的机器能探出别的租户的运行在不在跑。
+  - 加了两份「漏掉就变红」的守卫：`tests/tna-isolation-api.test.ts` 从路由表里取全部路由逐条打，`tests/tna-isolation-sql.test.ts` 扫 `src/tna` 里的全部 SQL。加路由、加表忘了隔离，测试就过不去。
+  - 互不信任的客户还不能共用一台服务器：本机 agent 和验收命令没有隔离，资源没有按租户设上限。上云前要补的列在评审里。
 - 仓库改名为 [`sundjly/TNA-agent`](https://github.com/sundjly/TNA-agent)，旧地址 `sundjly/perimeter-agent` 由 GitHub 自动跳转。`package.json`、两份首页、使用文档、桌面与手机应用里的地址，以及 PR 上用的 `uses: sundjly/TNA-agent@…` 都换成了新名字；桌面应用的 Go 模块路径一并改了。Perimeter 网关还叫 Perimeter，镜像仍是 `ghcr.io/<owner>/tna`。npm 可信发布者里登记的仓库名要由仓库主人手动改（见[发布](docs/operations/release.md)）。
 - 首页开头改成先说 TNA 是什么：任务原生的 agent 系统（Task-Native Agent），管三件事：任务不是会话、证据不是自述、注意力有预算。新增「为未来的 agent 设计」一节，写 agent 变强之后哪些会变、TNA 各自怎么做。`tna tonight` 从大标题挪成第一个小节，内容没动。
 - 桌面应用从 Electron 换成 [MyGo](https://github.com/egoist/mygo)（Go 加系统自带的网页引擎），功能和界面照旧：欢迎页、选仓库和拖文件夹登记、自动登录、每台服务器一个窗口、关窗后接着干活、托盘与角标、通知、不让电脑睡着、`tna://` 链接、经中转的端到端加密连接、把 `tna` 装进终端、检查更新。安装包不再带一整个浏览器：Linux 的 `.deb` 和 `.AppImage` 约 50 MB，Windows 的安装程序约 6 MB；服务端要的 Node.js 仍带在里面。和以前不一样的地方：

@@ -734,12 +734,19 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	}
 	const out = root.optNode("outbound");
 	if (out) {
-		const hosts = out.list("hosts", (item, at) => {
+		const host = (item: unknown, at: string): string => {
 			const text = String(item);
 			return /^[a-z0-9.-]+(:\d{1,5})?$/.test(text) && URL.canParse(`https://${text}`) && new URL(`https://${text}`).host === text ? text : fail(at, "必须是精确的主机名（小写，可带端口，不带协议、路径与通配符）");
-		}, { required: true });
+		};
+		const hosts = out.list("hosts", host, { required: true });
+		const own = out.optNode("tenantHosts");
+		const tenantHosts = own && Object.fromEntries(own.keys().map((id) => {
+			if (!tenants.some((t) => t.id === id)) fail(own.at(id), "没有这个租户");
+			return [id, own.list(id, host)];
+		}));
+		own?.done();
 		const allowPrivate = out.bool("allowPrivate");
-		enterprise.outbound = { hosts, signingKey: secret(out, "signingKeyEnv", 32), ...(allowPrivate === undefined ? {} : { allowPrivate }) };
+		enterprise.outbound = { hosts, ...(tenantHosts ? { tenantHosts } : {}), signingKey: secret(out, "signingKeyEnv", 32), ...(allowPrivate === undefined ? {} : { allowPrivate }) };
 		out.done();
 	}
 

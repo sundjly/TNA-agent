@@ -90,6 +90,8 @@ export class PushService {
 		if (!allowedEndpoint(input.endpoint)) throw new TnaError("invalid_input", "不是受支持的浏览器推送地址");
 		if (!validKeys(input.keys)) throw new TnaError("invalid_input", "推送密钥格式不对");
 		this.#db.tx(() => {
+			// 换了团队登录：旧团队的提醒不该再发到这台设备上
+			this.#db.run("DELETE FROM tna_push_subscriptions WHERE tenant_id<>? AND endpoint=?", ctx.tenantId, input.endpoint);
 			// 同一台设备换了人登录：订阅跟着现在这个人走
 			this.#db.run(
 				"INSERT INTO tna_push_subscriptions (tenant_id, endpoint, actor, p256dh, auth, lang, at) VALUES (?,?,?,?,?,?,?) ON CONFLICT (tenant_id, endpoint) DO UPDATE SET actor=excluded.actor, p256dh=excluded.p256dh, auth=excluded.auth, lang=excluded.lang, at=excluded.at",

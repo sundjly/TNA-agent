@@ -22,6 +22,7 @@ const PAIRS: readonly (readonly [string, string])[] = [
 	["docs/tna/README.md", "docs/tna/README.en.md"],
 	["docs/tna/apps.md", "docs/tna/apps.en.md"],
 	["docs/tna/relay.md", "docs/tna/relay.en.md"],
+	["docs/tna/isolation-review.md", "docs/tna/isolation-review.en.md"],
 	["docs/gateway.md", "docs/gateway.en.md"],
 	["docs/receipt.zh.md", "docs/receipt.md"],
 ];

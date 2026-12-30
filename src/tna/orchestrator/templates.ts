@@ -180,7 +180,7 @@ export class Templates {
 
 	// ───────────── 修改 ─────────────
 
-	#validate(project: ProjectConfig, taskType: string, body: TemplateBody): TemplateBody {
+	#validate(tenantId: string, project: ProjectConfig, taskType: string, body: TemplateBody): TemplateBody {
 		const bad = (why: string): never => { throw new TnaError("invalid_input", why); };
 		if (!project.taskTypes.includes(taskType)) bad("项目没有这个任务类型");
 		if (!body.name.trim()) bad("模板需要名字");
@@ -196,7 +196,7 @@ export class Templates {
 			if (!project.repos.some((r) => r.id === s.repo)) bad("模板引用了不存在的仓库");
 			if (s.criteria.length === 0 || s.criteria.some((i) => !body.criteria[i])) bad("每个子任务至少要引用一条现有判据");
 			if (s.dependsOn.some((d) => !keys.has(d) || d === s.key)) bad("子任务依赖了不存在的子任务");
-			if (s.executor && !this.#core.settings.agents?.list.some((a) => a.id === s.executor!.agent)) bad(`没有配置这个 agent：${s.executor.agent}`);
+			if (s.executor && !this.#core.agents(tenantId).some((a) => a.id === s.executor!.agent)) bad(`没有配置这个 agent：${s.executor.agent}`);
 		}
 		return {
 			name: body.name.trim(), constraints: body.constraints, subtasks: body.subtasks,
@@ -230,7 +230,7 @@ export class Templates {
 	save(ctx: Ctx, projectId: string, taskType: string, body: TemplateBody): TemplateView {
 		return this.#core.once(ctx, "saveTemplate", { projectId, taskType, body }, (plain) => {
 			const project = this.#owned(plain, projectId);
-			this.#append(plain, projectId, taskType, "active", "human", this.#validate(project, taskType, body));
+			this.#append(plain, projectId, taskType, "active", "human", this.#validate(plain.tenantId, project, taskType, body));
 			return this.#one(plain, projectId, taskType);
 		});
 	}
@@ -304,7 +304,7 @@ export class Templates {
 			const task = this.#core.actable(plain, taskId);
 			if (!task.contract || !task.contractConfirmed || task.relations.parent) throw new TnaError("invalid_transition", "只有确认过的契约可以存为模板");
 			const project = this.#member(plain, task.project);
-			const body = this.#validate(project, task.taskType, this.fromContract(task, name));
+			const body = this.#validate(task.tenantId, project, task.taskType, this.fromContract(task, name));
 			if (!project.owners.includes(plain.actor.id)) return { proposal: this.#propose(plain, project.id, task.taskType, body, [task.id]) };
 			this.#append(plain, project.id, task.taskType, "active", "human", body);
 			return { template: this.#one(plain, project.id, task.taskType) };
@@ -330,7 +330,7 @@ export class Templates {
 			if (row.status !== "open") throw new TnaError("conflict", "提议已经处理过");
 			db.run("UPDATE tna_template_proposals SET status=?, resolved_by=?, resolved_at=? WHERE tenant_id=? AND id=?", accept ? "confirmed" : "dismissed", plain.actor.id, this.#core.now(), plain.tenantId, id);
 			if (!accept) return null;
-			this.#append(plain, row.project, row.task_type, "active", edited || row.by_actor !== "orchestrator" ? "human" : "system", this.#validate(project, row.task_type, edited ?? (JSON.parse(row.body) as TemplateBody)));
+			this.#append(plain, row.project, row.task_type, "active", edited || row.by_actor !== "orchestrator" ? "human" : "system", this.#validate(plain.tenantId, project, row.task_type, edited ?? (JSON.parse(row.body) as TemplateBody)));
 			return this.#one(plain, row.project, row.task_type);
 		});
 	}

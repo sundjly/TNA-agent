@@ -101,7 +101,7 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 				byState,
 				active: tasks.filter((t) => ACTIVE.has(t.state)).length,
 				waitingOnHuman: tasks.filter((t) => t.ball === "human" && !CLOSED.has(t.state)).length,
-				slots: app.slots(),
+				slots: app.slots(r.ctx.tenantId),
 				requirements: tasks.filter((t) => t.kind === "requirement" && !CLOSED.has(t.state))
 					.map((t) => ({ task: r.view.summary(t), progress: progressOf(r.view, t.id, readableChildren(r.view, t)) })),
 				blocked: tasks.flatMap((t) => {

@@ -347,6 +347,8 @@ npx tna-cli key openrouter
 
 One config file and one process (SQLite, single machine), with OIDC single sign-on, tenants, access tokens, MCP access, usage billed by accepted requirement points, full tenant export and audit export. See the [deployment guide](docs/tna/README.en.md#deploy-the-server) and [example config](config/tna.example.yaml).
 
+**Customers who don't trust each other must not share a server**: local agents and acceptance commands run as the service's system user and can read the whole database. Teams inside one company that trust each other can share one. See the [tenant isolation review](docs/tna/isolation-review.en.md).
+
 The headline metric is VOAH: accepted requirements with no escaped defect for 14 days, per hour of human attention. Generated lines of code don't count.
 
 ## Experimental: desktop, phone and relay

@@ -105,7 +105,7 @@ export class RunnerHub implements Executor {
 	readonly #live = new Map<string, Live>();
 	readonly #jobs = new Map<string, Job>();
 	/** 最近结束的运行：迟到的事件和结果据此回「不认了」。delivered = 改动收下了，只是回应可能没送到 */
-	readonly #finished = new Map<string, { at: number; delivered: boolean }>();
+	readonly #finished = new Map<string, { tenantId: string; at: number; delivered: boolean }>();
 	/** 同一个会话的同步仓库和工作区一次只有一处在动 */
 	readonly #busy = new Map<string, Promise<unknown>>();
 	readonly #started: number;
@@ -171,9 +171,9 @@ export class RunnerHub implements Executor {
 	}
 
 	/** 接入的 agent，写进可选的 agent 名单；那台机器没连着的带 offline */
-	catalog(): { id: string; name: string; kind: string; model?: string; planModel?: string; models?: string[]; remote: true; offline?: true }[] {
+	catalog(): { id: string; tenantId: string; name: string; kind: string; model?: string; planModel?: string; models?: string[]; remote: true; offline?: true }[] {
 		return [...this.#records.values()].flatMap((record) => record.agents.map(({ id, name, kind, model, planModel, models }) => ({
-			id: runnerAgentId(id, record.id), name: `${name} @ ${record.machine}`, kind,
+			id: runnerAgentId(id, record.id), tenantId: record.tenantId, name: `${name} @ ${record.machine}`, kind,
 			...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models?.length ? { models } : {}),
 			remote: true as const, ...(this.#online(record) ? {} : { offline: true as const }),
 		})));
@@ -288,8 +288,9 @@ export class RunnerHub implements Executor {
 		const now = this.#now();
 		const gone = running.filter((runId) => {
 			const job = this.#jobs.get(runId);
-			if (job) return job.runner !== record;
-			return !this.#closed && (this.#finished.has(runId) || now - this.#started > RESUME_GRACE_MS);
+			// 别的租户的运行当作没有：否则从回答里看得出它在不在跑
+			if (job && job.spec.tenantId === record.tenantId) return job.runner !== record;
+			return !this.#closed && (this.#over(record, runId) !== undefined || now - this.#started > RESUME_GRACE_MS);
 		});
 		const commands = record.commands.slice(0, 200);
 		const release = record.release.slice(0, 200);
@@ -302,9 +303,15 @@ export class RunnerHub implements Executor {
 		live.seenAt = this.#now();
 		live.hungUp = false;
 		const job = this.#jobs.get(runId);
-		if (job) return job.runner === record ? job : undefined;
+		if (job && job.spec.tenantId === record.tenantId) return job.runner === record ? job : undefined;
 		// 正在关：这次运行重启之后会接回来，让那边先等着
-		return this.#closed || (!this.#finished.has(runId) && this.#now() - this.#started <= RESUME_GRACE_MS) ? "retry" : undefined;
+		return this.#closed || (!this.#over(record, runId) && this.#now() - this.#started <= RESUME_GRACE_MS) ? "retry" : undefined;
+	}
+
+	/** 最近结束的运行，只认自己租户的 */
+	#over(record: RunnerRecord, runId: string): { delivered: boolean } | undefined {
+		const done = this.#finished.get(runId);
+		return done?.tenantId === record.tenantId ? done : undefined;
 	}
 
 	/** 排队：前一个做完才轮到 */
@@ -457,7 +464,7 @@ export class RunnerHub implements Executor {
 		const job = this.#jobOf(caller, runId);
 		if (job === "retry") return { retry: true };
 		// 上次收下了，只是回应没送到
-		if (!job) return this.#finished.get(runId)?.delivered && this.#must(caller) ? {} : { gone: true };
+		if (!job) return this.#over(this.#must(caller), runId)?.delivered ? {} : { gone: true };
 		if (job.delivering) return job.delivering;
 		// 只出计划的运行不该改东西，交回来也不要
 		const back = job.spec.readOnly ? undefined : workspace;
@@ -511,7 +518,7 @@ export class RunnerHub implements Executor {
 	start(spec: RunSpec, hooks: RunHooks): RunHandle {
 		const existing = this.#jobs.get(spec.runId);
 		const found = this.#agent(spec.agent ?? "");
-		const refused = this.#closed ? "执行器已关闭" : existing ? "这次运行已经派出去了" : !found ? `没有这个接入的 agent：${spec.agent}` : found.record.tenantId !== spec.tenantId ? `${found.record.machine} 不是这个团队接进来的` : undefined;
+		const refused = this.#closed ? "执行器已关闭" : existing ? "这次运行已经派出去了" : !found || found.record.tenantId !== spec.tenantId ? `没有这个接入的 agent：${spec.agent}` : undefined;
 		if (refused || !found) {
 			return {
 				result: Promise.resolve({ kind: "failed", reason: refused! }),
@@ -538,7 +545,7 @@ export class RunnerHub implements Executor {
 				this.#jobs.delete(spec.runId);
 				if (job.upload) rmSync(job.upload.file, { force: true });
 				// 关掉时只是这边不等了，那边还在做：不记成结束，迟到的事件才不会被回「不认了」
-				if (!this.#closed) this.#finished.set(spec.runId, { at: this.#now(), delivered: job.delivered === true });
+				if (!this.#closed) this.#finished.set(spec.runId, { tenantId: spec.tenantId, at: this.#now(), delivered: job.delivered === true });
 				settle(outcome);
 				if (this.#closed || !record.commands.some((c) => c.runId === spec.runId)) return;
 				record.commands = record.commands.filter((c) => c.runId !== spec.runId);

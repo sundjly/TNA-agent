@@ -138,7 +138,8 @@ export interface TnaCommands {
 	stop(): Promise<void>;
 	/** 没有可推进的工作时 resolve（测试与演示用） */
 	idle(timeoutMs?: number): Promise<void>;
-	slots(): { used: number; total: number };
+	/** used 只数这个租户的；不给租户 = 全部署 */
+	slots(tenantId?: string): { used: number; total: number };
 
 	/** 该 actor 可见的项目；看不见的与不存在的不区分 */
 	projects(ctx: Ctx): ProjectConfig[];
@@ -165,8 +166,8 @@ export interface TnaCommands {
 	/** 换一个 agent 接着做：正在跑的先停下，工作区与历史决定带过去 */
 	setExecutor(ctx: Ctx, taskId: string, executor: ExecutorChoice, reason: string): Task;
 	/** 可选的执行 agent；空 = 部署只有一个固定的执行端 */
-	/** offline：接入的机器这会儿没连着，派给它的活要等它连上 */
-	agents(): { id: string; name: string; model?: string; models?: string[]; default: boolean; offline?: boolean }[];
+	/** 只列这个租户能用的。offline：接入的机器这会儿没连着，派给它的活要等它连上 */
+	agents(tenantId: string): { id: string; name: string; model?: string; models?: string[]; default: boolean; offline?: boolean }[];
 	reportDefect(ctx: Ctx, taskId: string, description: string): Task;
 
 	inbox(ctx: Ctx): InboxResult;

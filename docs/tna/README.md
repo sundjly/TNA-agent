@@ -284,6 +284,8 @@ npm run tna -- /etc/tna/tna.yaml      # 或设置 TNA_CONFIG
 
 示例见 [config/tna.example.yaml](../../config/tna.example.yaml)。先起模型网关和 Perimeter 网关，再起 TNA。配置在启动时严格校验，不认识的字段、缺失的环境变量都直接报错退出。SIGTERM / SIGINT 依次停 HTTP、调度、执行器、数据库。
 
+**互不信任的客户不能共用一台服务端**：本机 agent 和验收命令以服务的系统用户运行，能直接读到整个数据库。同一家公司里互相信任的几个团队可以共用。见[租户隔离评审](isolation-review.md)。
+
 ### 用公司账号登录
 
 在 `auth` 下加 `oidc`（示例见配置文件），并在 IdP 登记回跳地址 `https://<你的域名>/auth/oidc/callback`。组到租户的映射沿用 `groupTenants`；IdP 要把组放进 id_token。想让会话超过 id_token 的有效期，需要 IdP 肯发 refresh token（多数要加 `offline_access`）。只对本地假 IdP 测过，没有接过真实的。
@@ -355,7 +357,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 | `webhooks.<名>` | `secretEnv`（值至少 16 字符）、`tenant`、`project`、`kind`（`generic` 缺省、`github`、`linear`、`alertmanager`、`sentry`） |
 | `scheduler` | `slots`、`interruptLimit`、`askLimit`（归属拿不准时每人每天最多问几次，缺省 5）、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`counterMs`（每次提交花多久故意改坏代码、看检查发现不发现，缺省 60000，0 = 关）、`sweepMs` |
 | `billing` | 可省。`currency`、`seatPrice`、`pointPrice`、`monthlyBudget`、`alertAt`、`hourlyRateUsd`（人工时薪） |
-| `outbound` | 可省，不写就没有出站 webhook。`hosts`（精确主机名）、`signingKeyEnv`（值至少 32 字符）、`allowPrivate` |
+| `outbound` | 可省，不写就没有出站 webhook。`hosts`（精确主机名，所有租户都能用）、`tenantHosts`（`{ 租户: [主机名] }`，只给那个租户）、`signingKeyEnv`（值至少 32 字符）、`allowPrivate` |
 | `schedules[]` | `id`、`tenant`、`project`、`title`、`everyMinutes` 或 `daily` + `timeZone` |
 
 密钥只写环境变量名（`*Env`）。production 模式下，用户标识是 `issuer|sub`，`owners` / `members` / `admins` 要按这个格式写。
@@ -412,7 +414,7 @@ TNA 读不到网关的设置，启动时只能打印上面的提醒。
 - PR 正文与 issue 评论按任务原话的语言写：有中文就是中文，否则是英文。
 - 令牌的主人离开公司后，令牌要人工撤销，或等他从配置的成员里去掉：TNA 不向 IdP 回查。
 - TNA 的 production 登录和带 bearer 的网关凭证没有对真实 IdP 测过；bearer 从环境变量读取、不会轮换。
-- 单进程、单 SQLite 库，不支持水平扩展。
+- 单进程、单 SQLite 库，不支持水平扩展。多租户是逻辑隔离，互不信任的客户不要共用一台，见[租户隔离评审](isolation-review.md)。
 - 推送没有对真实厂商的推送服务发过（加密用 RFC 8291 的例子核对，收消息在真实 Chromium 里测过）；语音识别只用替身测过。
 - 端到端测试用 mock 模型，没有验证过任何真实模型的产出质量。
 - 导入与提炼出的记忆以中文写成，英文界面里也显示中文。

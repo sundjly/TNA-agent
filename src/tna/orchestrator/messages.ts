@@ -157,7 +157,7 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 				taskType: task.taskType, kind: task.kind,
 				grants: core.autonomy.l4Grants(ctx, task.taskType, project.repos.map((r) => r.id)),
 				relays: (repo) => core.settings.executor.relays?.(repo) ?? false,
-				agents: (core.settings.agents?.list ?? []).map(({ id: agent, name }) => ({ id: agent, name })),
+				agents: core.agents(tenantId).map(({ id: agent, name }) => ({ id: agent, name })),
 				memoryDefaults: project.repos.flatMap((r) => core.autonomy.defaultCriteria(ctx, task.taskType, r.id).map((c) => ({ ...c, repo: c.repo ?? r.id }))),
 			};
 			let draft: ContractDraft;
