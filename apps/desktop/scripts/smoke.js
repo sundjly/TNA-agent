@@ -123,9 +123,10 @@ const scene = async () => {
 	const alive = running && running.exitCode === null && running.signalCode === null;
 	// 卡在系统库里的话 Go 自己的调用栈看不到：有 gdb 就先把每个线程停在哪儿问出来
 	if (process.platform === "linux" && alive) {
-		const bt = spawnSync("sudo", ["-n", "gdb", "-p", String(running.pid), "-batch", "-ex", "thread apply all bt 40"], { encoding: "utf8", timeout: 90_000 });
-		const lines = (bt.stdout ?? "").split("\n").filter((line) => /^(Thread|#)/.test(line));
-		if (lines.length) console.error(`── gdb：每个线程停在哪儿 ──\n${lines.slice(0, 400).join("\n")}`);
+		// 不去网上找调试符号：网页引擎的符号有几百兆，等不起
+		const bt = spawnSync("sudo", ["-n", "gdb", "-p", String(running.pid), "-batch", "-iex", "set debuginfod enabled off", "-iex", "set pagination off", "-ex", "bt 80", "-ex", "info threads"], { encoding: "utf8", timeout: 60_000 });
+		const lines = (bt.stdout ?? "").split("\n").filter((line) => /^(Thread|#|\*?\s+\d+\s)/.test(line));
+		console.error(`── gdb：主线程停在哪儿 ──\n${lines.slice(0, 300).join("\n") || `没问出来（${bt.status ?? bt.signal ?? bt.error}）：${(bt.stderr ?? "").slice(-600)}`}`);
 	}
 	if (POSIX && alive) {
 		running.kill("SIGQUIT");
@@ -133,7 +134,7 @@ const scene = async () => {
 	}
 	if (existsSync(errors)) {
 		const lines = readFileSync(errors, "utf8").split("\n");
-		const at = lines.findIndex((line) => line.startsWith("SIGQUIT"));
+		const at = lines.findIndex((line) => /^(SIG[A-Z]+: |fatal error: |panic: )/.test(line));
 		const said = at < 0 ? lines : lines.slice(0, at);
 		console.error(`── 应用的标准错误 ──\n${said.slice(-60).join("\n")}`);
 		if (at >= 0) console.error(`── 每个 goroutine 停在哪儿 ──\n${lines.slice(at, at + 1500).join("\n")}`);
