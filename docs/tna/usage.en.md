@@ -57,7 +57,7 @@ tna --version
 
 The rest of this guide writes `tna`. Without a global install, replace `tna` with `npx tna-cli`.
 
-- **Desktop app** (experimental): installers are on [Releases](https://github.com/sundjly/perimeter-agent/releases) and include Node.js. See [desktop and phone apps](apps.en.md).
+- **Desktop app** (experimental): installers are on [Releases](https://github.com/sundjly/TNA-agent/releases) and include Node.js. See [desktop and phone apps](apps.en.md).
 - **From source**: see [section 9](#9-run-from-source).
 - **Language**: the command line follows the system language. Set `TNA_LANG=en` or `TNA_LANG=zh` to choose. The web interface has a switch in Settings.
 - **Where data lives**: everything is in `~/.tna`. The `TNA_HOME` environment variable moves it. The full list is in [section 8](#8-files-and-environment-variables).
@@ -196,7 +196,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/perimeter-agent@v1.0.0-rc.2
+      - uses: sundjly/TNA-agent@v1.0.0-rc.2
 ```
 
 Results are marked on the changed lines and written to the job summary. When tests were bent, by default it only marks them and does not fail the job. When the tests could not be run (exit code 2), the step still fails.
@@ -541,7 +541,7 @@ Environment variables:
 ## 9. Run from source
 
 ```bash
-git clone https://github.com/sundjly/perimeter-agent.git && cd perimeter-agent
+git clone https://github.com/sundjly/TNA-agent.git && cd TNA-agent
 ```
 
 ```bash

@@ -25,8 +25,8 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/sundjly/perimeter-agent/apps/desktop/bridge"
-	"github.com/sundjly/perimeter-agent/apps/desktop/core"
+	"github.com/sundjly/TNA-agent/apps/desktop/bridge"
+	"github.com/sundjly/TNA-agent/apps/desktop/core"
 )
 
 //go:embed src/ui
@@ -42,8 +42,8 @@ var trayTemplate []byte
 var appIcon []byte
 
 const (
-	docs    = "https://github.com/sundjly/perimeter-agent/blob/main/docs/tna/README.md"
-	website = "https://github.com/sundjly/perimeter-agent"
+	docs    = "https://github.com/sundjly/TNA-agent/blob/main/docs/tna/README.md"
+	website = "https://github.com/sundjly/TNA-agent"
 	localID = "local"
 	retry   = 10 * time.Second
 	mac     = runtime.GOOS == "darwin"

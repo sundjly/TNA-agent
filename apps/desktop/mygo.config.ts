@@ -29,7 +29,7 @@ export default {
 	urlSchemes: ["tna"],
 	// 没有公钥就不出更新清单；应用改成提示去下载
 	// 不出增量包：每版多十几个文件挂在 Release 上，省下的下载量不值
-	...(publicKey ? { updates: { publicKey, github: "sundjly/perimeter-agent", deltas: 0 } } : {}),
+	...(publicKey ? { updates: { publicKey, github: "sundjly/TNA-agent", deltas: 0 } } : {}),
 	macos: {
 		// 没有证书时是临时签名：能用，只是首次打开要多点一步
 		signingIdentity: set(env.TNA_MAC_IDENTITY),

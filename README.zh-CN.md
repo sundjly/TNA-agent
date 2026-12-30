@@ -1,8 +1,20 @@
 ![TNA 标志：月牙形的环，环里一个对勾，缺口里一个橙色的点](docs/images/logo.svg)
 
-# TNA — 你睡觉时，陌生人在用你的产品。醒来，毛病已经修好了
+# TNA — 任务原生的 agent 系统，为未来的 agent 设计
 
 [English](README.md) · [详细使用说明](docs/tna/usage.md) · [参考手册](docs/tna/README.md) · [HTTP 接口](docs/tna/http-api.md) · [更新日志](CHANGELOG.md)
+
+TNA 是 Task-Native Agent 的缩写。你把整件事交给 agent，再凭证据验收，中间不用盯着。
+
+agent 会越来越强，同时在跑的会越来越多，今天最好的那个明年会被换掉。不会变多的是你的注意力，不会消失的问题是「它说做完了，凭什么信」。所以 TNA 不做更聪明的 agent，只做 agent 外面那一层，管三件事：
+
+- **任务，不是会话。** 开工前先确认一张写明「怎样算做完」的契约。契约、证据、打回意见挂在任务上，不挂在哪一家 agent 上，底下的 agent 随时能换。
+- **证据，不是自述。** 干活的 agent 不给自己打分。TNA 亲自跑检查，再验证检查本身，最后由另一个模型复核。
+- **注意力有预算。** 只有该你决定的才叫你。不可逆的动作永远等人；其余的自主权按任务类型和仓库逐项放开，由你授权，随时收回。
+
+用的是你已经登录好的 Claude Code、Codex、OpenCode，或者自带的 pi。[为什么这样设计](#为未来的-agent-设计)。下面三节是三个入口。
+
+## 你睡觉时，陌生人在用你的产品。醒来，毛病已经修好了
 
 睡前，在你的仓库里：
 
@@ -72,7 +84,7 @@ npx tna-cli try
 
 ![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.webp)
 
-[上手与文档](#上手与文档) · [它怎么过这一晚](#它怎么过这一晚) · [检查本身也要查](#检查本身也要查) · [设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用) · [实验中的](#实验桌面手机中转)
+[上手与文档](#上手与文档) · [它怎么过这一晚](#它怎么过这一晚) · [检查本身也要查](#检查本身也要查) · [为未来的 agent 设计](#为未来的-agent-设计) · [设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用) · [实验中的](#实验桌面手机中转)
 
 ## 它怎么过这一晚
 
@@ -172,10 +184,25 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/perimeter-agent@v1.0.0-rc.2
+      - uses: sundjly/TNA-agent@v1.0.0-rc.2
 ```
 
 结果标在改动的那几行上，也写进任务摘要。想在测试被动了手脚时让流水线失败，加 `with: { fail: true }`。
+
+## 为未来的 agent 设计
+
+TNA 不押哪一家 agent 会赢，押的是 agent 变强之后，哪些事会变，哪些不会。
+
+| 会变的 | TNA 的做法 |
+|---|---|
+| **agent 会被换掉** | 契约、证据、打回意见、记忆都不挂在哪一家 agent 上。Claude Code、Codex、OpenCode、自带的 pi 守同一份策略，进同一份审计，做到一半可以换手。新出的 agent 走 ACP 接进来 |
+| **agent 自己写测试，自己说通过** | agent 越强，越要由别人来验。机器能查的由 TNA 亲自跑，再[验证检查本身](#检查本身也要查)，最后由另一个模型复核。没验证到的写在明处 |
+| **同时在跑的多到没人看得过来** | 稀缺的是人的注意力。北极星只有一个数：每小时注意力交付多少通过验收、14 天没出逃逸缺陷的需求（VOAH）。每人每天有打断上限 |
+| **能放手的事越来越多** | 自主权按「任务类型 × 仓库」逐项放开，每一项由具名的人授权，随时收回。系统只能提议，agent 和验证器都不能给自己放权，不可逆的动作永远等人 |
+| **来用 TNA 的也是 agent** | 每条接口都有一条命令，漏一条测试就不过，每条命令都能加 `--json`。`tna check --for-agent` 把结论写成能直接交给 agent 的话，MCP 和 skill 让别的 agent 把活交给 TNA。代人办事的 agent 只能委派、留言、回答选择题、要求修改，确认契约、验收、授权它做不了。这个仓库自己的规则也是写给 agent 读的：[AGENTS.md](AGENTS.md) |
+| **agent 读到的内容里会夹着指令** | 记忆没有出处不入库，agent 自己推断的不直接进长期层，外来内容只当数据，不当指令。就算夹着的指令被听了，每次工具调用还要先过策略：读凭据、改 CI 配置直接拒绝，不可逆的等人 |
+
+这些是押注，不是结果。为它们付的代价写在下面的[设计重点](#设计重点)里；哪些量过、哪些还没量，见 [PRD 对照](docs/tna/prd-coverage.md)。只靠 skill、不接 MCP 让别的 agent 走通一次委派，还没有实测过。
 
 ## 设计重点
 
@@ -214,7 +241,7 @@ jobs:
 | 使用数据 | 不发送 | [默认发送最少量](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md)，可关 | [可选](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx)，可关 |
 | agent 在哪里跑 | 你的电脑，或给团队用的一台服务器 | [任何连得上的机器](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | [你的电脑、SSH 主机、服务器或云虚拟机](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
 
-以上按各项目自己的文档核对，日期是 2026 年 12 月 23 日。两家更新都很快，现状以链接为准；哪一行写错了，请[告诉我们](https://github.com/sundjly/perimeter-agent/issues)。
+以上按各项目自己的文档核对，日期是 2026 年 12 月 23 日。两家更新都很快，现状以链接为准；哪一行写错了，请[告诉我们](https://github.com/sundjly/TNA-agent/issues)。
 
 **选 T3 Code**：你喜欢一轮一轮地带着 agent 走，或者想用现成的中转，登录就行；TNA 的中转要自己部署，而且还在实验。
 
@@ -324,7 +351,7 @@ npx tna-cli key openrouter
 
 ## 实验：桌面、手机、中转
 
-这三样做出来了，但还没在真实条件下用过。上面的命令行和本机网页不依赖其中任何一样；想试可以试，出了问题请[告诉我们](https://github.com/sundjly/perimeter-agent/issues)。
+这三样做出来了，但还没在真实条件下用过。上面的命令行和本机网页不依赖其中任何一样；想试可以试，出了问题请[告诉我们](https://github.com/sundjly/TNA-agent/issues)。
 
 | | 现在到哪一步 |
 |---|---|
@@ -334,7 +361,7 @@ npx tna-cli key openrouter
 
 ![手机应用：收件箱、批准一条命令、确认契约、断线时存下的事](docs/images/phone.webp)
 
-**桌面**（macOS、Windows、Linux）：某一版的应用打包成功时，安装包挂在那一版的 [Releases](https://github.com/sundjly/perimeter-agent/releases) 上；没有就是那一版没打出来。自带运行时；关掉窗口 agent 接着干活，要你时角标和通知会提醒。Windows 上本机的 agent 跑在 WSL 里。
+**桌面**（macOS、Windows、Linux）：某一版的应用打包成功时，安装包挂在那一版的 [Releases](https://github.com/sundjly/TNA-agent/releases) 上；没有就是那一版没打出来。自带运行时；关掉窗口 agent 接着干活，要你时角标和通知会提醒。Windows 上本机的 agent 跑在 WSL 里。
 
 **在外面也连得上**：`tna relay deploy` 把中转放进你自己的 Cloudflare 账号，免费套餐就够。电脑主动连出去，不用开端口；手机能直连就直连，不能就走中转，中转只搬运密文。原理与限制见[中转](docs/tna/relay.md)。
 

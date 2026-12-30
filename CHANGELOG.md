@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 仓库改名为 [`sundjly/TNA-agent`](https://github.com/sundjly/TNA-agent)，旧地址 `sundjly/perimeter-agent` 由 GitHub 自动跳转。`package.json`、两份首页、使用文档、桌面与手机应用里的地址，以及 PR 上用的 `uses: sundjly/TNA-agent@…` 都换成了新名字；桌面应用的 Go 模块路径一并改了。Perimeter 网关还叫 Perimeter，镜像仍是 `ghcr.io/<owner>/tna`。npm 可信发布者里登记的仓库名要由仓库主人手动改（见[发布](docs/operations/release.md)）。
+- 首页开头改成先说 TNA 是什么：任务原生的 agent 系统（Task-Native Agent），管三件事：任务不是会话、证据不是自述、注意力有预算。新增「为未来的 agent 设计」一节，写 agent 变强之后哪些会变、TNA 各自怎么做。`tna tonight` 从大标题挪成第一个小节，内容没动。
 - 桌面应用从 Electron 换成 [MyGo](https://github.com/egoist/mygo)（Go 加系统自带的网页引擎），功能和界面照旧：欢迎页、选仓库和拖文件夹登记、自动登录、每台服务器一个窗口、关窗后接着干活、托盘与角标、通知、不让电脑睡着、`tna://` 链接、经中转的端到端加密连接、把 `tna` 装进终端、检查更新。安装包不再带一整个浏览器：Linux 的 `.deb` 和 `.AppImage` 约 50 MB，Windows 的安装程序约 6 MB；服务端要的 Node.js 仍带在里面。和以前不一样的地方：
   - 系统要求：macOS 14（macOS 13 上能开，但每次退出后各台服务器要重新登录）、Windows 10（要有 WebView2 运行时，Windows 11 自带）、Linux 要 GTK 4.14 和 WebKitGTK 6.0（Ubuntu 24.04、Debian 13、Fedora 40 起）。
   - 装着 Electron 那一版的不会自己升到这一版，要重新下载安装。连过的服务器记在 `settings.json` 里，会带过来；各台服务器的登录要重新做一次（窗口的大小位置也重新记）。Linux 上 `.deb` 装到 `/opt/tna-desktop`，以前是 `/opt/TNA`。

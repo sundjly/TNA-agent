@@ -15,10 +15,10 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/sundjly/perimeter-agent/apps/desktop/bridge"
-	"github.com/sundjly/perimeter-agent/apps/desktop/core"
-	"github.com/sundjly/perimeter-agent/apps/desktop/links"
-	"github.com/sundjly/perimeter-agent/apps/desktop/tunnel"
+	"github.com/sundjly/TNA-agent/apps/desktop/bridge"
+	"github.com/sundjly/TNA-agent/apps/desktop/core"
+	"github.com/sundjly/TNA-agent/apps/desktop/links"
+	"github.com/sundjly/TNA-agent/apps/desktop/tunnel"
 )
 
 func itoa(n int) string { return strconv.Itoa(n) }

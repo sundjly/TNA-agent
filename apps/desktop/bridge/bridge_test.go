@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sundjly/perimeter-agent/apps/desktop/tunnel"
+	"github.com/sundjly/TNA-agent/apps/desktop/tunnel"
 )
 
 // 本机转发和隧道：对着真的服务与中转（../test/bridge-fixture.ts 用 Node 把它们起在回环上）。

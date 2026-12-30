@@ -12,7 +12,7 @@
 | Windows 10 / 11 | `.exe` | Windows 10 上要先有 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 自带。本机的 TNA 跑在 WSL 里：编码 agent 与策略钩子都要 POSIX 环境。没有 WSL 也能装，用来连接别处的 TNA |
 | Linux | `.AppImage`、`.deb` | 要 GTK 4.14 和 WebKitGTK 6.0 以上，也就是 Ubuntu 24.04、Debian 13、Fedora 40 起；`.deb` 会自己带上这两样 |
 
-某一版的应用打包成功时，安装包挂在那一版的 [GitHub Releases](https://github.com/sundjly/perimeter-agent/releases) 上；没有就是那一版没打出来。窗口用系统自带的网页引擎，所以安装包只有几十兆；服务端要的 Node.js 带在里面，不用另装。仍需要 git，以及一个已登录的 agent；没有的话在欢迎页填一把模型的 API 密钥，用自带的 pi。
+某一版的应用打包成功时，安装包挂在那一版的 [GitHub Releases](https://github.com/sundjly/TNA-agent/releases) 上；没有就是那一版没打出来。窗口用系统自带的网页引擎，所以安装包只有几十兆；服务端要的 Node.js 带在里面，不用另装。仍需要 git，以及一个已登录的 agent；没有的话在欢迎页填一把模型的 API 密钥，用自带的 pi。
 
 - 第一次打开会找出装好的 agent、让你选仓库，之后直接进收件箱。把文件夹拖进窗口就能再登记一个仓库。
 - 关掉窗口，agent 接着干活；有任务在跑时不让电脑睡着。角标是等你处理的件数。

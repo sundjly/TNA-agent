@@ -11,7 +11,7 @@ import { store, useApp } from "../store";
 import { Button, Card, Chip, Dot, Icon, Notice, Row, T } from "../ui/kit";
 import { useTheme } from "../ui/theme";
 
-const SITE = "https://github.com/sundjly/perimeter-agent";
+const SITE = "https://github.com/sundjly/TNA-agent";
 
 function ServerCard({ snapshot, last }: { snapshot: Snapshot; last: boolean }) {
 	const theme = useTheme();
