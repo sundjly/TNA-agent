@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -54,7 +53,8 @@ func swapsInPlace(goos string, env func(string) string) bool {
 	if goos == "darwin" {
 		return false
 	}
-	return !(goos == "linux" && filepath.IsAbs(env("APPIMAGE")) && filepath.IsAbs(env("APPDIR")))
+	// 只有 Linux 上有 AppImage，那边的绝对路径以 / 开头（不用 filepath.IsAbs：它按跑测试的那个系统判断）
+	return !(goos == "linux" && strings.HasPrefix(env("APPIMAGE"), "/") && strings.HasPrefix(env("APPDIR"), "/"))
 }
 
 // 能自己更新时去哪里找、找到的那一版怎么装；测试里换掉。
