@@ -77,10 +77,13 @@ describe("TNA 服务端配置", () => {
 		assert.deepEqual(config.agents!.list[0], { id: "claude", kind: "claude", command: "claude", args: [], passEnv: [], env: {}, model: "sonnet", fastModel: "haiku" });
 		assert.equal(config.agents!.default, "claude");
 		assert.equal(config.agents!.workspaceRoot, join(dir, "ws"));
-		assert.deepEqual(config.models, { verifier: { different: [{ agent: "oc" }], same: { agent: "claude" } }, drafter: { agent: "claude", model: "haiku" }, attribution: { agent: "claude" }, approvals: { agent: "claude", model: "haiku" } });
+		assert.deepEqual(config.models, { verifier: { different: [{ agent: "oc" }], same: { agent: "claude" } }, drafter: { agent: "claude", model: "haiku" }, attribution: { agent: "claude" }, approvals: { agent: "claude", model: "haiku" }, irreversible: { agent: "claude", model: "haiku" } });
 		assert.equal(load((c) => { local(c); c.models = { ...c.models, approvals: "off" }; }, { TNA_TOKEN: "t" }).models.approvals, undefined, "写 off 关掉过滤 agent");
+		assert.equal(load((c) => { local(c); c.models = { ...c.models, irreversible: "off" }; }, { TNA_TOKEN: "t" }).models.irreversible, undefined, "写 off 关掉不可逆复核");
+		assert.equal(load((c) => { local(c); c.models = { ...c.models, irreversible: false }; }, { TNA_TOKEN: "t" }).models.irreversible, undefined);
 		assert.deepEqual(load((c) => { local(c); c.models = { ...c.models, approvals: { agent: "oc" } }; }, { TNA_TOKEN: "t" }).models.approvals, { agent: "oc" });
 		assert.equal(load((c) => { local(c); delete c.agents.list[0].fastModel; }, { TNA_TOKEN: "t" }).models.approvals, undefined, "没有便宜的模型就不默认开");
+		assert.equal(load((c) => { local(c); delete c.agents.list[0].fastModel; }, { TNA_TOKEN: "t" }).models.irreversible, undefined);
 		assert.deepEqual(load((c) => { local(c); c.tenants[0].projects[0].executor = { agent: "oc" }; }).tenants[0]!.projects[0]!.executor, { agent: "oc" });
 		rejects("agents.list[0].kind", /claude/, (c) => { local(c); c.agents.list[0].kind = "x"; });
 		rejects("agents.list[1].command", /缺失/, (c) => { local(c); delete c.agents.list[1].command; });
@@ -146,6 +149,12 @@ describe("TNA 服务端配置", () => {
 			],
 		});
 		assert.ok(!/ghp_|deploy|lin_api/.test(JSON.stringify(config.tenants)), "项目配置会给前端用");
+		// 合并即上线要写明；写明的仓库不套用项目共用的发布命令
+		const merging = load((c) => { full(c); project(c).repos[0].github.mergeIsRelease = true; }, env).integrations.repos[0]!;
+		assert.deepEqual([merging.github!.mergeIsRelease, merging.release], [true, undefined]);
+		const notices = (change: (c: any) => void) => load((c) => { full(c); change(c); }, env).notices;
+		assert.match(notices((c) => { project(c).repos[0].github.mergeIsRelease = true; })!.join(), /web-shop 写明了 mergeIsRelease.*发布命令不会用在它上面/);
+		assert.equal(notices(() => {}), undefined);
 		assert.deepEqual([config.webhooks.gh!.kind, config.webhooks.plain!.kind], ["github", undefined]);
 
 		const at = "tenants[0].projects[0]";
@@ -153,6 +162,7 @@ describe("TNA 服务端配置", () => {
 		bad(`${at}.repos[0].github.repo`, /owner\/name/, (c) => { project(c).repos[0].github.repo = "../etc"; });
 		bad(`${at}.repos[0].github.apiUrl`, /https/, (c) => { project(c).repos[0].github.apiUrl = "http://ghe.test/api/v3"; });
 		bad(`${at}.repos[0].github.tokenEnv`, /没有设置/, (c) => { project(c).repos[0].github.tokenEnv = "NOPE"; });
+		bad(`${at}.repos[0].github.mergeIsRelease`, /只能写一个/, (c) => { project(c).repos[0].github.mergeIsRelease = true; project(c).repos[0].release = project(c).release; });
 		bad(`${at}.repos[0].source`, /必须有本机 source/, (c) => { delete project(c).repos[0].source; });
 		bad(`${at}.release.passEnv[0]`, /没有设置/, (c) => { project(c).release.passEnv = ["NOPE"]; });
 		bad(`${at}.requirements[1].provider`, /github 或 linear/, (c) => { project(c).requirements[1].provider = "jira"; });
@@ -235,6 +245,12 @@ describe("TNA 服务端配置", () => {
 		}, env).enterprise;
 		assert.deepEqual(on, { billing: { currency: "USD", seatPrice: 30, pointPrice: 12, monthlyBudget: 500, alertAt: [0.8, 1] }, hourlyRateUsd: 60, outbound: { hosts: ["hooks.test"], signingKey: env.OUT } });
 		for (const host of ["*.test", "https://hooks.test", "HOOKS.test", "hooks.test/x"]) rejects("outbound.hosts[0]", /主机名/, (c) => (c.outbound = { hosts: [host], signingKeyEnv: "OUT" }), env);
+		rejects("outbound.hosts", /缺/, (c) => (c.outbound = { signingKeyEnv: "OUT" }), env);
+		const own = (tenantHosts: unknown) => (c: any) => (c.outbound = { hosts: ["hooks.test"], tenantHosts, signingKeyEnv: "OUT" });
+		const { id } = load().tenants[0]!;
+		assert.deepEqual(load(own({ [id]: ["mine.test"] }), env).enterprise.outbound!.tenantHosts, { [id]: ["mine.test"] });
+		rejects("outbound.tenantHosts.nobody", /没有这个租户/, own({ nobody: ["mine.test"] }), env);
+		rejects(`outbound.tenantHosts.${id}[0]`, /主机名/, own({ [id]: ["*.test"] }), env);
 		rejects("outbound.signingKeyEnv", /32/, (c) => (c.outbound = { hosts: ["hooks.test"], signingKeyEnv: "SHORT" }), env);
 		rejects("billing.currency", /大写/, (c) => (c.billing = { currency: "usd" }));
 	});

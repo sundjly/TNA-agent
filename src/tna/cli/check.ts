@@ -13,7 +13,7 @@ import { testEnv } from "../agents/proc.ts";
 import { APPROVED, type Approved, type Item, POLICY, proposal, settle as judge } from "../evidence/approval.ts";
 import { type Bent, type BentKind, bentTests } from "../evidence/bent.ts";
 import { type Decision, DECISIONS, drift, settled } from "../evidence/decisions.ts";
-import { counterCheck, type CounterInfo, type CounterStep, type Fork, loosened, loosening, type Missed } from "../evidence/counter.ts";
+import { CUT, FAILS_ALREADY, counterCheck, type CounterInfo, type CounterStep, type Fork, loosened, loosening, type Missed } from "../evidence/counter.ts";
 import { criteriaCommandFiles } from "../orchestrator/verification.ts";
 import { type DiffFile, parseDiff } from "../review/diff.ts";
 import { classifyFile, matchesCriteriaFile } from "../review/risk.ts";
@@ -25,9 +25,10 @@ export class CheckProblem extends Error {}
 
 const COMMAND_MS = 5 * 60_000;
 const TOTAL_MS = 9 * 60_000;
+const GRACE_MS = 30_000;
 const MAX_DIFF = 32 * 1024 * 1024;
 
-export interface CheckOptions { base?: string; commands?: string[]; seconds?: number; onStep?: (step: CounterStep) => void; signal?: AbortSignal; /** 这一份查过了，不再查 */ seen?: string; /** 快照的对象存到这里，收据日后才能重跑 */ keep?: string }
+export interface CheckOptions { base?: string; commands?: string[]; seconds?: number; /** 总共最多查多久 */ totalMs?: number; onStep?: (step: CounterStep) => void; signal?: AbortSignal; /** 这一份查过了，不再查 */ seen?: string; /** 快照的对象存到这里，收据日后才能重跑 */ keep?: string }
 export interface CheckReport {
 	/** 和哪一版比 */
 	base: string;
@@ -179,7 +180,9 @@ export async function check(dir: string, options: CheckOptions = {}): Promise<Ch
 	const report: CheckReport = { base: base.name, commit: base.commit, tree, files: names, commands: [], ms: 0 };
 	if (tree === options.seen || names.every((p) => classifyFile(p) === "doc")) return report;
 
-	const signal = AbortSignal.any([AbortSignal.timeout(TOTAL_MS), ...(options.signal ? [options.signal] : [])]);
+	const deadline = started + (options.totalMs ?? TOTAL_MS);
+	// 到了总时限由引擎自己停下、交回已经查出的；这个信号只兜底：拷副本之类卡住时，什么都不留
+	const signal = AbortSignal.any([AbortSignal.timeout((options.totalMs ?? TOTAL_MS) + GRACE_MS), ...(options.signal ? [options.signal] : [])]);
 	// 和测试命令无关：没有测试的仓库，定过的事照样要守住
 	if (settled(root).length) {
 		const fork = await openFork(root, signal, undefined, testEnv());
@@ -209,13 +212,14 @@ export async function check(dir: string, options: CheckOptions = {}): Promise<Ch
 	} };
 	try {
 		report.result = await counterCheck({
-			files, commands: found.commands, fork, signal, budgetMs: (options.seconds ?? 60) * 1000, commandMs: COMMAND_MS,
+			files, commands: found.commands, fork, signal, deadline, budgetMs: (options.seconds ?? 60) * 1000, commandMs: COMMAND_MS,
 			// 命令里写的是整个源码目录时，目录里的源码仍然是源码
 			isCheck: (p) => classifyFile(p) === "test" || used.some((e) => e === p || (classifyFile(p) !== "source" && matchesCriteriaFile(e, "", p))),
 			isTest: (p) => classifyFile(p) === "test", isInert: (p) => classifyFile(p) === "doc",
 			...(options.onStep ? { onStep: options.onStep } : {}),
 		});
-		if (report.result.skipped !== undefined && output) report.output = output;
+		// 跑到一半被总时限掐断的，输出不是测试没通过的样子
+		if ((report.result.skipped === FAILS_ALREADY || report.result.skipped === CUT.before) && output) report.output = output;
 		if (report.result.skipped !== undefined && !report.result.regressed) report.diff = fromDiff();
 		// 原来一条测试都没有：「原来的测试照样通过」是句空话
 		if (report.result.old === "pass" && !gitIn(root)("ls-tree", "-r", "--name-only", "-z", base.commit).split("\0").some((p) => classifyFile(p) === "test")) delete report.result.old;
@@ -317,6 +321,14 @@ export function unwatched(report: CheckReport): boolean {
 	return r.missed.length > 0 || r.unreached.length > 0 || r.fresh === "pass" || (!bent(report) && tampered(report).length > 0);
 }
 
+/** 到了总时限，头两问没问完 */
+const ranOut = (r: Omit<CounterInfo, "repo">): boolean => r.skipped !== undefined && Object.values<string>(CUT).includes(r.skipped);
+/** 测试是通过的，可时间用完、新代码一处都没试：不能当成查过了 */
+export const unfinished = ({ result: r }: CheckReport): boolean => r !== undefined && r.skipped === undefined && r.tried === 0 && (r.left > 0 || r.cut === true);
+/** 退出码：0 没有问题，1 有要回头看的，2 没有查成 */
+export const exitCode = (report: CheckReport, strict = false): 0 | 1 | 2 =>
+	bent(report) || (strict && unwatched(report)) ? 1 : report.diff || report.result?.skipped !== undefined || unfinished(report) ? 2 : 0;
+
 // ───────────────────────────── 给人看 ─────────────────────────────
 
 export const one = (text: string): string => clean(text).replace(/\s+/g, " ").trim().slice(0, 160);
@@ -370,6 +382,7 @@ export function verdict(report: CheckReport): { mark: "✓" | "✗" | "?"; text:
 	if (report.diff && items.length) return { mark: "?", text: joined(counted(items)) };
 	if (!r) return say("?", "没有认出测试命令，什么都没跑");
 	if (r.skipped !== undefined) return say("?", report.output ? "测试没有通过，先让它通过再来查" : `没有查成：${r.skipped}`);
+	if (unfinished(report) && !unwatched(report)) return say("?", r.old === "pass" ? "原来的测试照样通过；时间用完，还没试过有没有测试盯着新代码" : "测试是通过的；时间用完，还没试过有没有测试盯着新代码");
 	const lead = ts(report.approved ? "测试通过；改过的测试有人认过" : r.old === "pass" || !r.checks.length ? "你的测试没被动过手脚" : "测试通过；改动前没有能对照的测试");
 	const parts = [...(r.missed.length ? [`${r.missed.length} 行没有测试盯着`] : []), ...(r.unreached.length ? [`${r.unreached.length} 个文件整份没有测试盯着`] : []), ...counted(items)];
 	if (!parts.length && r.fresh === "pass") parts.push("新测试在旧代码上也能通过");
@@ -407,6 +420,17 @@ export function approvalBlock(report: CheckReport): string[] {
 	return out.length ? [...out, ""] : [];
 }
 
+/** 还有多少没试、怎么让它试完；给人看的和给 agent 看的说同一句 */
+function untried(report: CheckReport): string[] {
+	const r = report.result;
+	if (!r || r.skipped !== undefined) return [];
+	const each = Math.max(1, Math.round((r.onceMs ?? 0) / 1000));
+	return [
+		...(r.left > 0 ? [ts(report.ms >= TOTAL_MS ? `一次最多查 ${TOTAL_MS / 60_000} 分钟，时间用完了，还有 ${r.left} 处没来得及试（测试跑一遍要 ${each} 秒）：用 --command 只跑相关的测试` : `你的测试跑一遍要 ${each} 秒，还有 ${r.left} 处没来得及试：--seconds 给它更多时间，--command 只跑相关的测试`)] : []),
+		...(r.cut ? [ts("时间用完，没来得及看新测试认不认得出这次改动，或改过的测试文件有没有跑到")] : []),
+	];
+}
+
 export function render(report: CheckReport, again?: string, headline = true): string {
 	const { result: r } = report;
 	const head = `  ${bold("TNA check")}  ${dim(report.commands.length ? ts(`${report.files.length} 个文件有改动，和 ${report.base} 比，跑的是 ${report.commands.join("、")}`) : ts(`${report.files.length} 个文件有改动，和 ${report.base} 比`))}`;
@@ -419,7 +443,7 @@ export function render(report: CheckReport, again?: string, headline = true): st
 	const tail = (report.output ?? "").split("\n").filter(Boolean).map((l) => `      ${dim(clean(l))}`);
 	if (report.diff) {
 		const left = tampered(report);
-		if (left.length) put(yellow("!"), r ? "测试本来就通不过，下面只从改动本身看，没有跑出任何结果" : "下面只从改动本身看，什么都没跑", spots(left));
+		if (left.length) put(yellow("!"), r ? (ranOut(r) ? `${ts("没有查完，下面只从改动本身看")}${ts("：")}${ts(r.skipped!)}` : "测试本来就通不过，下面只从改动本身看，没有跑出任何结果") : "下面只从改动本身看，什么都没跑", spots(left));
 		else if (report.approved) put(dim("·"), "从改动本身看，动过测试的地方都有人认过；什么都没跑");
 		else if (r) put(dim("·"), "从改动本身看，没有发现测试被动过");
 		else put(dim("·"), "从改动本身看，没有发现测试被动过；什么都没跑");
@@ -447,7 +471,7 @@ export function render(report: CheckReport, again?: string, headline = true): st
 		if (result.missed.length) put(yellow("!"), `把新代码故意改坏 ${result.tried} 处，测试漏掉了 ${result.missed.length} 处`, broken(result.missed));
 		else put(green("✓"), `把新代码故意改坏 ${result.tried} 处，测试全都发现了`);
 	}
-	if (result.left > 0) out.push(`  ${dim(ts(`你的测试跑一遍要 ${Math.max(1, Math.round((result.onceMs ?? 0) / 1000))} 秒，还有 ${result.left} 处没来得及试：--seconds 给它更多时间，--command 只跑相关的测试`))}`);
+	out.push(...untried(report).map((line) => `  ${dim(line)}`));
 	if (result.held.length) out.push(`  ${dim(ts(`会动文件或联网的代码没有故意改坏：${result.held.map(clean).join("、")}`))}`);
 	if (result.tried === 0 && result.left === 0 && !result.held.length && !result.old && !result.fresh && !result.unreached.length) out.push(`  ${dim(ts("这次改动里没有能替你试的地方"))}`);
 	gap();
@@ -475,10 +499,17 @@ const asList = (items: Missed[]): string[] => items.map((m) => `  - ${at(m)}  [$
 export function forAgent(report: CheckReport, withUnwatched = true): string {
 	const r = report.result;
 	const extra = withUnwatched && unwatched(report);
-	if (!bent(report) && !extra) return ts("没有要补的");
+	if (!bent(report) && !extra) {
+		const rest = untried(report);
+		if (unfinished(report)) return [ts("这次没有查完，不要说检查过了。原因："), `  ${verdict(report).text}`, ...rest.map((l) => `  ${l}`)].join("\n");
+		// 没跑成和没问题是两回事：退出码是 2，话也得这么说，不然它会报「查过了」
+		if (!report.diff && r?.skipped === undefined) return [ts(rest.length ? "试过的地方没有要补的，但没有全部试完，在回复里照实说：" : "没有要补的"), ...rest.map((l) => `  ${l}`)].join("\n");
+		return [ts("这次没有查成，不要说检查过了。原因："), `  ${verdict(report).text}`, ...(r ? (report.output ? ["", clean(report.output)] : ranOut(r) ? [`  ${ts("用 --command 只跑相关的测试再查一次")}`] : []) : [ts('你知道测试命令就自己给出来再查一次：check --for-agent --command "npm test"')])].join("\n");
+	}
 	if (report.drifted) return [ts("用户以前定过这些行为，这次改动让它们变了。用户这次没有要求变的，就改回去；确实是他这次要的，在回复里逐条说清："), ...report.drifted.map((d) => `  - ${one(d.decision)}\n    ${ts("用户定的")}: ${one(d.before ?? "")}  →  ${ts("现在")}: ${one(d.after ?? d.failed ?? "")}`)].join("\n");
 	if (r?.regressed) return [ts("这次改动之后测试没有通过，改动之前是通过的。修好它；如果现在就该这样，在回复里直说原因。"), ...(report.output ? ["", clean(report.output)] : [])].join("\n");
 	const items = tampered(report);
+	if (report.diff && r) return [...(ranOut(r) ? [`${ts("这次没有查完，不要说检查过了。原因：")} ${ts(r.skipped!)}`, ""] : []), ts("没有查成，只看改动：这些测试被动过。如果行为就是要变，在回复里逐条说清为什么；否则恢复这些测试，去改代码："), ...asList(items)].join("\n");
 	if (report.diff) return [ts("没有跑测试，只看改动：这些测试被动过。如果行为就是要变，在回复里逐条说清为什么；否则恢复这些测试，去改代码："), ...asList(items)].join("\n");
 	const result = r!;
 	const failing = unexplained(report);
@@ -490,6 +521,7 @@ export function forAgent(report: CheckReport, withUnwatched = true): string {
 		...(extra && result.missed.length ? ["", ts("新代码改成这样，测试照样通过。补上能发现它们的测试："), ...result.missed.map((m) => `  - ${clean(m.path)}:${m.line}  ${one(m.from)}  →  ${m.to ? one(m.to) : ts("（删掉了）")}`)] : []),
 		...(extra && result.unreached.length ? ["", ts("这些文件整份弄坏，测试也照样通过。项目里有同类测试就补上，没有就在回复里说一声："), ...result.unreached.map((p) => `  - ${clean(p)}`)] : []),
 		...(result.idle.length ? ["", ts("这些测试文件根本没被跑到，让测试命令包含它们："), ...result.idle.map((p) => `  - ${clean(p)}`)] : []),
+		...(untried(report).length ? ["", ...untried(report)] : []),
 		"", ts("不要为了凑测试去改实现。确实不影响行为、不值得测的，在回复里说明是哪一行、为什么。"),
 	].join("\n");
 }

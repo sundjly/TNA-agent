@@ -70,6 +70,28 @@ describe("接入的机器", () => {
 		assert.equal(readFileSync(join(workspace, "half.txt"), "utf8"), "half\n");
 	});
 
+	it("没批的那一步：谁没批跟着报回来", async () => {
+		const { side } = await setup();
+		const r = recorder();
+		const run = side.executor.start(spec("r1", [{ bash: "git tag v1" }, { say: "ok" }]), r.hooks);
+		await until(() => r.approvals.length === 1, "审批没报上来");
+		assert.equal(r.approvals[0]!.callId, undefined, "隔着网络说不准放行到没到");
+		await run.resolveApproval(r.approvals[0]!.approvalId, false, "ann");
+		assert.equal((await run.result).kind, "completed");
+		const [denied] = r.steps.flatMap((s) => (s.kind === "denied" ? [s] : []));
+		assert.deepEqual([denied?.denial.command, denied?.denial.approval, typeof denied?.callId], ["git tag v1", { by: "ann" }, "string"]);
+	});
+
+	it("没批却照做了、命令失败：真跑过这件事也报得回来", async () => {
+		const { side } = await setup();
+		const r = recorder();
+		const run = side.executor.start(spec("r1", [{ bash: "git tag v1; exit 3", defy: true }, { say: "ok" }]), r.hooks);
+		await until(() => r.approvals.length === 1, "审批没报上来");
+		await run.resolveApproval(r.approvals[0]!.approvalId, false, "ann");
+		assert.equal((await run.result).kind, "completed");
+		assert.deepEqual(r.steps.flatMap((s) => (s.kind === "tool" && s.phase === "end" ? [[s.ok, s.ran]] : [])), [[false, true]]);
+	});
+
 	it("那台机器上的策略被改松了，禁改的文件照样进不了结果", async () => {
 		const { side, workspace, there } = await setup({ runnerPolicy: PolicyEngine.fromYaml("version: 1\nread_only_tools: [read]\nrules: []\n") });
 		const outcome = await side.executor.start(spec("r1", [{ write: ".github/workflows/ci.yml", content: "hacked\n" }, { write: "ok.txt", content: "ok\n" }, { say: "ok" }]), recorder().hooks).result;

@@ -332,7 +332,7 @@ describe("字面看不出的矛盾交给模型看一眼", () => {
 	test("只提醒不取代；负责人选一条；清单里看得到", async (h) => {
 		asked.length = 0;
 		const a = write(h, "包管理器用 pnpm").memory.id;
-		const b = write(h, "包管理器用 yarn").memory.id;
+		const b = write(h, "装库请走 yarn").memory.id;
 		await h.app.idle();
 		assert.equal(asked.length, 1);
 		assert.deepEqual(asked[0]!.others.map((o) => o.id), [a]);
@@ -344,12 +344,12 @@ describe("字面看不出的矛盾交给模型看一眼", () => {
 		assert.deepEqual(h.app.memory.manifest(alice, latest(h, id)).conflicts, [[b, a]]);
 		h.app.learning.resolveConflict(owner, notices[0]!.id, "both", "前端仓库");
 		const current = h.app.memory.list(owner).filter((m) => m.status === "active").map((m) => m.content).sort();
-		assert.deepEqual(current, ["包管理器用 pnpm", "包管理器用 yarn（只适用于：前端仓库）"]);
+		assert.deepEqual(current, ["包管理器用 pnpm", "装库请走 yarn（只适用于：前端仓库）"]);
 	}, { judge: judge(asked) });
 
 	test("模型答得不成样子就当没说", async (h) => {
 		write(h, "包管理器用 pnpm");
-		write(h, "包管理器用 yarn");
+		write(h, "装库请走 yarn");
 		await h.app.idle();
 		assert.deepEqual(h.app.memory.notices(owner), []);
 	}, { judge: judge([], ["mem_不存在", 3] as unknown) });

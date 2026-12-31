@@ -19,7 +19,7 @@ interface World {
 	secretProposal: string;
 	secretMessage: string;
 	secretArtifact: string;
-	secretToken: string;
+	secretToken: string; secretOutside: string;
 }
 
 async function world(): Promise<World> {
@@ -51,8 +51,9 @@ async function world(): Promise<World> {
 	app.autonomy.grant(HUMAN("carol"), { taskType: "bug-fix", repo: "vault", level: "L2", sampleRate: 0 });
 	toReview(app, secret.id);
 	const secretToken = h.server.enterprise.tokens.create(HUMAN("carol"), { kind: "personal", name: "SECRET", scopes: ["read"], days: 30 }).token.id;
+	const secretOutside = h.server.enterprise.outside.record(HUMAN("carol"), { project: "vaultproj", taskId: secret.id, role: "pm", hours: 1, source: "self", note: "SECRET" }).id;
 	const secretMessage = (await app.postMessage(HUMAN("carol"), { text: "x", taskId: secret.id })).messageId;
-	return { h, task: parent.id, child: child.id, secret: secret.id, mem, secretMem, secretTaskMem, manifest, secretManifest, secretProposal, secretMessage, secretArtifact: "art_secret", secretToken };
+	return { h, task: parent.id, child: child.id, secret: secret.id, mem, secretMem, secretTaskMem, manifest, secretManifest, secretProposal, secretMessage, secretArtifact: "art_secret", secretToken, secretOutside };
 }
 
 /** 每条路由一个合法请求，全部指向另一个项目的对象。新增路由不在这里登记就会测试失败 */
@@ -73,10 +74,15 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"GET /tasks/:id/evidence/:evidenceId": { path: `${t}/evidence/ev_secret` },
 		"POST /tasks/:id/confirm": { path: `${t}/confirm`, body: { expectedVersion: 1 } },
 		"POST /tasks/:id/redraft": { path: `${t}/redraft`, body: {} },
+		"POST /tasks/:id/not-high-risk": { path: `${t}/not-high-risk`, body: { expectedVersion: 1 } },
 		"POST /tasks/:id/cancel": { path: `${t}/cancel`, body: { reason: "r" } },
 		"POST /tasks/:id/retry": { path: `${t}/retry`, body: { reason: "r" } },
 		"POST /tasks/:id/takeover": { path: `${t}/takeover` },
 		"POST /tasks/:id/submit": { path: `${t}/submit`, body: { summary: "s" } },
+		"POST /tasks/:id/leftovers/:leftoverId": { path: `${t}/leftovers/l1`, body: { outcome: "kept" } },
+		"POST /tasks/:id/watch": { path: `${t}/watch`, body: {} },
+		"POST /tasks/:id/unwatch": { path: `${t}/unwatch`, body: {} },
+		"POST /tasks/:id/handback": { path: `${t}/handback`, body: { note: "" } },
 		"POST /tasks/:id/handoff": { path: `${t}/handoff`, body: { to: "bob", note: "" } },
 		"POST /tasks/:id/executor": { path: `${t}/executor`, body: { executor: { agent: "a" }, reason: "r" } },
 		"POST /tasks/:id/autonomy": { path: `${t}/autonomy`, body: { level: "L1", reason: "r" } },
@@ -86,6 +92,7 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /tasks/:id/findings/dismiss": { path: `${t}/findings/dismiss`, body: { expectedVersion: 1, evidenceId: "ev1", reason: "r" } },
 		"GET /inbox": {},
 		"POST /decisions/:taskId/:requestId/resolve": { path: `/decisions/${w.secret}/dec1/resolve`, body: { option: 0 } },
+		"POST /decisions/:taskId/:requestId/follow": { path: `/decisions/${w.secret}/dec1/follow` },
 		"GET /tasks/:id/card": { path: `${t}/card` },
 		"POST /tasks/:id/accept": { path: `${t}/accept`, body: { expectedVersion: 1, inspected: [] } },
 		"POST /tasks/:id/request-changes": { path: `${t}/request-changes`, body: { expectedVersion: 1, summary: "s" } },
@@ -106,12 +113,17 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /memories": { body: { layer: "project", namespace: "project:vaultproj", content: "注入" } },
 		"GET /memories/export": {},
 		"GET /memories/notices": {},
+		"GET /memories/supersessions": {},
+		"GET /memories/asks": {},
+		"POST /memories/asks/:id": { path: "/memories/asks/ask_secret", body: { accept: true } },
+		"POST /memories/erase-mine": { body: { confirm: "不是我" } },
 		"GET /memories/review-queue": { path: "/memories/review-queue?project=vaultproj" },
 		"GET /memories/:id/history": { path: `/memories/${w.secretMem}/history` },
 		"POST /memories/:id/confirm": { path: `/memories/${w.secretMem}/confirm` },
 		"POST /memories/:id/reject": { path: `/memories/${w.secretMem}/reject` },
 		"POST /memories/:id/correct": { path: `/memories/${w.secretTaskMem}/correct`, body: { content: "改" } },
 		"POST /memories/:id/stale": { path: `/memories/${w.secretMem}/stale`, body: {} },
+		"POST /memories/:id/restore": { path: `/memories/${w.secretMem}/restore` },
 		"DELETE /memories/:id": { path: `/memories/${w.secretTaskMem}` },
 		"POST /memories/:id/recall": { path: `/memories/${w.secretMem}/recall` },
 		"GET /recalls/:id": { path: "/recalls/rcl_secret" },
@@ -157,6 +169,10 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"GET /baselines": { path: "/baselines?project=vaultproj" },
 		"POST /baselines": { body: { project: "vaultproj", format: "json", content: "[]" } },
 		"POST /baselines/:project/:version/lock": { path: "/baselines/vaultproj/1/lock" },
+		"GET /outside-time": { path: "/outside-time?project=vaultproj" },
+		"POST /outside-time": { body: { project: "vaultproj", from: "2025-01-06", role: "pm", hours: 1, source: "self" } },
+		"POST /outside-time/:id/void": { path: `/outside-time/${w.secretOutside}/void`, body: { reason: "r" } },
+		"POST /tasks/:id/release/record": { path: `${t}/release/record`, body: { note: "n" } },
 		"GET /size-reviews": {},
 		"POST /size-reviews/:taskId": { path: `/size-reviews/${w.secret}`, body: { size: "S" } },
 		"GET /billing": {},
@@ -275,6 +291,7 @@ describe("各接口的正常路径", () => {
 			["GET", t], ["GET", `${t}/events?from=2`], ["GET", `${t}/brief`], ["GET", `${t}/artifacts/art1`], ["GET", `${t}/evidence/ev1`],
 			["POST", `${t}/confirm`, { expectedVersion: 1, size: "M", criteria: [{ text: "新判据", check: "machine", checkId: "test" }], budget: { timeMin: 1, costUsd: 0.5, interrupts: 1 }, subtasks: [{ key: "a", goal: "g", repo: "web", criteriaIds: [], dependsOn: [] }] }],
 			["POST", `${t}/redraft`, { goal: "新目标" }], ["POST", `${t}/cancel`, { reason: "r" }], ["POST", `${t}/retry`, { reason: "r" }],
+			["POST", `${t}/not-high-risk`, { expectedVersion: 1, reason: "只是示例" }],
 			["POST", `${t}/takeover`, {}], ["POST", `${t}/submit`, { summary: "s" }], ["POST", `${t}/handoff`, { to: "bob", note: "" }],
 			["POST", `${t}/autonomy`, { level: "L1", reason: "r" }], ["POST", `${t}/executor`, { executor: { agent: "a" }, reason: "r" }], ["POST", `${t}/defects`, { description: "d" }],
 			["POST", `${t}/steps/s1/flag`, {}],
@@ -286,11 +303,13 @@ describe("各接口的正常路径", () => {
 			["POST", `${t}/comments`, { text: "c", anchor: { artifactId: "art1", path: "a.ts", line: 3 } }],
 			["POST", `${t}/delivery/retry`, { repo: "web" }],
 			["POST", `${t}/delivery/abandon`, { repo: "web", reason: "手工推过了" }],
+			["POST", `${t}/release/record`, { note: "发布单完成了", at: "2026-01-01T10:00:00+08:00", ackClosed: true }],
+			["GET", "/outside-time?project=alpha"], ["POST", "/outside-time", { project: "alpha", from: "2025-01-06", role: "pm", hours: 6.5, source: "calendar", note: "周会" }],
 			["POST", "/batch/accept", { items: [{ taskId: w.task, expectedVersion: version(), inspected: [] }] }],
 			["POST", "/attention", { taskId: w.task, surface: "review", ms: 1200 }],
 			["GET", "/memories?layer=project&status=active&q=PNPM"],
 			["POST", "/memories", { layer: "project", namespace: "project:alpha", content: "用 vite", subject: "bundler", tags: ["build"] }],
-			["GET", "/memories/export"], ["GET", "/memories/notices"], ["GET", "/memories/review-queue?project=alpha"], ["GET", "/memories/review-queue"],
+			["GET", "/memories/export"], ["GET", "/memories/notices"], ["GET", "/memories/supersessions?status=proposed"], ["GET", "/memories/review-queue?project=alpha"], ["GET", "/memories/review-queue"],
 			["GET", `/memories/${w.mem}/history`],
 			["POST", `/memories/${proposed}/confirm`], ["POST", `/memories/${rejected}/reject`],
 			["GET", `/manifests/${w.manifest}`], ["GET", `/manifests/${w.manifest}/why/${item}`],
@@ -326,6 +345,10 @@ describe("各接口的正常路径", () => {
 			assert.equal(res.body.proposal.status, expected);
 			assert.deepEqual(res.body.proposal.evidenceTaskIds, [w.task]);
 		}
+		assert.deepEqual(h.calls.find((c) => c.name === "recordRelease")!.args, [w.task, { note: "发布单完成了", at: Date.parse("2026-01-01T02:00:00Z"), ackClosed: true }]);
+		assert.equal("unreleased" in (await h.call("alice", "GET", t)).body, false);
+		h.app.unreleased = () => [{ repo: "web", why: "unset" }];
+		assert.deepEqual((await h.call("alice", "GET", t)).body.unreleased, [{ repo: "web", why: "unset" }]);
 		const confirm = h.calls.find((c) => c.name === "confirmContract")!;
 		assert.equal(confirm.ctx!.actor.id, "alice");
 		assert.deepEqual(h.calls.find((c) => c.name === "resolveDecision")!.args, [w.task, "dec1", 0, "好"]);
@@ -633,8 +656,8 @@ describe("写接口的 Idempotency-Key", () => {
 });
 
 describe("接真实编排器", () => {
-	async function real() {
-		const h = realHarness();
+	async function real(options: Parameters<typeof realHarness>[0] = {}) {
+		const h = realHarness(options);
 		await h.app.start();
 		const server = createTnaServer({ app: h.app, db: h.db, auth: { mode: "demo", token: "tok", tenantId: "t1" }, tenants: realTenants, webRoot: "." });
 		await server.listen();
@@ -647,6 +670,24 @@ describe("接真实编排器", () => {
 		};
 		return { h, call, async close() { await server.close(); await h.close(); } };
 	}
+
+	test("运行观测：有本机 agent 而没配过滤模型就说出来；配了、只有网关或接入的机器时不说", async () => {
+		const local = { id: "claude", name: "Claude Code" };
+		const far = { id: "gateway", name: "网关", remote: true };
+		const triage = { id: "local/haiku", timeoutMs: 1000, judge: async () => ({ allow: true, reason: "" }) };
+		const said = async (options: Parameters<typeof realHarness>[0]) => {
+			const w = await real(options);
+			try {
+				return (await w.call("alice", "GET", "/observability")).body.stepFilter;
+			} finally {
+				await w.close();
+			}
+		};
+		assert.equal(await said({ agents: { default: "gateway", list: [far, local] } }), "none");
+		assert.equal(await said({ agents: { default: "claude", list: [local] }, triage }), undefined);
+		assert.equal(await said({ agents: { default: "gateway", list: [far] } }), undefined);
+		assert.equal(await said({}), undefined);
+	});
 
 	test("确认契约核对草案标识：判据 id 相同的另一版草案不会被当成看过的那版", async () => {
 		const w = await real();
@@ -672,6 +713,84 @@ describe("接真实编排器", () => {
 			assert.equal(ok.status, 200, JSON.stringify(ok.body));
 			const again = await w.call("alice", "POST", `/tasks/${id}/confirm`, body, { "idempotency-key": "c1" });
 			assert.equal(again.status, 200, "同键重发拿到首次结果");
+		} finally {
+			await w.close();
+		}
+	});
+
+	test("提问的时限从人开着看才起算：角标和后台刷新读收件箱、读任务都不算", async () => {
+		const w = await real({ executorModel: "exec-1", clearDecision: { id: "clear-2", judge: async () => true } });
+		try {
+			const { h, call } = w;
+			h.executor.script = async (run) => run.complete({ status: "decision", decision: { question: "放哪", options: [{ label: "甲", consequence: "一" }, { label: "乙", consequence: "二" }], recommended: 0 } });
+			const ask = async (text: string) => {
+				const id = await h.run(text);
+				assert.equal(h.openRequest(id).clearedBy, "clear-2");
+				return id;
+			};
+			const id = await ask("修复甲");
+			for (const path of ["/inbox", `/tasks/${id}?background=1`, `/tasks/${id}/events`]) assert.equal((await call("alice", "GET", path)).status, 200, path);
+			await call("olivia", "GET", "/inbox?viewing=1");
+			assert.equal(h.openRequest(id).shownAt, undefined);
+			assert.equal((await call("alice", "GET", "/inbox?viewing=yes")).status, 400);
+			assert.equal((await call("alice", "GET", "/inbox?viewing=1")).status, 200);
+			assert.equal(h.openRequest(id).shownAt, h.clock.at, "人开着列表看");
+			const other = await ask("修复乙");
+			await call("alice", "GET", `/tasks/${other}`);
+			assert.equal(h.openRequest(other).shownAt, h.clock.at, "人打开了任务");
+
+			await call("alice", "POST", `/tasks/${other}/comments`, { text: "放乙那里" });
+			const followed = await call("alice", "POST", `/decisions/${other}/${h.openRequest(other).id}/follow`, {});
+			assert.equal(followed.status, 200, JSON.stringify(followed.body));
+			assert.equal(followed.body.task.decisionRequests[0].status, "withdrawn");
+		} finally {
+			await w.close();
+		}
+	});
+
+	test("驾驶舱有抽检结果和预算占比；授权页说出谁关了校准；对外只写「校准后降级」", async () => {
+		const w = await real();
+		try {
+			const { h, call } = w;
+			const unit = { taskType: "bug-fix", repo: "site" };
+			const low = await call("olivia", "POST", "/grants", { ...unit, level: "L4", sampleRate: 0.01 });
+			assert.equal(low.status, 400);
+			assert.match(low.body.error.message, /不能低于 5%/);
+			const one = await h.run("修复甲");
+			const two = await h.run("修复乙");
+			h.accept(one);
+			const system = { tenantId: "t1", actor: { kind: "system" as const, id: "test" } };
+			const out = (taskId: string, outcome: "auto_accepted" | "spot_check_pass" | "spot_check_fail" | "spot_check_none") => h.app.autonomy.recordOutcome(system, { ...unit, taskId, outcome, by: "alice" });
+			out(one, "auto_accepted");
+			out(one, "spot_check_pass");
+			out(two, "auto_accepted");
+			out(two, "spot_check_fail");
+			out("task_elsewhere", "spot_check_fail");
+			out(two, "spot_check_none");
+			const three = await h.run("修复丙");
+			out(three, "spot_check_none");
+			const { spotChecks, budget } = (await call("alice", "GET", "/cockpit")).body;
+			assert.deepEqual({ ...spotChecks, failures: spotChecks.failures.map((t: { id: string }) => t.id) }, { days: 30, autoAccepted: 2, passed: 1, failed: 1, unseen: 1, failures: [two] }, "看不见的任务不计入");
+			// 费用 0.1/5 比时长 1s/60min 用得多；已经验收的不在里面
+			assert.deepEqual(budget.tasks.map((b: { task: { id: string }; share: number; by: string }) => [b.task.id, Math.round(b.share * 1000) / 1000, b.by]), [[two, 0.02, "cost"], [three, 0.02, "cost"]]);
+			assert.deepEqual([budget.usedUsd, budget.limitUsd], [0.2, 10]);
+			const outsider = (await call("mallory", "GET", "/cockpit")).body;
+			assert.deepEqual([outsider.spotChecks.autoAccepted, outsider.spotChecks.failures, outsider.budget.tasks], [0, [], []]);
+
+			assert.equal((await call("olivia", "POST", "/grants", { ...unit, level: "L4", sampleRate: 0.05 })).status, 200);
+			const { uncalibrated, weak, grants } = (await call("olivia", "GET", "/grants")).body;
+			assert.deepEqual([uncalibrated, weak], [[], [{ id: grants[0].id, accepted: 1, needed: 20 }]], "手工给的 L4 没有 20 次撑着：写明依据不足");
+			h.accepted("site", 19);
+			assert.deepEqual((await call("olivia", "GET", "/grants")).body.weak, []);
+			h.app.learning.calibration.configure(as("olivia"), "web", { everyDays: 0, verifier: true, humans: true });
+			assert.deepEqual((await call("olivia", "GET", "/grants")).body.uncalibrated, [{ id: "web", name: "web", gaps: ["off"], everyDays: 0 }]);
+
+			// 升级前写下的原因带着缺陷类别
+			h.app.autonomy.downgrade(system, unit, "校准未检出：边界差一");
+			h.app.store.append(system, two, [{ type: "autonomy.changed", level: "L2", reason: "授权收紧：授权降级（bug-fix × site，sys）：校准未检出：边界差一" }]);
+			const seen = JSON.stringify([(await call("olivia", "GET", "/grants")).body, (await call("alice", "GET", `/tasks/${two}/events`)).body]);
+			assert.doesNotMatch(seen, /边界差一|校准未检出/);
+			assert.match(seen, /授权收紧：授权降级（bug-fix × site，sys）：校准后降级/);
 		} finally {
 			await w.close();
 		}

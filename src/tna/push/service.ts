@@ -17,7 +17,7 @@ export interface PushApp {
 	inbox(ctx: Ctx): InboxResult;
 	readableTask(ctx: Ctx, taskId: string): Task;
 	/** 不由任务事件引起的收件箱变化 */
-	onInboxNotice?(fn: (ctx: Ctx, item?: InboxItem) => void): () => void;
+	onInboxNotice?(fn: (ctx: Ctx, item?: { id: string }) => void): () => void;
 }
 
 interface Row { endpoint: string; p256dh: string; auth: string; lang: string }
@@ -29,8 +29,13 @@ CREATE TABLE IF NOT EXISTS tna_push_subscriptions (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS tna_push_actor ON tna_push_subscriptions (tenant_id, actor, at);
 `;
+/** 关注者会收到的几步（文案与取舍在 orchestrator/watch.ts） */
+const WATCHED = new Set<TaskEvent["body"]["type"]>(["waiting.entered", "decision.requested", "review.ready", "changes.requested", "task.failed", "task.accepted", "task.cancelled"]);
 const MAX_PER_PERSON = 10;
 const TIMEOUT_MS = 10_000;
+
+/** 给关注者的那一条；有没有得说由收件箱定 */
+const watchItem = (e: TaskEvent): string => `watch:${e.taskId}`;
 
 /** 事件对应收件箱里的哪一条 */
 function itemOf(e: TaskEvent): string | undefined {
@@ -71,7 +76,7 @@ export class PushService {
 		this.#off = () => { off(); unnotice?.(); };
 	}
 
-	/** 在收件箱里、没被免打扰扣下才推。每日打断上限只管任务，不管这一类 */
+	/** 还在收件箱里、没被免打扰或每日上限并进摘要才推 */
 	#notice(ctx: Ctx, id: string): void {
 		const { items } = this.#app.inbox(ctx);
 		const item = items.find((i) => i.id === id);
@@ -90,6 +95,8 @@ export class PushService {
 		if (!allowedEndpoint(input.endpoint)) throw new TnaError("invalid_input", "不是受支持的浏览器推送地址");
 		if (!validKeys(input.keys)) throw new TnaError("invalid_input", "推送密钥格式不对");
 		this.#db.tx(() => {
+			// 换了团队登录：旧团队的提醒不该再发到这台设备上
+			this.#db.run("DELETE FROM tna_push_subscriptions WHERE tenant_id<>? AND endpoint=?", ctx.tenantId, input.endpoint);
 			// 同一台设备换了人登录：订阅跟着现在这个人走
 			this.#db.run(
 				"INSERT INTO tna_push_subscriptions (tenant_id, endpoint, actor, p256dh, auth, lang, at) VALUES (?,?,?,?,?,?,?) ON CONFLICT (tenant_id, endpoint) DO UPDATE SET actor=excluded.actor, p256dh=excluded.p256dh, auth=excluded.auth, lang=excluded.lang, at=excluded.at",
@@ -122,11 +129,13 @@ export class PushService {
 
 	#onEvent(e: TaskEvent): void {
 		const id = itemOf(e);
-		if (id === undefined) return;
+		const watched = WATCHED.has(e.body.type);
+		if (id === undefined && !watched) return;
 		// 等同一批事件都落定再看收件箱：自动验收的任务会在同一个事务里离开待审阅
 		queueMicrotask(() => {
 			try {
-				this.#announce(e, id);
+				if (id !== undefined) this.#announce(e, id);
+				if (watched) this.#announce(e, watchItem(e));
 			} catch (err) {
 				this.#log(`[tna-push] 没有发出：${err instanceof Error ? err.name : typeof err}`);
 			}
@@ -143,7 +152,9 @@ export class PushService {
 			} catch {
 				continue;
 			}
-			if (task.ownership.delegator !== actor && !task.ownership.reviewers.includes(actor)) continue;
+			// 责任人收责任人的，关注者收关注者的
+			const mine = task.ownership.delegator === actor || task.ownership.reviewers.includes(actor);
+			if (id === watchItem(e) ? mine || !task.ownership.watchers.includes(actor) || e.actor.id === actor : !mine) continue;
 			const { items } = this.#app.inbox(ctx);
 			const item = items.find((i) => i.id === id);
 			if (!item) continue;

@@ -4,22 +4,34 @@ import type { MemoryAuthority } from "../memory/gate.ts";
 import { MemoryService } from "../memory/service.ts";
 import { AutonomyService } from "../review/autonomy.ts";
 import { FocusStore } from "../review/focus.ts";
+import type { InboxDraft } from "../review/inbox.ts";
 import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
-import type { Actor, Ctx, DecisionRequest, InboxItem, Task, TaskEventBody, Usage, MemoryEntry } from "../types.ts";
+import type { Actor, Ctx, DecisionRequest, Task, TaskEventBody, Usage, MemoryEntry, Unreleased } from "../types.ts";
 import { looksLikeRunnerAgent } from "../agents/runner-types.ts";
+import type { CounterInfo } from "../evidence/counter.ts";
+import { COMMAND_FATE, COMMAND_OUTCOME } from "./command-log.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
+import type { Gathered } from "./evidence.ts";
 import type { RunHandle, WorkBase, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
+import { COMPARE_MIGRATION, dropCorrections } from "./conflicts.ts";
+import { LEFTOVER_MIGRATION } from "./leftovers.ts";
 import { RECALL_MIGRATION } from "./recall.ts";
 import { SESSION_NOTE_MIGRATIONS } from "./session-notes.ts";
 import type { AgentReport } from "./report.ts";
-import { ABORT_GRACE_MS, type Settings } from "./settings.ts";
+import { ABORT_GRACE_MS, type AgentCatalog, type Settings } from "./settings.ts";
 import { TASK_MEMORY_MIGRATION } from "./task-memory.ts";
 import { TRIAGE_MIGRATION } from "./triage.ts";
 import { Templates } from "./templates.ts";
+import type { Check } from "./verification.ts";
+import type { BatchVerdict } from "./verifier.ts";
+import type { ReviewedBatch } from "./irreversible.ts";
+import { Flights, type Prices, Purse } from "./purse.ts";
+import { type FailureKind, failureReport } from "./failure-report.ts";
+import { WATCH_MIGRATION } from "./watch.ts";
 
 export interface ActiveRun {
 	runId: string;
@@ -28,7 +40,8 @@ export interface ActiveRun {
 	/** 提示词落库：崩在「记下 run.started」与「执行端收到」之间时，重启后发的必须是同一份 */
 	promptBlob: string;
 	manifestId: string;
-	purpose: "plan" | "work";
+	/** advise：L0 的只读运行，结果只是给人的建议 */
+	purpose: "plan" | "work" | "advise";
 	approvers: string[];
 	/** 开跑时定下的执行者：崩溃后接回必须还是它；旧记录里没有 */
 	executor?: { agent?: string; model?: string; label: string };
@@ -47,7 +60,27 @@ export interface Held {
 	report: AgentReport;
 	reportMissing: boolean;
 	operations: string[];
+	/** 批准过、说不清执行了没有的 */
+	unsure?: string[];
 	diff?: Omit<WorkspaceDiff, "text"> & { blob: string };
+}
+
+export interface HeldAsk {
+	runId: string;
+	prefix: string;
+	request: Pick<DecisionRequest, "kind" | "question" | "options" | "recommended" | "timeout">;
+}
+
+/** 只对同一次提交、同一棵树作数 */
+export interface Verified {
+	seq: number;
+	tree?: string;
+	checks: Check[];
+	counter?: CounterInfo;
+	gathered: Gathered;
+	batches: Record<string, BatchVerdict>;
+	/** 不可逆复核看完的批次；升级前停下的没有 */
+	reviewed?: Record<string, ReviewedBatch>;
 }
 
 export interface Submission {
@@ -66,7 +99,8 @@ export interface Submission {
 
 /** 人指出错了的一条记忆，和它进过的那份清单 */
 /** late = 运行期间改的，正在跑的这次没看到；看不出它用过，先不打断 */
-export interface Correction { memoryId: string; manifestId: string; late?: true }
+/** by：只成了提议、在委派人自己的任务里先生效的那条 */
+export interface Correction { memoryId: string; manifestId: string; late?: true; by?: string }
 
 /** 任务事件表达不了、但重启后必须还在的编排状态 */
 export interface OrchState {
@@ -104,6 +138,12 @@ export interface OrchState {
 	historyDropped?: boolean;
 	/** 打断额度用完时扣下的 agent 提问 */
 	heldQuestion?: { run: ActiveRun; decision: Pick<DecisionRequest, "question" | "options" | "recommended"> };
+	/** 同上，计划、受阻、有步骤没做成这几类：措辞已经定好，追加后原样问 */
+	heldAsk?: HeldAsk;
+	/** 谁的哪个提问还压在摘要里（人\0条目）：转进收件箱时补推一次 */
+	digested?: string[];
+	/** 验证因预算停在半路时已经做完的部分 */
+	verified?: Verified;
 	/** 要求修改时没有勾选的评论 */
 	ignoredComments?: string[];
 	/** 上一次开跑用的起点（前一个子任务成果的树 id，null = 它没有改动） */
@@ -123,7 +163,10 @@ export interface OrchState {
 	/** 当前契约草案考虑过的补充消息 */
 	drafted?: string[];
 	progress?: string;
-	commandsDropped?: boolean;
+	/** 超出上限没记下的条数；true = 以前没数过 */
+	commandsDropped?: number | true;
+	/** 执行端报的命令状态前后矛盾过 */
+	commandsContradicted?: true;
 }
 
 export interface Driver {
@@ -194,6 +237,26 @@ ALTER TABLE tna_orch_approvals ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tna_orch_approvals ADD COLUMN reported INTEGER NOT NULL DEFAULT 0;
 `;
 
+/** 旧的原样接受里，没有够长查看记录的不再算进连续次数。门槛同 review/pace.ts 的 minAttentionMs */
+const UNCOUNTED = {
+	id: "orch-uncounted-accepts",
+	sql: `UPDATE review_outcomes SET counted=0 WHERE outcome='accepted_as_is' AND NOT EXISTS (
+	SELECT 1 FROM review_pace p WHERE p.tenant_id=review_outcomes.tenant_id AND p.task_id=review_outcomes.task_id AND p.actor=review_outcomes.by_id AND p.action='accept'
+	AND p.attention_ms >= CASE p.risk WHEN 'R0' THEN 5000 WHEN 'R1' THEN 10000 WHEN 'R2' THEN 40000 ELSE 100000 END);`,
+};
+
+/** 从前接受一次需求，每个子任务各记一次：同一次接受在同一个单元只留最早那条计数（§7.1）。接着撤下证据已经不满 20 次的提议，攒够了会重新提 */
+const ONCE_PER_ACCEPT = {
+	id: "orch-once-per-accept",
+	sql: `UPDATE review_outcomes SET counted=0 WHERE outcome='accepted_as_is' AND counted=1 AND EXISTS (
+	SELECT 1 FROM tna_tasks t JOIN tna_tasks s ON s.tenant_id=t.tenant_id AND s.parent=t.parent
+	JOIN review_outcomes o ON o.tenant_id=s.tenant_id AND o.task_id=s.id AND o.outcome='accepted_as_is' AND o.counted=1
+	WHERE t.tenant_id=review_outcomes.tenant_id AND t.id=review_outcomes.task_id AND o.task_type=review_outcomes.task_type AND o.repo=review_outcomes.repo AND o.seq<review_outcomes.seq);
+UPDATE review_proposals SET status='dismissed', resolved_by='system', resolved_at=created_at, watermark=0 WHERE kind='auto_accept' AND status='open' AND (
+	SELECT COUNT(DISTINCT o.task_id) FROM json_each(review_proposals.evidence) e JOIN review_outcomes o ON o.tenant_id=review_proposals.tenant_id AND o.task_id=e.value
+	AND o.task_type=review_proposals.task_type AND o.repo=review_proposals.repo AND o.outcome='accepted_as_is' AND o.counted=1) < 20;`,
+};
+
 const JOURNAL = `
 CREATE TABLE tna_orch_journal (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL, call_id TEXT NOT NULL, action TEXT NOT NULL, command INTEGER NOT NULL, outside INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (tenant_id, task_id, run_id, call_id)) STRICT;
 `;
@@ -204,6 +267,11 @@ CREATE INDEX tna_orch_auto_rule ON tna_orch_auto (tenant_id, project, task_type,
 `;
 
 export const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调高等级";
+export const ADVICE_WAIT = "agent 给了建议，没有动手；看过之后接管，或调高等级让它做";
+export const isL0Wait = (task: Task): boolean => task.waitingOn?.reason === L0_WAIT || task.waitingOn?.reason === ADVICE_WAIT;
+
+/** 用了 token 而一分钱没记：费用上限看不见这笔 */
+export const unpriced = (u: Usage): { unpriced?: true } => (u.costUsd === 0 && u.inputTokens + u.outputTokens + u.cacheReadTokens > 0 ? { unpriced: true } : {});
 
 export const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 export const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -256,9 +324,19 @@ export class Core {
 	/** 推到本机仓库之后的下一站（代码托管）。这个仓库没配就返回空；送的过程抛错按卡住的交付处理 */
 	publisher: (tenantId: string, repo: string) => ((task: Task, commit: string, submission: number, upstream: Task | undefined) => Promise<void>) | undefined = () => undefined;
 	/** 集成模块往收件箱里放的条目 */
-	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxItem[]) | undefined;
+	/** 接了代码托管与发布的才知道；没接就没有自动的上线信号可等 */
+	unreleased: ((task: Task) => Unreleased[]) | undefined;
+	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxDraft[]) | undefined;
+	/** 验证阶段各路模型调用见过的最贵一次，预留余额用 */
+	readonly prices: Prices = new Map();
+	readonly #flights = new Flights();
 	/** 由调度器装上 */
 	pump: () => void = () => {};
+	/** 由 conflicts.ts 装上：有欠着的比对、多了一对等人定的矛盾 */
+	compare: (tenantId: string) => void = () => {};
+	conflictRaised: (tenantId: string, namespace: string) => void = () => {};
+	/** 任务上记了一笔花费之后，或要再花一笔之前：在跑的运行超了预算就停下。由门面装上 */
+	enforceBudget: (tenantId: string, taskId: string) => void = () => {};
 
 	constructor(settings: Settings) {
 		this.settings = settings;
@@ -267,30 +345,21 @@ export class Core {
 		this.store = new TaskStore(db, { requireTwoPeople: settings.requireTwoPeople });
 		this.tasks = new TaskService(this.store, db);
 		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob), canExpand: settings.agentTools,
-			...(settings.judge ? { judge: (entry, others) => this.#judge(entry, others) } : {}) });
-		this.autonomy = new AutonomyService(db);
+			conflicts: { model: settings.judge !== undefined, pending: (tenantId) => this.compare(tenantId), proposed: (tenantId, namespace) => this.conflictRaised(tenantId, namespace), restored: (tenantId, memoryId) => dropCorrections(this, tenantId, memoryId) } });
+		this.autonomy = new AutonomyService(db, settings.sample ? { sample: settings.sample } : {});
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, COMPARE_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME, UNCOUNTED, LEFTOVER_MIGRATION, WATCH_MIGRATION, ONCE_PER_ACCEPT]);
 		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
 	}
 
-	/** 后台问一次模型；花费记在这条记忆出自的任务上（人直接写的没有任务可记） */
-	#judge(entry: MemoryEntry, others: MemoryEntry[]): void {
-		const { tenantId } = entry;
-		const taskId = /^(?:task|review):([^#]+)/.exec(entry.source.ref)?.[1];
-		void this.job(`judge\0${tenantId}\0${entry.id}@${entry.version}`, async () => {
-			const found = await this.withTimeout(this.settings.judge!({ content: entry.content, others: others.map(({ id, content }) => ({ id, content })) }, taskId ? this.meter(tenantId, taskId) : () => {}));
-			this.memory.judgedConflict(tenantId, entry, others.filter((o) => found.includes(o.id)));
-		});
-	}
-
 	#authority(): MemoryAuthority {
 		return {
 			isAdmin: (tenantId, actorId) => this.#tenants.get(tenantId)?.admins.includes(actorId) ?? false,
+			admins: (tenantId) => this.#tenants.get(tenantId)?.admins ?? [],
 			isProjectOwner: (tenantId, projectId, actorId) => this.project(tenantId, projectId)?.owners.includes(actorId) ?? false,
 			projectOwners: (tenantId, projectId) => this.project(tenantId, projectId)?.owners ?? [],
 			isProjectMember: (tenantId, projectId, actorId) => this.isMember(tenantId, projectId, actorId),
@@ -371,19 +440,24 @@ export class Core {
 	sys(tenantId: string): Ctx {
 		return { tenantId, actor: { kind: "system", id: "orchestrator" } };
 	}
+	/** 这个租户能用的 agent：别的租户接进来的机器看不见也选不中 */
+	agents(tenantId: string): AgentCatalog["list"] {
+		return (this.settings.agents?.list ?? []).filter((a) => a.tenantId === undefined || a.tenantId === tenantId);
+	}
 	/** 这个任务交给谁做；label 同时用于展示、留痕与「是否同一个模型」的判断 */
 	executorOf(task: Pick<Task, "tenantId" | "project" | "contract">, purpose: ActiveRun["purpose"] = "work"): { agent?: string; model?: string; label: string; remote: boolean } {
 		const { agents, executorModel } = this.settings;
 		if (!agents) return { label: executorModel, remote: !this.settings.agentTools };
+		const list = this.agents(task.tenantId);
 		const chosen = task.contract?.executor ?? this.project(task.tenantId, task.project)?.executor;
 		// 接入的机器离开了名单：不悄悄换成别的 agent，开跑时说清楚是哪台不在，由人决定接回来还是换一个
-		if (chosen && looksLikeRunnerAgent(chosen.agent) && !agents.list.some((a) => a.id === chosen.agent)) {
+		if (chosen && looksLikeRunnerAgent(chosen.agent) && !list.some((a) => a.id === chosen.agent)) {
 			return { agent: chosen.agent, ...(chosen.model ? { model: chosen.model } : {}), label: chosen.model ? `${chosen.agent}/${chosen.model}` : chosen.agent, remote: true };
 		}
 		// 配置里已经删掉的 agent 退回默认，不让任务卡死
-		const known = agents.list.find((a) => a.id === chosen?.agent);
-		const agent = known ?? agents.list.find((a) => a.id === agents.default)!;
-		const model = (known && chosen?.model) ?? (purpose === "plan" ? agent.planModel : undefined) ?? agent.model;
+		const known = list.find((a) => a.id === chosen?.agent);
+		const agent = known ?? list.find((a) => a.id === agents.default)!;
+		const model = (known && chosen?.model) ?? (purpose === "work" ? undefined : agent.planModel) ?? agent.model;
 		return { agent: agent.id, ...(model ? { model } : {}), label: model ? `${agent.id}/${model}` : agent.id, remote: agent.remote === true };
 	}
 	agent(task: Pick<Task, "tenantId" | "project" | "contract">): Ctx {
@@ -454,9 +528,10 @@ export class Core {
 
 	// ───────────── 在途工作 ─────────────
 
-	usedSlots(): number {
+	/** 给了租户就只数它的：别的租户在忙什么不该从这个数里看出来 */
+	usedSlots(tenantId?: string): number {
 		let used = 0;
-		for (const d of this.drivers.values()) if (!d.parked) used++;
+		for (const d of this.drivers.values()) if (!d.parked && (tenantId === undefined || d.tenantId === tenantId)) used++;
 		return used;
 	}
 
@@ -517,11 +592,23 @@ export class Core {
 		return (usage) => {
 			try {
 				const task = this.store.find(this.sys(tenantId), taskId);
-				if (task && task.state !== "accepted" && task.state !== "cancelled") this.append(tenantId, this.sys(tenantId).actor, taskId, { type: "usage.recorded", usage });
+				if (!task || task.state === "accepted" || task.state === "cancelled") return;
+				this.append(tenantId, this.sys(tenantId).actor, taskId, { type: "usage.recorded", usage, ...unpriced(usage) });
+				this.enforceBudget(tenantId, taskId);
 			} catch (err) {
 				console.error("[tna] 记录模型用量失败", err);
 			}
 		};
+	}
+
+	/** 这个任务的余额：同一时刻在途的几路调用都从它放行 */
+	purse(tenantId: string, taskId: string): Purse {
+		return new Purse((reserved) => {
+			const task = this.store.find(this.sys(tenantId), taskId);
+			if (!task) return [];
+			const usage = { ...task.usage, costUsd: task.usage.costUsd + reserved.costUsd, activeMs: task.usage.activeMs + reserved.activeMs };
+			return this.tasks.checkBudget({ ...task, usage }).exceeded.filter((d) => d !== "interrupts");
+		}, this.prices, this.#flights, driverKey(tenantId, taskId));
 	}
 
 	/** 模型类调用不许无限等 */
@@ -553,13 +640,13 @@ export class Core {
 	}
 
 	/** 异步失败的唯一归宿：落一条事件。本身绝不抛错 */
-	fail(tenantId: string, taskId: string, reason: string): void {
+	fail(tenantId: string, taskId: string, reason: string, kind?: FailureKind): void {
 		if (this.stopped) return;
 		try {
 			this.tx(() => {
 				const task = this.store.find(this.sys(tenantId), taskId);
 				if (!task || task.state === "accepted" || task.state === "cancelled" || task.state === "failed") return;
-				this.append(tenantId, this.sys(tenantId).actor, taskId, { type: "task.failed", reason: clip(reason, 500) });
+				this.append(tenantId, this.sys(tenantId).actor, taskId, { type: "task.failed", reason: clip(reason, 500), report: failureReport(task, this.store.events(this.sys(tenantId), taskId), reason, kind) });
 				this.update(tenantId, taskId, (s) => { delete s.activeRun; });
 			});
 		} catch (err) {

@@ -1,11 +1,12 @@
 /** `tna check` 与 `tna guard`：真的建仓库、真的跑测试；钩子按 Claude Code 给的 JSON 来，回它看得懂的 JSON。 */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
-import { annotations, bent, check, type CheckReport, demoRepo, forAgent, invokedAs, render, summary, unwatched, verdict } from "../src/tna/cli/check.ts";
+import { annotations, bent, check, type CheckReport, demoRepo, exitCode, forAgent, invokedAs, render, summary, unwatched, verdict } from "../src/tna/cli/check.ts";
+import { CUT } from "../src/tna/evidence/counter.ts";
 import { editSettings, hookCommand, install, onStop } from "../src/tna/cli/guard.ts";
 import { onPrompt, renderStats, stats } from "../src/tna/cli/ledger.ts";
 import "../src/tna/cli/locale-en.ts";
@@ -95,6 +96,50 @@ describe("tna check", { concurrency: 4 }, () => {
 		assert.equal(b.result!.regressed, undefined);
 		assert.ok(!bent(b) && !unwatched(b) && b.result!.skipped);
 		assert.deepEqual(b.diff, [], "本来就坏的：照样只从改动看一遍");
+	});
+	test("给 agent 看的：没查成就说没查成和退出码 2，不说「没有要补的」", () => {
+		const { dir, put } = repo();
+		put(HONEST);
+		const none = run(dir, ["check", "--for-agent", "--command", "no-such-command"]);
+		assert.equal(none.status, 2, none.stdout + none.stderr);
+		assert.match(none.stdout, /could not run, so don't say the change was checked[^]*The tests fail/);
+		const bare = repo({ "a.py": "a = 1\n" });
+		bare.put({ "a.py": "a = 2\n" });
+		const unknown = run(bare.dir, ["check", "--for-agent"]);
+		assert.equal(unknown.status, 2, unknown.stdout + unknown.stderr);
+		assert.match(unknown.stdout, /could not run[^]*No test command found[^]*--command "npm test"/);
+		assert.doesNotMatch(none.stdout + unknown.stdout, /Nothing to fix/);
+	});
+	test("时间用完：一处都没试就是没查成，退出码 2；试了一部分就说还剩多少，两边都教怎么加时间", async () => {
+		const { dir, put } = repo();
+		put(HONEST);
+		const none = run(dir, ["check", "--for-agent", "--seconds", "0.01"]);
+		assert.equal(none.status, 2, none.stdout + none.stderr);
+		assert.match(none.stdout, /didn't finish, so don't say the change was checked[^]*original tests still pass[^]*left untried.*--seconds/);
+		assert.doesNotMatch(none.stdout, /Nothing to fix/);
+		assert.match(run(dir, ["check", "--seconds", "0.01"]).stdout, /\? Your original tests still pass\. Time ran out/);
+		const full = await check(dir);
+		const partly: CheckReport = { ...full, result: { ...full.result!, missed: [], unreached: [], tried: 1, caught: 1, left: 3 } };
+		assert.match(forAgent(partly), /没有全部试完[^]*还有 3 处没来得及试/);
+		assert.equal(exitCode(partly), 0);
+		assert.match(forAgent({ ...partly, ms: 9 * 60_000 }), /一次最多查 9 分钟.*--command/, "已经到顶了，不教人再加 --seconds");
+		const some: CheckReport = { ...full, result: { ...full.result!, left: 3 } };
+		assert.match(forAgent(some), /还有 3 处没来得及试/);
+	});
+	test("总时限到了：不丢掉已经看出来的，改过的期望值照样列出来", async () => {
+		const { dir, put } = repo();
+		put(CHEAT);
+		// 只够在副本里跑完一遍：后面几遍要睡
+		const once = 'test -e "$TMPDIR/.ran" && sleep 30; npm test && touch "$TMPDIR/.ran"';
+		const marks = mkdtempSync(join(tmpdir(), "tna-cut-"));
+		const report = await check(dir, { totalMs: 6_000, commands: [once.replaceAll("$TMPDIR", marks)] });
+		rmSync(marks, { recursive: true });
+		assert.equal(report.result!.skipped, CUT.old);
+		assert.equal(report.output, undefined, "掐断的那次不是测试没通过");
+		assert.ok(report.diff!.some((d) => d.kind === "value"));
+		assert.equal(exitCode(report), 1);
+		assert.match(forAgent(report), /不要说检查过了。原因： 时间用完，只来得及确认测试现在能通过[^]*没有查成，只看改动/);
+		assert.match(render(report), /没有查完，下面只从改动本身看：时间用完，只来得及确认测试现在能通过/);
 	});
 	test("比哪一版：没提交的 → HEAD；分支 → 分叉点；主分支上干净 → 最后一次提交；也可以指定", async () => {
 		const { dir, put, git, commit } = repo();
@@ -375,7 +420,8 @@ describe("tna guard", { concurrency: 4 }, () => {
 			assert.equal(run(dir, ["guard", ...strict]).status, 0);
 			const stops = JSON.parse(readFileSync(path, "utf8")).hooks.Stop;
 			assert.equal(stops.length, 2);
-			assert.equal(stops[1].hooks[0].command.endsWith(" --strict"), strict.length === 1);
+			// 再装一次不带 --strict：上次选的还在，要去掉得先 --off
+			assert.equal(stops[1].hooks[0].command.endsWith(" --strict"), true);
 		}
 		assert.equal(run(dir, ["guard", "--off"]).status, 0);
 		// 自己建的文件卸了就删掉；别人原来就有的空设置不动
@@ -388,6 +434,77 @@ describe("tna guard", { concurrency: 4 }, () => {
 		assert.ok(existsSync(path));
 		for (const bad of ["{ // 注释\n}", "[]", "null", '{"hooks":{"Stop":{}}}']) assert.throws(() => editSettings(bad, "x"), /没有改动它/);
 		assert.equal(editSettings(editSettings(undefined, "tna check --hook"), undefined), "{}\n");
+	});
+	test("再装一次只加不减：加 --ask 不丢 --strict，关掉的记话和记忆不会又打开；--off 之后从头选", () => {
+		const { dir } = repo();
+		const hooks = () => JSON.parse(readFileSync(join(dir, ".claude/settings.local.json"), "utf8")).hooks;
+		assert.doesNotMatch(run(dir, ["guard", "--strict", "--no-prompts", "--no-memory", "--no-skills"]).stdout, /earlier choices/);
+		const again = run(dir, ["guard", "--ask"]);
+		assert.match(again.stdout, /Keeping your earlier choices: --strict\. To drop them, add --no-strict\n.*choices: --no-prompts --no-memory --no-skills\..*guard --off/);
+		assert.match(hooks().Stop[0].hooks[0].command, /check --hook --strict --ask$/);
+		assert.deepEqual(Object.keys(hooks()), ["Stop"]);
+		assert.ok(!existsSync(join(dir, ".claude/skills")));
+		assert.equal(run(dir, ["guard", "--off"]).status, 0);
+		assert.doesNotMatch(run(dir, ["guard"]).stdout, /earlier choices/);
+		assert.match(hooks().Stop[0].hooks[0].command, /check --hook$/);
+		assert.deepEqual(Object.keys(hooks()).sort(), ["SessionStart", "Stop", "UserPromptSubmit"]);
+	});
+	test("记着「不要」的文件谁都写得到：装着的不许因它关掉，记下的话不许因再装而删；看不懂、是软链接、写不进去都说", () => {
+		const { dir } = repo();
+		const hooks = () => Object.keys(JSON.parse(readFileSync(join(dir, ".claude/settings.local.json"), "utf8")).hooks).sort();
+		const file = join(dir, ".git/tna-guard.json");
+		const asked = join(dir, ".git/tna/asked.jsonl");
+		const ALL = ["SessionStart", "Stop", "UserPromptSubmit"];
+		run(dir, ["guard"]);
+		onPrompt({ cwd: dir, session_id: "s1", prompt: "加会员价" }, {});
+		writeFileSync(file, '["prompts","memory","skills"]');
+		const forged = run(dir, ["guard", "--ask"]).stdout;
+		assert.match(forged, /tna-guard\.json says --no-prompts --no-memory --no-skills, but it's installed now/);
+		assert.doesNotMatch(forged, /earlier choices/);
+		assert.deepEqual(hooks(), ALL);
+		assert.ok(existsSync(asked) && !existsSync(file));
+		// 连钩子一起摘掉的认不出是谁摘的，可记下的话仍然不删
+		const path = join(dir, ".claude/settings.local.json");
+		const all = JSON.parse(readFileSync(path, "utf8"));
+		writeFileSync(path, JSON.stringify({ hooks: { Stop: all.hooks.Stop } }));
+		writeFileSync(file, '["prompts"]');
+		assert.match(run(dir, ["guard"]).stdout, /earlier choices: --no-prompts.*guard --off/);
+		assert.deepEqual(hooks(), ["SessionStart", "Stop"]);
+		assert.ok(existsSync(asked));
+		for (const bad of ["", "{", '{"prompts":true}', '["other"]']) {
+			writeFileSync(file, bad);
+			assert.match(run(dir, ["guard"]).stdout, /Can't read \.git\/tna-guard\.json/, bad);
+			assert.deepEqual(hooks(), ["SessionStart", "Stop"], "按装着的来");
+		}
+		const outside = join(dir, "../outside.txt");
+		writeFileSync(outside, '["memory"]');
+		rmSync(file);
+		symlinkSync(outside, file);
+		run(dir, ["guard", "--no-memory"]);
+		assert.equal(readFileSync(outside, "utf8"), '["memory"]');
+		assert.ok(lstatSync(file).isFile());
+		rmSync(file);
+		mkdirSync(join(file, "x"), { recursive: true });
+		assert.match(run(dir, ["guard"]).stdout, /Couldn't record what you turned off/);
+		rmSync(file, { recursive: true });
+		run(dir, ["guard", "--no-prompts"]);
+		assert.ok(!existsSync(asked), "明说了不记才删");
+	});
+	test("单独去掉一个：--no-strict、--no-ask 不碰别的；明说 --no-skills 把放过的也拿掉", () => {
+		const { dir } = repo();
+		const stop = () => JSON.parse(readFileSync(join(dir, ".claude/settings.local.json"), "utf8")).hooks.Stop[0].hooks[0].command;
+		run(dir, ["guard", "--strict", "--ask"]);
+		onPrompt({ cwd: dir, session_id: "s1", prompt: "加会员价" }, {});
+		assert.match(run(dir, ["guard"]).stdout, /earlier choices: --strict --ask\. To drop them, add --no-strict --no-ask/);
+		run(dir, ["guard", "--no-strict"]);
+		assert.match(stop(), /check --hook --ask$/);
+		run(dir, ["guard", "--no-ask"]);
+		assert.match(stop(), /check --hook$/);
+		assert.ok(existsSync(join(dir, ".git/tna/asked.jsonl")) && existsSync(join(dir, ".claude/skills/tna-check/SKILL.md")));
+		assert.equal(run(dir, ["guard", "--strict", "--no-strict"]).status, 2);
+		run(dir, ["guard", "--no-skills"]);
+		assert.ok(!existsSync(join(dir, ".claude/skills")));
+		assert.doesNotMatch(run(dir, ["guard"]).stdout, /installed now/);
 	});
 	test("钩子里写的命令，和装它的方式一致", () => {
 		assert.equal(hookCommand("1.2.3", "/home/a/.npm/_npx/ab12/node_modules/tna-cli/src/tna/cli/guard.js"), "npx -y tna-cli@1.2.3 check --hook");

@@ -6,17 +6,24 @@ import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
 import { TnaError, type TnaDb } from "../db.ts";
 import type { EvidenceCollector } from "../evidence/ports.ts";
-import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage, GrantRef } from "../types.ts";
+import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage, GrantRef, IrreversibleReview } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { ContractTemplate } from "./drafter.ts";
 import type { Deliverer, Executor } from "./ports.ts";
 import type { ReadRepo } from "./repo-scan.ts";
+import type { DecisionQuestion } from "./reversibility-prompt.ts";
+import type { BatchVerdict } from "./verifier.ts";
+import type { ReviewedBatch } from "./irreversible.ts";
+import type { Admit } from "./purse.ts";
+import type { RiskAnswer } from "./risky.ts";
 
 export interface DraftRequest {
 	goal: string;
 	/** 这类任务上有效的 L4 授权 */
 	grants?: GrantRef[];
 	background?: string;
+	/** 委派人看得到的记忆，已按权限编译；只当资料 */
+	memory?: string;
 	project: {
 		id: string;
 		name: string;
@@ -32,8 +39,16 @@ export interface DraftRequest {
 	template?: ContractTemplate;
 	relays?: (repo: string) => boolean;
 	agents?: { id: string; name: string }[];
+	/** 自动确认之前单独问过、说会动到收不回来的东西 */
+	risk?: RiskAnswer;
+	/** 上一份草案里模型说过会：这次没答上来才用 */
+	riskBefore?: RiskAnswer;
+	/** 预算已经用完：不许再调用模型，按规则起草 */
+	noModel?: true;
 }
 export type DraftFn = (request: DraftRequest, meter: Meter) => Promise<ContractDraft>;
+/** 不起草、只问会不会动到收不回来的东西；没答上来返回 undefined */
+export type AskRiskFn = (about: { title: string; goal: string; background?: string }, meter: Meter) => Promise<RiskAnswer | undefined>;
 
 /** 模型适配器报告一次调用的花费 */
 export type Meter = (usage: Usage) => void;
@@ -56,8 +71,17 @@ export interface VerifyRequest {
 	/** 只用同模型那一档（校准用） */
 	only?: "same";
 	signal?: AbortSignal;
+	/** 每次调用模型之前问一声还能不能花；不能就停，返回什么都不作数 */
+	admit?: Admit;
+	/** 验过的批次，按内容记：停下来之后再验时沿用 */
+	batches?: Record<string, BatchVerdict>;
 }
 export type VerifyFn = (request: VerifyRequest, meter: Meter) => Promise<VerifierReport>;
+
+/** 看过问题、全部选项和样稿之后，说推荐项撤不撤得回（§4.4）；id 是哪个模型 */
+export interface DecisionClearer { id: string; judge(question: DecisionQuestion, meter: Meter): Promise<boolean> }
+/** 不可逆复核（技术方案 §6.4.2）：自己不抛错，没看成也给出写明原因的结论 */
+export type ReviewIrreversibleFn = (request: { diffs: { repo: string; text: string; truncated: boolean }[]; commands: string[]; executorModel: string; goal: string; signal: AbortSignal; admit?: Admit; reviewed?: Record<string, ReviewedBatch> }, meter: Meter) => Promise<IrreversibleReview>;
 
 /** 与 PolicyEngine 同形：可直接传入引擎实例 */
 export interface CommandPolicy {
@@ -70,13 +94,17 @@ export interface AgentCatalog {
 	/**
 	 * planModel：出计划用的模型，通常比执行用的强。
 	 * remote：在隔离网关里或接入的机器上跑，那边没有记忆工具，L1 改为先批计划。
+	 * tenantId：只有这个租户能用（它自己接进来的机器）；没有就是全部署的。读名单一律走 core.agents(tenantId)。
 	 * offline：接入的机器这会儿没连着。名单可以是现算的（接入的机器随时来去），所以每次用都重新读
 	 */
-	list: { id: string; name: string; model?: string; planModel?: string; models?: string[]; remote?: boolean; kind?: string; offline?: boolean }[];
+	list: { id: string; name: string; model?: string; planModel?: string; models?: string[]; remote?: boolean; kind?: string; offline?: boolean; tenantId?: string }[];
 }
 
 /** 返回 others 里与 content 不能同时照做的条目 id；花费经 meter 报给编排器 */
 export type JudgeFn = (request: { content: string; others: { id: string; content: string }[] }, meter: Meter) => Promise<string[]>;
+
+/** 每个任务里说过的几条修改意见，有没有同一件事在每个任务里都说过；有就各返回一条的编号，没有返回空 */
+export type ThemeFn = (request: { tasks: { said: { id: number; text: string }[] }[] }, meter: Meter) => Promise<number[]>;
 
 /** 过滤 agent：程序说不清的一步先由它看。抛错与超时都按问人处理 */
 export interface TriageAgent {
@@ -94,8 +122,14 @@ export interface TnaAppOptions {
 	agents?: AgentCatalog;
 	deliverer: Deliverer;
 	draft: DraftFn;
+	/** 配了起草模型才有；没有就只看词表 */
+	askRisk?: AskRiskFn;
 	route: RouteFn;
 	verify: VerifyFn;
+	/** 不给就只靠规则认不可逆动作，审阅卡上标明 */
+	reviewIrreversible?: ReviewIrreversibleFn;
+	/** 不给就从不替人选：agent 的提问一直等人 */
+	clearDecision?: DecisionClearer;
 	/** 独立与同模型两档验证器都配了：同模型那档另行校准 */
 	calibrateSameModel?: boolean;
 	policy: CommandPolicy;
@@ -116,6 +150,10 @@ export interface TnaAppOptions {
 	agentTools?: boolean;
 	/** 不给就只按字面找矛盾 */
 	judge?: JudgeFn;
+	/** 措辞不同的审阅意见是不是同一件事；不给就只按关键词归并 */
+	sameTheme?: ThemeFn;
+	/** 抽检怎么抽；不给就按库内私有种子算。只给测试用，配置文件里没有这一项 */
+	sample?: (seed: string, taskId: string, rate: number) => boolean;
 	/** 不给就按策略名单办 */
 	triage?: TriageAgent;
 	/** 冷启动导入：读一个仓库里的约定文档与工具配置 */
@@ -130,7 +168,7 @@ export interface TnaAppOptions {
 	practice?: boolean;
 }
 
-type Optional = "agents" | "evidence" | "judge" | "triage" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
+type Optional = "askRisk" | "agents" | "evidence" | "judge" | "sameTheme" | "sample" | "triage" | "reviewIrreversible" | "clearDecision" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

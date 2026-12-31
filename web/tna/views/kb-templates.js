@@ -29,7 +29,7 @@ function bodyView(ctx, project, t) {
 // ── 编辑 ──
 
 const formOf = (project, t) => ({
-	name: t.name, criteria: t.criteria.map((c, i) => ({ key: String(i), text: c.text, check: checkValue(project, c) })), added: t.criteria.length,
+	name: t.name, criteria: t.criteria.map((c, i) => ({ key: String(i), text: c.text, check: checkValue(project, c), ...(c.filler ? { padded: c.text } : {}) })), added: t.criteria.length,
 	constraints: t.constraints.join("\n"), timeMin: t.budget?.timeMin ?? "", costUsd: t.budget?.costUsd ?? "", interrupts: t.budget?.interrupts ?? "", autonomy: t.autonomy ?? "",
 	autoSources: t.autoConfirm?.sources.join("\n") ?? "", autoLimit: t.autoConfirm?.dailyLimit ?? "",
 	subtasks: t.subtasks.map((s) => ({ ...s, criteria: s.criteria.map(String), dependsOn: [...s.dependsOn], executor: executorValue(s.executor) })),
@@ -59,9 +59,11 @@ export function templateRequest(form) {
 	return { body: {
 		name: form.name.trim(),
 		criteria: kept.map((c) => {
-			if (c.check === "human") return { text: c.text.trim(), check: "human" };
+			// 系统补的那几条，字没改过就还是系统补的
+			const filler = c.padded !== undefined && c.padded.trim() === c.text.trim() ? { filler: true } : {};
+			if (c.check === "human") return { text: c.text.trim(), check: "human", ...filler };
 			const [repo, checkId] = JSON.parse(c.check);
-			return { text: c.text.trim(), check: "machine", checkId, ...(repo ? { repo } : {}) };
+			return { text: c.text.trim(), check: "machine", checkId, ...(repo ? { repo } : {}), ...filler };
 		}),
 		constraints: lines(form.constraints), ...(numbers.some(Boolean) ? { budget: { timeMin, costUsd, interrupts } } : {}), ...(form.autonomy ? { autonomy: form.autonomy } : {}), subtasks,
 		...(sources.length > 0 ? { autoConfirm: { sources, dailyLimit } } : {}),

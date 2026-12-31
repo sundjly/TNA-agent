@@ -26,6 +26,9 @@ export interface Actor {
 export const recordedActor = (a: Actor): Actor => (a.via !== undefined ? { kind: "agent", id: a.via, onBehalfOf: a.id }
 	: { kind: a.kind, id: a.id, ...(a.onBehalfOf === undefined ? {} : { onBehalfOf: a.onBehalfOf }) });
 
+/** 超时代选的备注，写进任务记录 */
+export const NOBODY_ANSWERED = "没人答，系统按 agent 的推荐继续；不代表人批准";
+
 /** 每次调用都携带租户。存储层的每条语句都必须带 tenantId 条件，不存在「默认租户」 */
 export interface Ctx {
 	tenantId: string;
@@ -60,6 +63,8 @@ export interface Criterion {
 	command?: string;
 	/** 仅需求聚合：限定到某个仓库 */
 	repo?: string;
+	/** 系统补的，没人针对这件事写过。高风险任务只有这种时不能开工 */
+	filler?: true;
 	status: "pending" | "pass" | "fail" | "needs_judgment";
 	evidenceRefs: string[];
 }
@@ -122,6 +127,17 @@ export interface SubtaskPlan {
 	executor?: ExecutorChoice;
 }
 
+export interface DraftRisk {
+	/** 词表（含危险命令）认出来了 */
+	words: boolean;
+	/** 模型怎么说；没有这一项 = 没配模型、没答或答得不合格式 */
+	model?: "yes" | "no";
+	/** 模型给的一句原因 */
+	reason?: string;
+	/** 因为它才写进 openQuestions 的几句；人标了「不是」就一起去掉 */
+	asks?: string[];
+}
+
 export interface ContractDraft {
 	contract: Contract;
 	scope: Scope;
@@ -132,6 +148,10 @@ export interface ContractDraft {
 	origin: { kind: "model" | "template" | "fallback"; templateId?: string; templateName?: string; model?: string };
 	/** 起草者认为有歧义、需要人看一眼的点 */
 	openQuestions: string[];
+	/** 目标是高风险的事。任务层的词表认不全（话里直接写了命令的、只有模型看得出来的），起草时认出来记在这里，确认时照样要有像样的判据 */
+	risky?: true;
+	/** 是谁认出来的 */
+	risk?: DraftRisk;
 }
 
 export interface PlanStep {
@@ -156,6 +176,22 @@ export interface WaitUntil {
 	at?: number;
 	task?: string;
 	pr?: { repo: string; number: number; event: "merged" | "checks" };
+}
+
+/** 取消时已经做过、碰到工作区以外的一件事。系统不撤销，人逐条说怎么处理了 */
+export interface Leftover {
+	id: string;
+	what: string;
+	/** false：取消时说不清做没做成 */
+	certain: boolean;
+	/** ledger：TNA 自己做的；agent：agent 执行的命令 */
+	source: "ledger" | "agent";
+	runId?: string;
+	/** undone：人已经收拾了；kept：留着 */
+	outcome?: "undone" | "kept";
+	by?: string;
+	at?: number;
+	note?: string;
 }
 
 export interface CheckpointRef {
@@ -183,7 +219,7 @@ export interface ArtifactRef {
 
 export interface EvidenceRef {
 	id: string;
-	kind: "test_result" | "screenshot" | "log" | "verifier" | "perf" | "repro" | "counter" | "human_note";
+	kind: "test_result" | "screenshot" | "log" | "verifier" | "perf" | "repro" | "counter" | "irreversible" | "human_note";
 	title: string;
 	ok?: boolean;
 	criterionIds: string[];
@@ -204,7 +240,7 @@ export interface EvidenceRef {
 	repro?: ReproInfo;
 	/** 仅 counter：反证的结果 */
 	counter?: CounterInfo;
-	/** 仅 verifier：人认定这条意见说错了 */
+	/** 仅 verifier、irreversible：人认定这条意见说错了 */
 	dismissed?: { by: string; reason: string; at: number };
 }
 
@@ -222,7 +258,8 @@ export interface Decision {
 
 /** 方案稿：正文已经取进 blob，之后不再读工作区 */
 export interface OptionPreview { kind: "markdown" | "image" | "html"; blob: string; path?: string }
-export interface DecisionOption { label: string; consequence: string; preview?: OptionPreview }
+/** previewLost：agent 说有样稿，但没取到：人和模型都没看见 */
+export interface DecisionOption { label: string; consequence: string; preview?: OptionPreview; previewLost?: true }
 
 export interface DecisionRequest {
 	id: string;
@@ -235,6 +272,14 @@ export interface DecisionRequest {
 	options: DecisionOption[];
 	recommended: number;
 	timeout: { afterMin: number; defaultOption: number | "keep_waiting" };
+	/** 哪个模型看过之后判定推荐项撤得回。choice 没有它就一直等人（§4.4） */
+	clearedBy?: string;
+	/** 能作答的人第一次看到的时刻：choice 的时限从这里起算 */
+	shownAt?: number;
+	/** 提问之后有人在任务上留了话：不再代选，等他点选项或让 agent 按留言来 */
+	replied?: { by: string; at: number };
+	/** step_approval：这一步命令本身的风险 */
+	risk?: RiskLevel;
 	createdAt: number;
 	status: "open" | "resolved" | "expired" | "withdrawn";
 	resolution?: { option: number; by: Actor; at: number; note?: string };
@@ -276,6 +321,8 @@ export interface TaskOrigin {
 	/** 给人看的短名，如 acme/web#12 */
 	label: string;
 	url?: string;
+	/** 需求在上游建出来的时间：交付周期从这里算起。取不到就没有 */
+	proposedAt?: number;
 }
 
 /** 交付之后在代码托管上的合并请求。只记事实，由轮询或 webhook 更新 */
@@ -293,6 +340,15 @@ export interface PullRequest {
 	mergedAt?: number;
 	mergedBy?: string;
 }
+
+/** 怎么知道上线了：发布命令成功、配置写明合并即上线、具名的人登记 */
+export type ReleasedHow = "command" | "merge" | "manual";
+
+/**
+ * 还没见到上线的仓库差在哪：pending 代码没合到位，closed PR 关掉了没合并，releasing 发布没走完，
+ * abandoned 交付或发布被放弃了，unset 代码到位了，但没配发布、也没写明合并即上线。后三种等不来信号的要人登记
+ */
+export interface Unreleased { repo: string; why: "pending" | "closed" | "releasing" | "abandoned" | "unset" }
 
 /** 一次发布的审批与执行。confirmations 只认具名的人 */
 export interface Release {
@@ -336,6 +392,33 @@ export interface VerifierReport {
 }
 
 /** 一条约束核对下来怎样。advice = 只写给 agent 的提示，系统核对不了 */
+/** 模型认为不可逆的一处（技术方案 §6.4.2） */
+export interface IrreversibleFinding {
+	/** 九类里的哪一类，1–9 */
+	category: number;
+	/** 给人看的位置：路径加行号，或那条命令 */
+	at: string;
+	path?: string;
+	line?: number;
+	reason: string;
+	evidenceId?: string;
+}
+
+/** 不可逆复核的结论。只会抬高风险；只有 complete 算看过 */
+export interface IrreversibleReview {
+	model: string;
+	/** 和干活的是同一个模型 */
+	sameModel?: boolean;
+	/** 它看过的改动与命令清单的摘要：对不上就作废 */
+	digest: string;
+	/** off = 没有配模型；nothing = 没有要看的（只改了文档、测试代码） */
+	status: "complete" | "partial" | "failed" | "nothing" | "off";
+	/** 没看成、没看全的原因 */
+	why?: string;
+	findings: IrreversibleFinding[];
+	at: number;
+}
+
 export interface ConstraintResult {
 	text: string;
 	status: "met" | "violated" | "unknown" | "advice";
@@ -390,6 +473,16 @@ export interface Usage {
 	activeMs: number;
 }
 
+/** 失败时交给人的：试过什么、花了多少、接下来怎么办。原因在 failure.reason */
+export interface FailureReport {
+	/** 这之前没通过的做法，同一种只列一次 */
+	tried: { text: string; times: number }[];
+	runs: number;
+	costUsd: number;
+	activeMs: number;
+	next: string[];
+}
+
 export interface Task {
 	tenantId: string;
 	id: string;
@@ -403,10 +496,22 @@ export interface Task {
 	contract?: Contract;
 	contractConfirmed: boolean;
 	draft?: ContractDraft;
+	/** 人说这份草案不是高风险的事；重新起草后作废 */
+	notHighRisk?: { by: string; at: number; reason?: string };
 	scope?: Scope;
 	state: TaskState;
 	ball: BallHolder;
 	waitingOn?: WaitingOn;
+	/** 从验证途中停下来等人的：答复之后回去接着验 */
+	resumeTo?: "verifying";
+	/** 取消时已经做过的对外动作，逐条处理 */
+	leftovers?: Leftover[];
+	/** 有的模型没配价格、花费记成 0：费用上限管不住它 */
+	unpriced?: true;
+	/** L0 的只读运行；它的结果只能是建议 */
+	adviceRunId?: string;
+	/** 自主等级 L0 时 agent 给的建议 */
+	advice?: { runId: string; text: string; at: number };
 	plan: PlanStep[];
 	checkpoints: CheckpointRef[];
 	/** 上下文清单 id，每次运行一份 */
@@ -424,6 +529,7 @@ export interface Task {
 	ownership: Ownership;
 	risk?: RiskAssessment;
 	verifier?: VerifierReport;
+	irreversibleReview?: IrreversibleReview;
 	/** 当前这一版提交上核对过的约束 */
 	constraintResults?: ConstraintResult[];
 	usage: Usage;
@@ -437,13 +543,14 @@ export interface Task {
 	origin?: TaskOrigin;
 	pullRequests?: PullRequest[];
 	releases?: Release[];
-	/** 最近一次上线（或合并）的时间 */
+	/** 最近一次上线的时间。没有 releasedHow 的是旧记录，当时合并也记在这里：读的时候用 liveAt */
 	releasedAt?: number;
+	releasedHow?: ReleasedHow;
 	attentionMs: number;
 	escapedDefects: number;
 	/** 本次运行开始后又重新提交过的上游任务标题：当前结果基于它们的旧版 */
 	staleUpstream?: string[];
-	failure?: { reason: string; at: number };
+	failure?: { reason: string; at: number; report?: FailureReport };
 	cancelReason?: string;
 	/** 因为练习剧本做不了而结束：界面据此引导去用真的 agent */
 	practiceOnly?: boolean;
@@ -477,25 +584,33 @@ export type TaskEventBody =
 	| { type: "task.created"; kind: Task["kind"]; taskType: string; project: string; title: string; intent: Task["intent"]; ownership: Ownership; parent?: string; dependsOn?: string[] }
 	| { type: "contract.drafted"; draft: ContractDraft }
 	| { type: "contract.confirmed"; contract: Contract; scope: Scope; size?: RequirementSize; subtasks: SubtaskPlan[]; inheritedFrom?: string; tookMs?: number; /** 没有人确认：按负责人在模板上开的规则自动确认 */ auto?: AutoConfirm }
-	| { type: "run.started"; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "checks_weak" | "context_corrected" | "upstream_changed" | "recovered" | "resumed" }
+	/** L0 的只读运行交上来的建议：只给人看，不会当成结果提交 */
+	| { type: "advice.given"; runId: string; text: string }
+	| { type: "run.started"; advice?: true; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "checks_weak" | "context_corrected" | "upstream_changed" | "recovered" | "resumed" }
 	| { type: "plan.updated"; plan: PlanStep[] }
 	| { type: "checkpoint.saved"; checkpoint: CheckpointRef }
 	| { type: "decision.recorded"; decision: Decision }
 	| { type: "decision.requested"; request: DecisionRequest }
+	/** 规则没命中、模型也判定推荐项撤得回：到点可以按推荐继续 */
+	| { type: "decision.cleared"; requestId: string; model: string }
+	/** 谁看到的：他开着收件箱，或打开了任务 */
+	| { type: "decision.shown"; requestIds: string[]; to: string }
 	| { type: "decision.resolved"; requestId: string; option: number; by: Actor; note?: string; status: "resolved" | "expired" | "withdrawn" }
 	| { type: "waiting.entered"; on: WaitingOn }
-	| { type: "waiting.left"; to: "ready" | "running"; reason: string }
-	| { type: "usage.recorded"; usage: Usage; runId?: string }
+	| { type: "waiting.left"; to: "ready" | "running" | "verifying"; reason: string }
+	| { type: "usage.recorded"; usage: Usage; runId?: string; unpriced?: true }
 	| { type: "budget.extended"; budget: Budget }
 	| { type: "artifact.attached"; artifact: ArtifactRef }
 	| { type: "evidence.attached"; evidence: EvidenceRef }
 	| { type: "work.submitted"; runId: string; changeGroups: ChangeGroup[]; notes: AgentNotes }
 	| { type: "criteria.evaluated"; results: { criterionId: string; status: Criterion["status"]; evidenceRefs: string[] }[] }
 	| { type: "verifier.reported"; report: VerifierReport }
+	| { type: "irreversible.reviewed"; review: IrreversibleReview }
 	| { type: "risk.assessed"; risk: RiskAssessment }
 	| { type: "constraints.checked"; results: ConstraintResult[] }
 	/** 人认定验证方的一条阻断意见说错了：它指的标准回到由人判断，并记一次误报 */
 	| { type: "finding.dismissed"; evidenceId: string; reason: string }
+	| { type: "high_risk.dismissed"; reason?: string }
 	| { type: "self_check.failed"; reason: string }
 	| { type: "review.ready" }
 	| { type: "comment.added"; comment: ReviewComment }
@@ -509,19 +624,25 @@ export type TaskEventBody =
 	/** unviewed：接受时服务端没有观察到任何查看时间 */
 	| { type: "task.accepted"; policyId?: string; confirmations: string[]; unviewed?: boolean }
 	| { type: "task.taken_over"; by: string }
-	| { type: "task.failed"; reason: string }
+	| { type: "task.failed"; reason: string; report?: FailureReport }
 	| { type: "task.retried"; reason: string }
 	| { type: "task.cancelled"; reason: string; practiceOnly?: boolean }
 	| { type: "autonomy.changed"; level: AutonomyLevel; reason: string }
 	/** 下一次运行起换成这个 agent；工作区不变 */
 	| { type: "executor.changed"; executor: ExecutorChoice; reason: string }
-	| { type: "ownership.changed"; ownership: Ownership; reason: string }
+	/** 关注：不用他做什么，任务走到要紧的一步时告诉他 */
+	| { type: "watcher.added"; who: string }
+	| { type: "watcher.removed"; who: string }
+	/** back：接管的人交还给 agent */
+	| { type: "ownership.changed"; ownership: Ownership; reason: string; back?: true }
 	| { type: "relation.added"; relation: "child" | "dependsOn" | "related" | "duplicateOf" | "rival"; taskId: string }
 	| { type: "relation.removed"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
 	/** 契约确认前人对目标与背景的修订 */
 	| { type: "intent.revised"; goal: string; background?: string; title?: string }
 	| { type: "utterance.attached"; utteranceId: string }
 	| { type: "utterance.detached"; utteranceId: string }
+	| { type: "leftovers.listed"; items: Leftover[] }
+	| { type: "leftover.settled"; id: string; outcome: "undone" | "kept"; note?: string }
 	| { type: "effect.intended"; effect: EffectIntent }
 	| { type: "effect.settled"; key: string; outcome: "done" | "failed" | "not_executed"; result?: string }
 	| { type: "delivery.recorded"; delivery: Delivery }
@@ -533,8 +654,8 @@ export type TaskEventBody =
 	| { type: "release.checked"; repo: string; ok: boolean; checks: Release["checks"]; commit?: string; command?: string; detail?: string }
 	| { type: "release.confirmed"; repo: string; attempt: number; commit: string }
 	| { type: "release.finished"; repo: string; outcome: "released" | "failed" | "unknown" | "abandoned"; detail?: string; log?: string }
-	/** 已合并 / 已上线：交付周期从这里算到头 */
-	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string }
+	/** 已上线：交付周期从这里算到头。note 只有手工登记的才有，写怎么知道上线了 */
+	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string; how?: ReleasedHow; note?: string; /** 登记的人确认过：关掉了、没有合并 */ closedPulls?: { repo: string; number: number }[] }
 	| { type: "attention.recorded"; actor: string; surface: "contract" | "decision" | "review" | "other"; ms: number }
 	| { type: "defect.escaped"; description: string; reportedBy: string }
 	| { type: "dependency.resubmitted"; taskId: string; title: string };
@@ -640,8 +761,19 @@ export interface ManifestItem {
 	opened?: boolean;
 	/** 来源文件里已经找不到这句话 */
 	outdated?: boolean;
+	/** 编译时还没有能拍板的人确认过 */
+	unconfirmed?: boolean;
+	/**
+	 * 有说法不同的另一条、还没人定：冲突的那一点这次按 memoryId 那条做，其余照旧。
+	 * newer = 那条说得更晚（否则是因为它是人说的或已生效）；supersession = 等人定的那一对，没有就是委派人自己的纠正在等确认；
+	 * keep = 看的人现在能选哪几个结论，读取时算，不存
+	 */
+	pendingSupersededBy?: { memoryId: string; cite: string; newer: boolean; supersession?: string; keep?: ConflictChoice[] };
 	scores?: { score: number; structure: number; keyword: number; vector: number; recency: number };
 }
+
+/** 一对矛盾的结论：留后说的、留先说的、两条都对 */
+export type ConflictChoice = "new" | "old" | "both";
 
 export interface ExcludedItem {
 	memoryId: string;
@@ -663,8 +795,9 @@ export interface ContextManifest {
 	tokensUsed: number;
 	items: ManifestItem[];
 	excludedSample: ExcludedItem[];
-	excludedCounts: Record<ExclusionCause, number>;
-	/** 这份清单里同时带上、还没人给结论的矛盾对 [后写的, 先有的]；读取时算，不存 */
+	/** permission（没权限的有几条）只在系统内部有，给人看时去掉 */
+	excludedCounts: Record<Exclude<ExclusionCause, "permission">, number> & { permission?: number };
+	/** 这份清单里同时带上、还没人给结论的矛盾对；读取时算，不存 */
 	conflicts?: [string, string][];
 	/** 编译输入的内容哈希；回放一致性校验用 */
 	inputHash: string;
@@ -682,6 +815,8 @@ export interface RoutingPolicy {
 	usagePenalty: number;
 	/** 有它才分层装载（放得下全装；放不下的在目录里占一行），数值是目录在 tokenBudget 之外另有的预算。没有 = 按相关度阈值的旧版 */
 	indexBudget?: number;
+	/** 按任务挑：放得下也只给规则和过了 minScore 的装全文，其余进目录；装了很多次没用过的退到目录。没有 = 放得下就全装 */
+	selective?: boolean;
 }
 
 // ───────────────────────────── 审阅 ─────────────────────────────
@@ -725,9 +860,14 @@ export interface ReviewCard {
 	mustInspect: string[];
 	/** 接受率异常高且审阅过快时的提示 */
 	paceWarning?: string;
+	/** 委派人纠正了项目规矩、负责人还没确认，这个任务先按他说的做了 */
+	/** how 缺省 = 按没确认的纠正做；expired = 说它过期了还没答复；removed = 在任务里剔除了 */
+	deviations?: { memoryId: string; rule: string; instead?: string; by: string; how?: "expired" | "removed" }[];
 	/** 几个 agent 各做了一份：含自己，证据更足的在前 */
 	rivals?: CardRival[];
 	stepReview?: StepReview;
+	/** 有没有模型看过不可逆动作；父任务取子任务里最差的那份，逐条的在 evidence 里 */
+	irreversibleReview?: Pick<IrreversibleReview, "model" | "sameModel" | "status" | "why">;
 }
 
 /** 没有打扰人就放行的一步；一眼看得出无害的不算在内 */
@@ -788,6 +928,12 @@ export interface InboxItem {
 	release?: { repo: string; status: Release["status"] };
 	/** 有这个字段 = 人自己开的会话收工时报上来的，不是任务（taskId 为空）：只能看过（POST /sessions/:id/dismiss） */
 	session?: { id: string; repo: string; branch?: string; machine?: string };
+	/** 有这个字段 = 这么多对互相矛盾的记忆等人选，不是任务（taskId 为空）：去记忆页处理（GET /memories/supersessions） */
+	conflicts?: number;
+	/** 有这个字段 = 一条记忆被同一个人后说的自动取代了，不是任务（taskId 为空），只在摘要里：winner 换掉了 loser（都是正文）。撤回 POST /memories/supersessions/:id/undo，知道了 POST /memories/notices/:notice/resolve */
+	replaced?: { id: string; notice: string; namespace: string; winner: string; loser: string };
+	/** 有这个字段 = 一次修改意见里有这几条建议记成项目约定（memories 是条目编号），不是任务（taskId 为空），只在摘要里：一起处理 POST /memories/batch */
+	remember?: { notice: string; task: string; memories: string[]; texts: string[] };
 	/** 有这个字段 = 契约套用了模板且没有疑问，可以就地一键确认 */
 	quickConfirm?: { expectedVersion: number; template: string; criteria: string[]; constraints: string[] };
 	/** 可并入定时摘要（R-12）；R3 与已阻塞下游的决策恒为 false */

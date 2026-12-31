@@ -6,7 +6,8 @@
  */
 import { TnaError } from "../db.ts";
 import type { Identity } from "../evidence/local.ts";
-import type { Ctx, InboxItem } from "../types.ts";
+import type { InboxDraft } from "../review/inbox.ts";
+import type { Ctx } from "../types.ts";
 import type { Core } from "./context.ts";
 import { locateSession } from "./session-memory.ts";
 
@@ -50,7 +51,7 @@ const KEEP_MS = 14 * 86_400_000;
 const line = (text: string | undefined, max: number): string => (text ?? "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, max);
 
 /** 返回 item = 收件箱里新冒出来或变了的那一条；没有 = 不属于哪个项目、没变化，或只是把旧的消掉了（changed） */
-export function reportSession(core: Core, ctx: Ctx, input: SessionReport): { id?: string; item?: InboxItem; changed?: true } {
+export function reportSession(core: Core, ctx: Ctx, input: SessionReport): { id?: string; item?: InboxDraft; changed?: true } {
 	const at = locateSession(core, ctx, input);
 	if (!at || ctx.actor.kind !== "human") return {};
 	const { db } = core.settings;
@@ -97,19 +98,19 @@ export function dismissSession(core: Core, ctx: Ctx, id: string): void {
 	if (done.changes === 0) throw new TnaError("not_found", "没有这条会话记录，或者已经看过了");
 }
 
-function itemOf(core: Core, ctx: Ctx, r: Row): InboxItem {
+function itemOf(core: Core, ctx: Ctx, r: Row): InboxDraft {
 	const needs = r.outcome === "needs_you";
 	const repo = core.project(ctx.tenantId, r.project)?.repos.find((x) => x.id === r.repo)?.name ?? r.repo;
 	const where = `${repo}${r.branch ? `（${r.branch}）` : ""}`;
 	return {
 		id: `session:${r.id}`, category: needs ? "exception" : "notice", taskId: "", title: r.summary ? `${where}：${r.summary}` : where, project: r.project, blocking: 0,
-		score: needs ? 4 : 1, since: r.at, digestible: true,
+		since: r.at, digestible: true,
 		ask: needs ? "你自己开的会话收工了：它改了测试的期望，要你看一眼" : "你自己开的会话收工了：有改动没有测试看着",
 		session: { id: r.id, repo: r.repo, ...(r.branch ? { branch: r.branch } : {}), ...(r.machine ? { machine: r.machine } : {}) },
 	};
 }
 
-export function sessionInbox(core: Core, ctx: Ctx): InboxItem[] {
+export function sessionInbox(core: Core, ctx: Ctx): InboxDraft[] {
 	if (ctx.actor.kind !== "human") return [];
 	const visible = new Set(core.visibleProjects(ctx).map((p) => p.id));
 	const batches = new Set<string>();

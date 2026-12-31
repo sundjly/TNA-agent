@@ -34,6 +34,15 @@ CREATE TABLE tna_task_idem (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, key 
 `,
 };
 
+/** 「球在谁手里」的口径改过（自检归 agent、等依赖归外部）：旧投影跟着改，重建比对才对得上 */
+const BALL_MIGRATION = {
+	id: "task-2-ball",
+	sql: `
+UPDATE tna_tasks SET data = json_set(data, '$.ball', 'agent') WHERE state = 'verifying';
+UPDATE tna_tasks SET data = json_set(data, '$.ball', 'external') WHERE state = 'waiting' AND json_extract(data, '$.waitingOn.kind') = 'dependency';
+`,
+};
+
 export interface EffectRecord {
 	taskId: string;
 	key: string;
@@ -85,6 +94,9 @@ function foldEffect(prev: EffectRecord | undefined, e: TaskEvent): EffectRecord 
 	return prev;
 }
 
+/** 花了多少钱、看了多久：占版本号，但不改任务的内容 */
+const BOOKKEEPING: ReadonlySet<TaskEventBody["type"]> = new Set(["usage.recorded", "attention.recorded"]);
+
 export class TaskStore {
 	#db: TnaDb;
 	#requireTwoPeople: boolean;
@@ -95,7 +107,7 @@ export class TaskStore {
 	constructor(db: TnaDb, opts: { requireTwoPeople?: boolean } = {}) {
 		this.#db = db;
 		this.#requireTwoPeople = opts.requireTwoPeople ?? false;
-		db.migrate([MIGRATION]);
+		db.migrate([MIGRATION, BALL_MIGRATION]);
 		this.#notified = this.#maxGseq();
 	}
 
@@ -109,9 +121,7 @@ export class TaskStore {
 			const replayed = this.replay(ctx, taskId, requestHash);
 			if (replayed) return replayed;
 			let task = this.find(ctx, taskId);
-			if (opts.expectedVersion !== undefined && opts.expectedVersion !== (task?.version ?? 0)) {
-				throw new TnaError("conflict", "任务已被更新，请刷新后重试");
-			}
+			if (opts.expectedVersion !== undefined) this.expect(ctx, taskId, task?.version ?? 0, opts.expectedVersion);
 			for (const body of normalized) task = this.#appendOne(ctx, taskId, task, body);
 			if (ctx.idempotencyKey !== undefined) {
 				this.#db.run("INSERT INTO tna_task_idem (tenant_id, task_id, key, hash) VALUES (?,?,?,?)", ctx.tenantId, taskId, ctx.idempotencyKey, requestHash);
@@ -119,6 +129,12 @@ export class TaskStore {
 			this.#db.afterCommit(() => this.#flush());
 			return task!;
 		});
+	}
+
+	/** 看的人手上那一版还作不作数：之后只多了记账的照样作数（技术方案 §4.4） */
+	expect(ctx: Ctx, taskId: string, version: number, expected: number): void {
+		if (version === expected) return;
+		if (expected > version || expected < 1 || this.events(ctx, taskId, expected + 1).some((e) => !BOOKKEEPING.has(e.body.type))) throw new TnaError("conflict", "任务已被更新，请刷新后重试");
 	}
 
 	/** 本次调用的幂等键是否已经生效过：是则返回当前任务，内容不同则报错 */
@@ -405,6 +421,10 @@ export class TaskStore {
 	effect(ctx: Ctx, taskId: string, key: string): EffectRecord | undefined {
 		const row = this.#db.get<EffectRow & Record<string, unknown>>("SELECT * FROM tna_task_effects WHERE tenant_id=? AND task_id=? AND key=?", ctx.tenantId, taskId, key);
 		return row && toEffect(row);
+	}
+
+	effectsOf(tenantId: string, taskId: string): EffectRecord[] {
+		return this.#db.all<EffectRow & Record<string, unknown>>("SELECT * FROM tna_task_effects WHERE tenant_id=? AND task_id=? ORDER BY at", tenantId, taskId).map(toEffect);
 	}
 
 	unsettledEffects(tenantId: string): EffectRecord[] {

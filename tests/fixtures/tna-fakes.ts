@@ -82,6 +82,7 @@ export class FakeExecutor implements Executor {
 	truncated = false;
 	/** 哪些仓库能接力 */
 	relay = (_repo: string): boolean => true;
+	readsOnly = (_agent?: string): boolean => true;
 	rebases: { sessionRef: string; tree: string | null }[] = [];
 	conflicts: string[] = [];
 	/** 给了才做反证 */
@@ -297,7 +298,7 @@ export function harness(options: HarnessOptions = {}) {
 			},
 			scope: {
 				resources: r.project.repos.map((repo) => ({ kind: "repo", id: repo.id, access: "write" })),
-				memoryNamespaces: ["org", `project:${r.project.id}`], effects: ["repo_write", "branch_push"], credentialTtlMin: 60,
+				memoryNamespaces: ["org", `project:${r.project.id}`, `procedural:${r.project.id}`], effects: ["repo_write", "branch_push"], credentialTtlMin: 60,
 			},
 			subtasks: [], origin: { kind: "template" }, openQuestions: [],
 		}),
@@ -319,6 +320,8 @@ export function harness(options: HarnessOptions = {}) {
 					await h.verifyGate;
 					return { id: `vr_${++ids}`, model: "other-model", independentModel: true, conclusion: "pass", findings: [], at: clock.now(), ...h.verifyResult() };
 				},
+				// 抽检率有下限，抽没抽中不能碰运气：给 1 才抽中
+				sample: (_seed, _taskId, rate) => rate >= 1,
 				policy: { evaluate: (a) => (a.command?.includes("forbidden") ? { decision: "deny", rule: "no", reason: "不行" } : { decision: "allow" }) },
 				...overrides,
 			};
@@ -377,6 +380,10 @@ export function harness(options: HarnessOptions = {}) {
 			// 真的过了这么久：服务端只认打开到决定之间的时长
 			h.clock.at += 60_000;
 			return h.app.accept(as(actor), id, { expectedVersion: version, inspected: card.mustInspect, attentionMs: 60_000 });
+		},
+		/** 造出这个单元看过之后原样接受的历史；不触发提议 */
+		accepted(repo: string, n: number, taskType = "bug-fix"): void {
+			for (let i = 0; i < n; i++) h.app.autonomy.recordOutcome(probe, { taskType, repo, taskId: `old${i}`, outcome: "accepted_as_is", by: "alice", counted: true, hold: true });
 		},
 		openRequest(id: string) {
 			const request = h.task(id).decisionRequests.find((r) => r.status === "open");

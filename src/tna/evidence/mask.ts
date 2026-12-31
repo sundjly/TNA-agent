@@ -18,8 +18,9 @@ function regexEnd(text: string, i: number, before: string): number {
 /**
  * 把字符串与注释抹成空格，长度不变：只在真正的代码上动手。
  * holes：带插值的字符串、没闭合的引号原样留着，里面可能有调用。strings：只抹注释。
+ * solid：一行之内的字符串换成下划线，看得出那里有个值；跨行的两头换成一对括号，单看一行就知道没说完。
  */
-export function maskCode(text: string, path: string, keep?: "holes" | "strings"): string {
+export function maskCode(text: string, path: string, keep?: "holes" | "strings" | "solid"): string {
 	const hash = !C_LIKE.test(path);
 	const js = JS.test(path);
 	const out = text.split("");
@@ -54,7 +55,13 @@ export function maskCode(text: string, path: string, keep?: "holes" | "strings")
 		if (end < 0) i++;
 		else {
 			const holes = string && (open || (text[i] === "`" && text.slice(i, end).includes("${")) || (hash && /[fF]/.test(text[i - 1] ?? "") && text.slice(i, end).includes("{")));
-			if (!(string && keep === "strings") && !(holes && keep === "holes")) blank(i, end);
+			if (string && keep === "solid" && !open) {
+				const long = text.slice(i, end).includes("\n");
+				if (long) blank(i, end);
+				else out.fill("_", i, end);
+				if (long) [out[i], out[end - 1]] = ["(", ")"];
+			}
+			else if (!(string && keep === "strings") && !(holes && keep === "holes")) blank(i, end);
 			i = end;
 		}
 	}

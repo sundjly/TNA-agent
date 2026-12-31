@@ -58,11 +58,15 @@ function convert(text: string, json: JsonSchema, flag: string): unknown {
 }
 
 export const readInput = (path: string): string => {
+	let text = "";
 	try {
-		return readFileSync(path === "-" ? 0 : path, "utf8");
+		text = readFileSync(path === "-" ? 0 : path, "utf8");
 	} catch {
-		throw new UsageError(`读不到文件：${path}`);
+		// 标准输入读不了（没接东西）和接了空的一样处理
+		if (path !== "-") throw new UsageError(`读不到文件：${path}`);
 	}
+	if (path === "-" && !text) throw new UsageError("标准输入里什么都没有：用管道把内容接进来，或在终端里运行");
+	return text;
 };
 
 const GLOBAL = { json: { type: "boolean" }, out: { type: "string" }, yes: { type: "boolean", short: "y" }, data: { type: "string" }, help: { type: "boolean", short: "h" } } as const;

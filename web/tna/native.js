@@ -5,6 +5,13 @@
 const host = globalThis.tnaHost;
 export const hostKind = ["desktop", "phone"].includes(host?.kind) ? host.kind : undefined;
 
+/** 触摸为主而且屏幕窄（含横过来的）。只看宽度会误伤电脑上拉窄的窗口 */
+const PHONE = "(pointer: coarse) and (max-width: 640px), (pointer: coarse) and (max-height: 500px)";
+/** 手机上只做决策和低风险审阅。只是界面上的限制：服务端认不出设备，不能当安全边界 */
+export const onPhone = () => hostKind === "phone" || globalThis.matchMedia(PHONE).matches;
+/** 转屏、接上鼠标之后重算 */
+export const onPhoneChange = (listener) => globalThis.matchMedia(PHONE).addEventListener("change", listener);
+
 export function tellHost(message) {
 	try {
 		host?.tell(JSON.stringify(message));

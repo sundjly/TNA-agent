@@ -95,13 +95,33 @@ test("授权降到 L1 后不再自动确认", async () => {
 	}
 });
 
-test("事件里提到高风险的事：最多 L2，先批计划", async () => {
-	const h = await open(template());
+test("事件里提到高风险的事：模板里写了什么都不自动确认，等人", async () => {
+	const h = await open(template({ criteria: [{ text: "单测通过", check: "machine", checkId: "test" }, { text: "线上能用", check: "human" }] }));
 	try {
 		const { id } = await h.app.trigger("t1", { source: "ci", deliveryId: "r1", project: "web", title: "线上发布失败", taskType: "bug-fix" });
 		await h.idle();
-		assert.equal(h.task(id).contract!.autonomy, "L2");
-		assert.equal(h.openRequest(id).kind, "plan_approval");
+		assert.deepEqual([h.task(id).state, h.executor.starts.length], ["clarifying", 0]);
+		// 只在正文里说、或直接写了命令的也一样
+		for (const [n, body] of ["顺便清空生产库的用户表", "跑一下 terraform destroy"].entries()) {
+			const said = await h.app.trigger("t1", { source: "ci", deliveryId: `b${n}`, project: "web", title: "跟进一下", body, taskType: "bug-fix" });
+			await h.idle();
+			assert.equal(h.task(said.id).state, "clarifying", body);
+		}
+		assert.equal(h.executor.starts.length, 0);
+	} finally {
+		await h.close();
+	}
+});
+
+test("状态机也守着：背景里是高风险的事，不接受自动确认", async () => {
+	const h = await open(undefined);
+	try {
+		const id = await h.delegate("改登录文案");
+		await h.app.redraft(as("alice"), id, { background: "顺便清空生产库的用户表" });
+		const { contract, scope } = h.task(id).draft!;
+		const auto = { source: "ci", setBy: "olivia", templateId: "t" };
+		const criteria = [{ id: "c1", text: "单测通过", check: "machine" as const, command: "npm test", status: "pending" as const, evidenceRefs: [] }];
+		assert.throws(() => h.app.store.append(h.app.core.sys("t1"), id, [{ type: "contract.confirmed", contract: { ...contract, criteria }, scope, subtasks: [], auto }]), /契约要人确认/);
 	} finally {
 		await h.close();
 	}

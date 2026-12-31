@@ -29,7 +29,7 @@ export class RunTrace {
 		const id = spanIdOf("run", run.runId);
 		const resumed = trace.find(task.tenantId, id) !== undefined;
 		this.#run = trace.begin(task, {
-			id, kind: "run", runId: run.runId, name: run.purpose === "plan" ? "出计划" : "执行",
+			id, kind: "run", runId: run.runId, name: run.purpose === "plan" ? "出计划" : run.purpose === "advise" ? "出建议" : "执行",
 			// session 能和执行端网关、模型网关的审计日志对上
 			attrs: { purpose: run.purpose, model, repo: run.repo, session: run.sessionRef, manifest: run.manifestId, ...(resumed ? { resumed: true } : {}) },
 		});

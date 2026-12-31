@@ -103,7 +103,7 @@ test("异质子任务没有共性；同质独立任务建议批量", () => {
 });
 
 const inbox = (tasks: Task[], more: Partial<InboxInput> = {}) =>
-	buildInbox({ tasks, blocking: () => 0, actor: "u1", now: 1000, interruptLimit: 100, interruptsToday: 0, notices: [], ...more });
+	buildInbox({ tasks, blocking: () => 0, actor: "u1", interruptLimit: 100, interruptsToday: 0, notices: [], ...more });
 const request = (taskId: string, kind: "choice" | "budget" = "choice") => ({
 	id: `d-${taskId}`, taskId, kind, question: "选哪个", options: [{ label: "a", consequence: "" }, { label: "b", consequence: "" }],
 	recommended: 0, timeout: { afterMin: 1, defaultOption: "keep_waiting" as const }, createdAt: 10, status: "open" as const,
@@ -147,11 +147,39 @@ test("排序、摘要与打断上限", () => {
 	const five = inbox([0, 1, 2, 3, 4].map((n) => ({ ...r0, id: `w${n}` })), { waited: () => true, interruptLimit: 2 });
 	assert.deepEqual([five.items.length, five.digest.length, five.items[0]!.digestible], [2, 3, false]);
 	const { items, digest } = inbox([r0, r3, dec], { blocking: (id) => (id === "m" ? 3 : 0), interruptLimit: 2, interruptsToday: 2 });
-	assert.deepEqual(items.map((i) => i.taskId), ["z", "m"]);
+	assert.deepEqual(items.map((i) => i.taskId), ["z"], "到了上限只有 R3 还打断");
 	assert.ok(items.every((i) => !i.digestible));
-	assert.deepEqual(digest.map((i) => i.taskId), ["a"]);
+	assert.deepEqual(digest.map((i) => i.taskId), ["m", "a"], "其余按分数排，卡着别人的在前");
+	// 步骤审批压进摘要就没人看到：过了上限、免打扰里照样打断；风险照命令自己的写，旧记录没写的按最高算
+	const step = (id: string, risk?: "R2") => reviewed(id, (t) => { t.state = "waiting"; t.decisionRequests = [{ ...request(id), kind: "step_approval", ...(risk ? { risk } : {}) } as never]; });
+	const steps = inbox([step("s", "R2"), step("old"), dec], { interruptLimit: 1, interruptsToday: 9, hold: () => true });
+	assert.deepEqual(steps.items.map((i) => [i.taskId, i.risk, i.digestible]).sort(), [["old", "R3", false], ["s", "R2", false]]);
+	assert.deepEqual(steps.digest.map((i) => i.taskId), ["m"]);
 	const tie = inbox([reviewed("b"), reviewed("a")]).items.map((i) => i.taskId);
 	assert.deepEqual(tie, ["a", "b"]);
+});
+
+test("分数 = 风险 × 阻塞成本：卡住别人和关系到的点数一起算，等得久只在同分时排前面；附加条目用同一公式", () => {
+	const wait = (id: string, since: number) => reviewed(id, (t) => { t.enteredAt = { in_review: since }; t.stateSince = since; });
+	const blocking = (id: string) => ({ blocked: 3, spot: 5 } as Record<string, number>)[id] ?? 0;
+	const spot = { id: "exception:spot", category: "exception" as const, taskId: "spot", title: "x", project: "p", blocking: 0, ask: "交付没成", since: 9, digestible: false };
+	const { items } = inbox([wait("fresh", 900), wait("ancient", 1), wait("blocked", 950)], { blocking, extras: [spot] });
+	assert.deepEqual(items.map((i) => i.taskId), ["spot", "blocked", "ancient", "fresh"]);
+	const score = Object.fromEntries(items.map((i) => [i.taskId, i.score]));
+	assert.equal(score.ancient, score.fresh, "等多久不进分数");
+	assert.equal(score.blocked, score.fresh! * 4);
+	assert.equal(items[0]!.blocking, 5, "附加条目也按它卡着几个任务算");
+	const r3 = reviewed("r3", (t) => { t.scope!.effects.push("payment"); });
+	assert.equal(inbox([r3, wait("a", 1)]).items[0]!.taskId, "r3");
+});
+
+test("到了打断上限：附加条目一样进摘要，只有 R3 留下；埋点不占额度，但也不特殊", () => {
+	const extra = (id: string, more: object = {}) => ({ id: `exception:${id}`, category: "exception" as const, taskId: id, title: "x", project: "p", blocking: 0, ask: "y", since: 1, digestible: false, risk: "R1" as const, ...more });
+	const { items, digest } = inbox([], { extras: [extra("a"), extra("b", { risk: "R3" }), extra("plant")], free: (i) => i.taskId === "plant", interruptLimit: 1, interruptsToday: 1 });
+	assert.deepEqual(items.map((i) => i.taskId), ["b"]);
+	assert.deepEqual(digest.map((i) => i.taskId), ["a", "plant"], "埋点留在上面就露馅了");
+	const roomy = inbox([], { extras: [extra("a"), extra("a-plant"), extra("c")], free: (i) => i.taskId === "a-plant", interruptLimit: 2 });
+	assert.deepEqual(roomy.items.map((i) => i.taskId), ["a", "a-plant", "c"], "真活不能被埋点挤下去");
 });
 
 test("关系到的需求点越多越靠前：自己所属的需求加上在等它的别的需求，同一个需求只算一次", () => {

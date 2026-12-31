@@ -103,7 +103,7 @@ describe("PRD §9 闭环（真实全链路）", { concurrency: false, timeout: 6
 		assert.equal(request.options.length, 2);
 		assert.equal(request.recommended, 0);
 		assert.equal(request.timeout.afterMin, 30);
-		assert.equal(request.timeout.defaultOption, 0, "L3 且无不可逆副作用：超时按推荐执行");
+		assert.equal(request.timeout.defaultOption, "keep_waiting", "没有独立的复核模型看过，就一直等人");
 		await api("POST", `/decisions/${id}/${request.id}/resolve`, { option: 0 });
 		assert.ok(item);
 	});
@@ -147,6 +147,8 @@ describe("PRD §9 闭环（真实全链路）", { concurrency: false, timeout: 6
 		assert.deepEqual(up.rollup.decisions.map((d: any) => d.choice), ["加兼容层"]);
 		const { citedBy } = await api("GET", `/manifests/${up.task.manifests.at(-1)}`);
 		assert.deepEqual(citedBy[oldSpec], [(await detail(children["web-shop"]!)).task.title], "父任务的清单说得出哪个子任务用了它");
+		// 管理台学到的那条记忆在后台判矛盾，花费记在管理台名下；和验证共用余额，会排到送审之后。这笔账和标过期无关，等它记完再看版本
+		await until("欠着的比对做完", async () => (await api("GET", "/memories/supersessions")).uncompared === 0);
 		const before = await runs();
 		const others = await Promise.all(["web-admin", "web-help"].map(async (r) => (await detail(children[r]!)).task.version));
 		const fresh = await api("POST", "/memories", { layer: "org", namespace: "org", content: "埋点规范 v2：登录页提交时打点 login_submit_v2", tags: ["改动"] });
@@ -229,7 +231,9 @@ describe("PRD §9 闭环（真实全链路）", { concurrency: false, timeout: 6
 		assert.equal(metric("first_pass_rate").denominator, 7);
 		const outcomes = accepted.filter((a) => !a.task.relations.parent);
 		assert.equal(metric("cost_per_outcome_usd").denominator, outcomes.length);
-		const spent = accepted.reduce((s, a) => s + a.task.usage.costUsd, 0);
+		// 失败和取消的顶层任务连同子任务也摊进来
+		const settled = new Set(all.filter((a) => !a.task.relations.parent && ["accepted", "failed", "cancelled"].includes(a.task.state)).map((a) => a.task.id));
+		const spent = all.filter((a) => settled.has(a.task.relations.parent ?? a.task.id)).reduce((s, a) => s + a.task.usage.costUsd, 0);
 		assert.ok(spent > 0);
 		assert.ok(Math.abs(metric("cost_per_outcome_usd").numerator - spent) < 1e-9);
 		// 费用等于事件里逐次记下的用量之和

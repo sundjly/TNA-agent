@@ -6,6 +6,7 @@
 import { sha256, TnaError } from "../db.ts";
 import type { Ctx, StepPass, StepReview, Task } from "../types.ts";
 import { mask } from "../trace/store.ts";
+import { shownStep } from "./command-log.ts";
 import { clip, type Core, isParent } from "./context.ts";
 import { parseJsonObject } from "./model-client.ts";
 import type { ModelClient, StepRequest, StepVerdict } from "./ports.ts";
@@ -87,7 +88,7 @@ export function stepFilter(core: Core, tenantId: string, taskId: string, runId: 
 	let broken = 0;
 	const passed = (step: StepRequest, by: string, why: string): StepVerdict => {
 		db.run("INSERT INTO tna_orch_steps (tenant_id, task_id, run_id, id, at, action, why, passed_by) VALUES (?,?,?,?,?,?,?,?)",
-			tenantId, taskId, runId, core.newId("step"), core.now(), clip(mask(step.command ?? `${step.tool}: ${step.path ?? ""}`), 2000), clip(why, 300), by);
+			tenantId, taskId, runId, core.newId("step"), core.now(), shownStep(step.command ?? `${step.tool}: ${step.path ?? ""}`), clip(why, 300), by);
 		return { allow: true, by };
 	};
 	return async (step) => {
@@ -105,9 +106,14 @@ export function stepFilter(core: Core, tenantId: string, taskId: string, runId: 
 		const before = cleared.get(seen);
 		if (before !== undefined) return passed(step, triage.id, before);
 		if (broken >= 3) return ask("过滤 agent 连着出错，这一轮不再问它");
+		// 没有余额就不再花钱问：整次运行停下来等追加，这一步没有执行
+		core.enforceBudget(tenantId, taskId);
+		if (signal.aborted) return ask("运行已经停下");
 		try {
 			const { allow, reason } = await core.withTimeout(triage.judge({ contract: { goal: task.intent.goal, constraints: task.contract.constraints, criteria: task.contract.criteria }, step }, core.meter(tenantId, taskId), signal), triage.timeoutMs + 1000);
 			broken = 0;
+			// 问这一次刚好把预算用完：运行已经停了，不能再放它往下走
+			if (signal.aborted) return ask("运行已经停下");
 			// 判断期间人可能把它关了
 			if (!allow || filterOff(core, tenantId, task.project)) return ask(`过滤 agent 拿不准：${reason || "没有说明"}`);
 			cleared.set(seen, reason);

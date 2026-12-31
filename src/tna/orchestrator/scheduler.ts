@@ -1,7 +1,8 @@
 /** 调度（技术方案 §6.1）：依赖就绪、并发闸、按阻塞数→风险→年龄排序。 */
 import { RISK_ORDER } from "../review/risk.ts";
 import type { Task } from "../types.ts";
-import { type Core, L0_WAIT, driverKey, humanExecuted, isParent } from "./context.ts";
+import { ADVICE_WAIT, type Core, L0_WAIT, driverKey, humanExecuted, isParent } from "./context.ts";
+import { holdForDependencies, recheckDependencies } from "./dependencies.ts";
 import { askBlocked, launchRun } from "./run-loop.ts";
 import { STARVATION_MS } from "./settings.ts";
 import { aggregate } from "./subtasks.ts";
@@ -37,7 +38,10 @@ export function pump(core: Core): void {
 			all.push(task);
 			if (core.drivers.has(driverKey(tenantId, task.id))) continue;
 			try {
-				if (isParent(task)) aggregate(core, task.tenantId, task.id);
+				if (isParent(task)) {
+					if (task.state === "waiting") recheckDependencies(core, task);
+					else aggregate(core, task.tenantId, task.id);
+				}
 				else consider(core, task, candidates);
 			} catch (err) {
 				core.fail(tenantId, task.id, `调度失败：${err instanceof Error ? err.message : String(err)}`);
@@ -85,30 +89,29 @@ function consider(core: Core, task: Task, out: Candidate[]): void {
 		const run = core.state(tenantId, id).activeRun;
 		if (run && run.runId === task.currentRunId) launchRun(core, tenantId, id);
 		else if (task.waitingOn?.until) checkWait(core, task);
+		else recheckDependencies(core, task);
 		return;
 	}
 	if (humanExecuted(task) || !task.contract) return;
-	if (task.contract.autonomy === "L0") {
+	if (task.contract.autonomy === "L0" && !canAdvise(core, task)) {
 		// 不能停在「执行中但没人执行」：进入人看得见的等待
-		if (task.state === "running") {
+		if (task.state === "running" || (task.state === "ready" && task.advice)) {
 			core.update(tenantId, id, (s) => { delete s.activeRun; });
-			core.append(tenantId, core.sys(tenantId).actor, id, { type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } });
+			core.append(tenantId, core.sys(tenantId).actor, id, { type: "waiting.entered", on: { kind: "human", reason: task.advice ? ADVICE_WAIT : L0_WAIT } });
 		}
 		return;
 	}
 	// running 也要查：上游可能已经离开 in_review。有可接回的运行时不查，它早就开跑了
 	const resumable = task.state === "running" && core.state(tenantId, id).activeRun?.runId === task.currentRunId && task.currentRunId !== undefined;
-	if (!resumable) {
-		const ctx = core.sys(tenantId);
-		const pending = core.store.pendingDependencies(ctx, task);
-		if (pending.length > 0) {
-			// 依赖被取消就永远等不到了：停下来告诉人
-			const dead = pending.find((dep) => core.store.get(ctx, dep).state === "cancelled");
-			if (dead) core.fail(tenantId, id, `依赖的任务 ${dead} 已取消`);
-			return;
-		}
-	}
+	if (!resumable && holdForDependencies(core, task)) return;
 	out.push({ task, start: () => launchRun(core, tenantId, id) });
+}
+
+/** L0 只让 agent 看一遍、说说怎么做，每个任务一次。已经动过手的不算；执行端保证不了只读的也不跑 */
+function canAdvise(core: Core, task: Task): boolean {
+	if (task.advice || !(task.state === "ready" || (task.state === "running" && task.adviceRunId !== undefined && task.adviceRunId === task.currentRunId))) return false;
+	const { agent } = core.executorOf(task, "advise");
+	return core.settings.executor.readsOnly?.(agent) === true;
 }
 
 /** 等到了就带着结果续跑；超过上限交给人 */

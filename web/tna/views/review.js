@@ -2,8 +2,9 @@
 import { h, icon } from "../dom.js";
 import { tr, ts } from "../i18n.js";
 import {
-	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
+	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, needsComputer, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
+import { onPhone } from "../native.js";
 import { anchorLabel, answer, cardFacts, deepReview, lastReturn, quoteFate, reviewQueue, stoppers, testsWanted } from "../review-model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
@@ -182,7 +183,7 @@ function findingItem(ctx, card, version, e) {
 		});
 	};
 	return h("div", { className: "finding" },
-		h("p", null, tag(tr`验证方`, "strong"), " ", ts(e.title)),
+		h("p", null, e.kind === "irreversible" ? card.batch && e.repo && [tag(e.repo), " "] : [tag(tr`验证方`, "strong"), " "], ts(e.title)),
 		card.state === "in_review" && (ctx.isOpen(openKey)
 			? h("div", { className: "row" },
 				h("input", { type: "text", value: ctx.draft(textKey, ""), placeholder: tr`为什么它说错了`, ariaLabel: tr`为什么它说错了`, data: { key: textKey }, on: { input: (ev) => ctx.setDraft(textKey, ev.target.value) } }),
@@ -226,8 +227,29 @@ function changesBlock(ctx, card, children, addComment) {
 	});
 }
 
-function riskBlock(ctx, card) {
-	const reasons = () => card.riskReasons.length ? h("ul", { className: "plain reasons" }, card.riskReasons.map((r) => h("li", null, ts(r))))
+/** 规则之外有没有模型看过。没看成、没看全的另在未验证项里 */
+function reviewNote(card) {
+	const r = card.irreversibleReview;
+	if (!r) return null;
+	const note = r.status === "off" ? tr`没有配复核模型：不可逆动作只靠规则认，规则认不出的这里不会说。`
+		: r.status === "complete" ? tr`模型（${r.model}）也看过一遍有没有不可逆动作。它可能漏看，不是保证。`
+		: r.status === "nothing" ? tr`只改了文档和测试代码，没有要让模型看的。` : null;
+	return note && h("p", { className: "hint" }, note, r.status === "complete" && r.sameModel && tr`它和干活的是同一个模型。`);
+}
+
+/** 没人答、系统按推荐继续的：和人作的决定分开摆，免得被当成批准过 */
+function stoodIn(card) {
+	const list = card.decisions.filter((d) => d.by.kind === "system");
+	return list.length > 0 && h("section", { className: "notice warn stood-in", ariaLabel: tr`系统代选的决定` },
+		h("strong", null, tr`没人答，系统按 agent 的推荐继续；不代表人批准`),
+		h("ul", null, list.map((d) => h("li", null, tr`${ts(d.question)} → ${ts(d.choice)}`))));
+}
+
+function riskBlock(ctx, card, version) {
+	const raised = card.evidence.filter((e) => e.kind === "irreversible");
+	const decided = card.decisions.filter((d) => d.by.kind !== "system");
+	const reasons = () => card.riskReasons.length + raised.length > 0
+		? [card.riskReasons.length > 0 && h("ul", { className: "plain reasons" }, card.riskReasons.map((r) => h("li", null, ts(r)))), raised.map((e) => findingItem(ctx, card, version, e))]
 		: h("p", { className: "hint" }, card.risk === "R0" || card.risk === "R1" ? tr`没有发现风险点。` : tr`风险级别来自验收标准与独立验证的结果。`);
 	return block(ctx, card, "risk", {
 		defaultOpen: true,
@@ -235,8 +257,9 @@ function riskBlock(ctx, card) {
 		peek: reasons,
 		body: () => [
 			reasons(),
+			reviewNote(card),
 			card.sensitiveSurfaces.length > 0 && h("p", null, tr`触及：`, card.sensitiveSurfaces.map((s) => tag(ts(s)))),
-			card.decisions.length > 0 && h("div", null, h("h4", null, tr`过程中的决定`), h("ul", { className: "plain" }, card.decisions.map((d) => h("li", null, tr`${ts(d.question)} → ${ts(d.choice)}（${d.by.id}）`)))),
+			decided.length > 0 && h("div", null, h("h4", null, tr`过程中的决定`), h("ul", { className: "plain" }, decided.map((d) => h("li", null, tr`${ts(d.question)} → ${ts(d.choice)}（${d.by.id}）`)))),
 		],
 	});
 }
@@ -472,9 +495,16 @@ function actionBar(ctx, card, version, task) {
 			h("div", { className: "actions" }, others, button(ctx, tr`回收件箱`, () => ctx.go({ view: "inbox" }), { kind: "primary" })));
 	}
 	const waiting = Date.now() < held;
+	const elsewhere = onPhone() && needsComputer(card.risk);
+	const firstDone = state.confirmedByMe ? tr`第 1 次确认是你做的。任务还没有验收。` : tr`${card.confirmations.by.join(tr`、`)} 已确认过一次。任务还没有验收。`;
 	let second = null;
 	let primary = null;
-	if (state.step === 2) {
+	if (elsewhere) {
+		second = h("div", { className: "on-computer", role: "note" },
+			state.step === 2 && h("p", null, firstDone),
+			h("p", null, h("strong", null, tr`风险较高，请到电脑上看过再接受`), " ", h("span", { className: "hint" }, tr`电脑上的收件箱里也有这一件。`)),
+			button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { key: "copy-link" }));
+	} else if (state.step === 2) {
 		const ackKey = `ack:${card.taskId}:${version}`;
 		if (!armed.has(ackKey)) {
 			armed.set(ackKey, Date.now() + ARM_MS);
@@ -482,9 +512,9 @@ function actionBar(ctx, card, version, task) {
 		}
 		second = h("div", { className: "second-step", role: "group", ariaLabel: tr`第二次确认` },
 			h("h3", null, tr`第 2 步：核对不可逆内容`),
-			h("p", null, state.confirmedByMe ? tr`第 1 次确认是你做的。任务还没有验收。` : tr`${card.confirmations.by.join(tr`、`)} 已确认过一次。任务还没有验收。`),
+			h("p", null, firstDone),
 			card.irreversible.length > 0 && h("ul", { className: "irreversible", ariaLabel: tr`不可逆操作` }, card.irreversible.map((e) => h("li", null, label(EFFECT_LABELS, e)))),
-			h("ul", null, card.riskReasons.map((r) => h("li", null, ts(r)))),
+			h("ul", null, [...card.riskReasons, ...card.evidence.filter((e) => e.kind === "irreversible" && !e.dismissed).map((e) => e.title)].map((r) => h("li", null, ts(r)))),
 			h("p", { className: "hint" }, tr`在这里验收只会推送分支，不会替你执行这些操作。`),
 			checkbox(ctx, ackKey, tr`我已核对上述不可逆内容，确认验收`),
 			button(ctx, tr`确认并验收`, accept, {
@@ -497,32 +527,41 @@ function actionBar(ctx, card, version, task) {
 	return h("div", { className: "action-bar" },
 		which && h("div", { className: "panel-wrap" }, panelFor(ctx, card, version, which, () => ctx.setDraft(panelKey, ""))),
 		second,
-		state.missing.length > 0 && h("div", { className: "missing", role: "status" }, tr`接受前还要看 ${state.missing.length} 项：`,
+		!elsewhere && state.missing.length > 0 && h("div", { className: "missing", role: "status" }, tr`接受前还要看 ${state.missing.length} 项：`,
 			state.missing.map((id) => button(ctx, BLOCK_LABELS[id] ?? id, () => jump(ctx, card, id), { kind: "link", key: `need:${id}` }))),
 		h("div", { className: "actions" }, primary, others, h("span", { className: "keys review-keys" }, KEYS().map(([key, text]) => h("span", null, h("kbd", null, key), text)))));
 }
 
 const KEYS = () => [["a", tr`接受`], ["r", tr`要求修改`], ["j k", tr`换一件`], ["e", tr`展开证据`]];
 
+const factsStrip = (ctx, card, facts) => {
+	const MARK = { ok: tr`通过`, ask: tr`留意`, bad: tr`有问题` };
+	return h("ul", { className: "facts-strip", ariaLabel: tr`检查结果` }, facts.map((f, i) => h("li", null,
+		h("button", { type: "button", className: `fact fact-${f.tone}`, data: { key: `fact:${i}` }, on: { click: () => jump(ctx, card, f.block) } }, h("span", { className: "sr-only" }, MARK[f.tone], " "), f.text))));
+};
+
 /** 第一屏：第一句话是决定胜负的那句（或改了什么），数目由下面的事实逐条说，点哪条看哪条 */
 function verdictHero(ctx, card) {
 	if (card.state !== "in_review") {
 		const verdict = verdictView(card);
-		return h("div", { className: `verdict ${verdict.tone}` }, h("p", { className: "verdict-answer" }, verdict.text));
+		// 不等人审的时候也要说清还有几项没验证过
+		return h("div", { className: `verdict ${verdict.tone}` }, h("p", { className: "verdict-answer" }, verdict.text),
+			card.unverified.length > 0 && factsStrip(ctx, card, cardFacts(card).filter((f) => f.block === "unverified")));
 	}
 	const { tone, text } = answer(card, ctx.inspection.list(card));
-	const MARK = { ok: tr`通过`, ask: tr`留意`, bad: tr`有问题` };
 	const parts = card.verdictParts ?? [];
 	const headline = parts.length > 0 ? ts(parts[0]) : text;
 	// 挡住接受的那句后面跟着原话；其余情形后面是数目，和事实条重复，不另写
 	const said = [...card.criteria.map((c) => c.text), ...card.evidence.map((e) => e.title), ...(card.verifier?.findings ?? []).map((f) => f.text)];
 	const quoted = parts[1] !== undefined && (said.includes(parts[1]) || (card.constraints ?? []).some((c) => parts[1].startsWith(c.text)));
 	const quote = quoted ? ts(parts[1]) : "";
+	// 窄屏上风险块在好几屏之后：R3 是因为什么，先在结论里说出第一条具体的
+	const why = card.risk === "R3" ? [...card.evidence.filter((e) => e.kind === "irreversible" && !e.dismissed).map((e) => e.title), ...card.riskReasons].find((r) => r !== parts[0] && r !== parts[1]) : undefined;
 	return h("div", { className: `verdict ${tone}` },
 		h("p", { className: "verdict-answer" }, headline),
 		quote && h("p", { className: "verdict-why" }, quote),
-		h("ul", { className: "facts-strip", ariaLabel: tr`检查结果` }, cardFacts(card).map((f, i) => h("li", null,
-			h("button", { type: "button", className: `fact fact-${f.tone}`, data: { key: `fact:${i}` }, on: { click: () => jump(ctx, card, f.block) } }, h("span", { className: "sr-only" }, MARK[f.tone], " "), f.text)))),
+		why && h("p", { className: "verdict-why phone-only" }, tr`R3：${ts(why)}`),
+		factsStrip(ctx, card, cardFacts(card)),
 		headline !== text && tone !== "bad" && h("p", { className: "verdict-next" }, text),
 		wrong(ctx, card, quote));
 }
@@ -680,9 +719,14 @@ function queueNav(ctx, card) {
 	return h("span", { className: "queue" }, step(prev, tr`上一件（k）`, "back"), h("span", { className: "hint" }, tr`待审阅 ${at + 1}/${total}`), step(next, tr`下一件（j）`, "forward"));
 }
 
+/** 这次没照着做的规矩：谁弄的、现在按什么 */
+const departure = (d) => d.how === "removed" ? tr`本任务没有用规矩「${d.rule}」：${d.by} 在这个任务里剔除了它。`
+	: d.how !== "expired" ? tr`本任务按未确认的说法偏离了项目规矩：「${d.rule}」，${d.by} 改成「${d.instead}」，负责人还没确认。`
+		: d.instead ? tr`本任务没有用项目规矩「${d.rule}」：${d.by} 说它过期了，要换成「${d.instead}」，负责人还没确认。` : tr`本任务没有用项目规矩「${d.rule}」：${d.by} 说它过期了，负责人还没确认。`;
+
 export const reviewView = {
 	async load(ctx, route) {
-		const [{ card, version }, { task }] = await Promise.all([ctx.api.get(taskPath(route.id, "card")), ctx.api.get(taskPath(route.id))]);
+		const [{ card, version }, { task }] = await Promise.all([ctx.api.get(ctx.watched(taskPath(route.id, "card"))), ctx.api.get(ctx.watched(taskPath(route.id)))]);
 		const children = card.batch ? (await ctx.api.get(`/tasks?parent=${encodeURIComponent(route.id)}`)).tasks : [];
 		// 上一轮只在事件里。读不到不该连卡也打不开
 		const last = card.state === "in_review" ? await ctx.api.get(taskPath(route.id, "events")).then(({ events }) => lastReturn(events), () => undefined) : undefined;
@@ -728,14 +772,17 @@ export const reviewView = {
 				queueNav(ctx, card),
 				button(ctx, tr`看过程`, () => ctx.go({ view: "task", id: card.taskId }), { kind: "link" })),
 			verdictHero(ctx, card),
+			stoodIn(card),
 			rivalsView(ctx, card),
-			card.state === "in_review" && deepReview(card) && h("p", { className: "notice phone-only" }, tr`这件要细看，建议到电脑上审。`, " ", button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { kind: "link" })),
+			card.state === "in_review" && deepReview(card) && !needsComputer(card.risk) && onPhone() && h("p", { className: "notice" }, tr`这件要细看，建议到电脑上审。`, " ", button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { kind: "link" })),
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
+			card.deviations?.map((d) => h("p", { className: "notice warn", data: { deviation: d.memoryId } }, departure(d))),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },
-				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card), card.stepReview && stepsBlock(ctx, card)),
-				h("div", { className: "col col-main" }, returnedCard(ctx, card, last), criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
-				h("div", { className: "col col-try" }, liveView(ctx, card), reproView(ctx, card))),
+				// 先后按 PRD：契约 → 变更 → 风险与未验证 → 自陈 → 操作。宽屏只是把后面几块摆到右边，读屏和窄屏都按这里的顺序
+				h("div", { className: "col col-main" }, returnedCard(ctx, card, last), criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment)),
+				h("div", { className: "col col-side" }, riskBlock(ctx, card, version), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card), card.stepReview && stepsBlock(ctx, card), liveView(ctx, card), reproView(ctx, card)),
+				h("div", { className: "col col-talk" }, commentsSection(ctx, card, addComment, mayAct))),
 			actionBar(ctx, card, version, task));
 	},
 };

@@ -4,10 +4,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ts } from "../../../web/tna/i18n.js";
-import { FAILS_ALREADY } from "../evidence/counter.ts";
+import { CUT, FAILS_ALREADY } from "../evidence/counter.ts";
 import { git, tnaDir } from "../evidence/local.ts";
 import { chain, type Claim, find, intact, type Receipt, save } from "../evidence/receipt.ts";
-import { bent, check, CheckProblem, type CheckReport, gitEnv, one, snapshot, unwatched } from "./check.ts";
+import { bent, check, CheckProblem, type CheckReport, gitEnv, one, snapshot, unfinished, unwatched } from "./check.ts";
 import { hasCommits } from "./project.ts";
 import { bold, cyan, dim, green, red, yellow } from "./render.ts";
 
@@ -35,6 +35,8 @@ export function claimsOf(report: CheckReport): Claim[] {
 	if (!r) put(WHAT.pass, "unproven", report.diff ? "no test command was found" : report.files.length ? "nothing was run: only documents changed" : "nothing was run: no changes", undefined, false);
 	else if (r.regressed) put(WHAT.pass, "disproven", "they passed before this change");
 	else if (r.skipped === FAILS_ALREADY) put(WHAT.pass, "disproven", "they also fail without this change");
+	else if (r.skipped === CUT.first) put(WHAT.pass, "unproven", "ran out of time");
+	else if (r.skipped === CUT.before) put(WHAT.pass, "disproven", "ran out of time before running them without this change");
 	else put(WHAT.pass, "proven");
 	// 只从改动里读出来的一条：读过才能说
 	if (ran || report.diff) {
@@ -48,6 +50,7 @@ export function claimsOf(report: CheckReport): Claim[] {
 	const counts = `${r.caught} of ${r.tried} caught`;
 	if (holes.length) put(WHAT.broke, "disproven", counts, holes);
 	else if (r.left > 0) put(WHAT.broke, "unproven", `${counts}, ${r.left} not tried for lack of time`);
+	else if (r.cut && !r.tried) put(WHAT.broke, "unproven", "ran out of time");
 	else if (r.held.length) put(WHAT.broke, "unproven", `${counts}, ${r.held.length} files left unbroken for safety`);
 	else put(WHAT.broke, r.tried ? "proven" : "unproven", r.tried ? counts : "nothing to try");
 	if (r.idle.length) put(WHAT.run, "disproven", undefined, r.idle.map((path) => ({ path, line: 1 })));
@@ -60,7 +63,7 @@ export function record(root: string, report: CheckReport, version: string): Rece
 		format: "tna-receipt", v: 1, at: new Date().toISOString(), tool: { name: "tna", version },
 		subject: { base: report.commit!, tree: report.tree }, claims: claimsOf(report),
 		approved: (report.approved ?? []).map((a) => ({ finding: a.finding, by: a.by, at: a.at, why: a.rule ? `rule ${a.rule}: ${a.why}` : a.why })),
-		verdict: bent(report) ? "bent" : !ran ? "not_run" : unwatched(report) ? "unwatched" : "ok",
+		verdict: bent(report) ? "bent" : !ran || unfinished(report) ? "not_run" : unwatched(report) ? "unwatched" : "ok",
 	});
 }
 
@@ -78,7 +81,7 @@ const VERDICT = { ok: "没发现问题", unwatched: "有没人盯着的地方", 
 const DETAIL: [RegExp, (...m: string[]) => string][] = [
 	[/^no test command was found$/, () => "没有认出测试命令"], [/^nothing was run: only documents changed$/, () => "只改了文档，什么都没跑"], [/^nothing was run: no changes$/, () => "没有改动，什么都没跑"],
 	[/^they passed before this change$/, () => "改动之前是通过的"], [/^they also fail without this change$/, () => "没有这次改动也通不过"], [/^files changed while the check was running$/, () => "跑的时候文件又变了"],
-	[/^no earlier result to compare with$/, () => "改动前没有能对照的结果"], [/^nothing to try$/, () => "没有能试的地方"], [/^(\d+) approved$/, (n) => `${n} 处有人认过`],
+	[/^no earlier result to compare with$/, () => "改动前没有能对照的结果"], [/^ran out of time$/, () => "时间用完了"], [/^ran out of time before running them without this change$/, () => "时间用完，没来得及看改动之前过不过"], [/^nothing to try$/, () => "没有能试的地方"], [/^(\d+) approved$/, (n) => `${n} 处有人认过`],
 	[/^(\d+) of (\d+) caught$/, (a, b) => `改坏 ${b} 处，发现 ${a} 处`], [/^(\d+) of (\d+) caught, (\d+) not tried for lack of time$/, (a, b, c) => `改坏 ${b} 处，发现 ${a} 处，还有 ${c} 处没来得及试`],
 	[/^(\d+) of (\d+) caught, (\d+) files left unbroken for safety$/, (a, b, c) => `改坏 ${b} 处，发现 ${a} 处，${c} 个文件为了安全没改坏`],
 ];

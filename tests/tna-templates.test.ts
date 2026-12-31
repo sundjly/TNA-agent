@@ -155,3 +155,50 @@ test("契约差别大就不提议", async () => {
 		assert.equal(h.app.learning.templates.openProposals("t1", "web").length, 0);
 	});
 });
+
+test("系统补的标准存成模板还是系统补的：高风险的事套了模板也不能直接开工", async () => {
+	await withApp(async (h) => {
+		const { templates } = h.app.learning;
+		const id = await h.run("改首页文案");
+		const { template } = templates.saveFromTask(olivia, id);
+		assert.deepEqual(template!.criteria.map((c) => [c.text, c.filler]), [["单测通过", true]]);
+		const risky = await h.delegate("清空生产环境的用户表");
+		assert.equal(draftOf(h, risky).origin.kind, "template");
+		assert.deepEqual(draftOf(h, risky).contract.criteria.map((c) => c.filler), [true, true]);
+		assert.throws(() => h.confirm(risky), /还缺一条能判断做没做对的验收标准/);
+		// 停用再启用、改了别的再存，标记都还在
+		templates.setStatus(olivia, "web", "bug-fix", false);
+		templates.setStatus(olivia, "web", "bug-fix", true);
+		assert.equal(templates.list(olivia, "web").templates.find((t) => t.taskType === "bug-fix")!.criteria[0]!.filler, true);
+		// 早先存下、没有标记的：只说检查通过，照样认得
+		templates.save(olivia, "web", "bug-fix", body({ criteria: [{ text: "单测通过。", check: "machine", checkId: "test" }] }));
+		const old = await h.delegate("清空生产环境的订单表");
+		assert.throws(() => h.confirm(old), /还缺一条/);
+		// 模板里真写了一条的，人看过就能确认
+		templates.save(olivia, "web", "bug-fix", body());
+		const written = await h.delegate("清空生产环境的日志表");
+		h.confirm(written);
+		assert.equal(h.task(written).contractConfirmed, true);
+	});
+});
+
+test("系统从三份相似契约提议的模板：有一份里是系统补的，就还是系统补的", async () => {
+	await withApp(async (h) => {
+		const { templates } = h.app.learning;
+		for (const goal of ["改首页文案", "改关于页文案", "改帮助页文案"]) {
+			const id = await h.delegate(goal);
+			const own = goal === "改首页文案" ? [] : draftOf(h, id).contract.criteria.filter((c) => c.check === "machine");
+			h.confirm(id, { constraints: ["不改动对外接口"], criteria: [...(own.length ? own : [{ text: "单测要全绿", check: "machine", checkId: "test" }]), { text: "三处文案一致", check: "human" }] });
+			await h.idle();
+		}
+		const [p] = templates.openProposals("t1", "web");
+		assert.deepEqual(p!.body.criteria.map((c) => [c.checkId ?? "human", c.filler]), [["test", true], ["human", undefined]]);
+	});
+});
+
+test("网页改存模板：系统补的那几条没改字就留着标记，改过就去掉", async () => {
+	const { templateRequest } = (await import(new URL("../web/tna/views/kb-templates.js", import.meta.url).href)) as { templateRequest(form: object): { body: TemplateBody } };
+	const check = JSON.stringify(["", "test"]);
+	const form = (text: string) => ({ name: "x", criteria: [{ key: "0", text, check, padded: "单测通过" }], constraints: "", timeMin: "", costUsd: "", interrupts: "", autonomy: "", subtasks: [], autoSources: "", autoLimit: "" });
+	assert.deepEqual([" 单测通过", "单测通过，且覆盖旧订单"].map((t) => templateRequest(form(t)).body.criteria[0]!.filler), [true, undefined]);
+});

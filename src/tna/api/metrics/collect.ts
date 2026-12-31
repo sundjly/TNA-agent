@@ -1,8 +1,10 @@
 /** 从库里取指标的输入：只取调用者看得见的任务，跨人的数字只给合计。 */
 import type { Baseline, BaselineStore } from "../../enterprise/baseline.ts";
+import type { OutsideTime, OutsideTimes } from "../../enterprise/outside-time.ts";
 import type { SizeReviews } from "../../enterprise/sizing.ts";
 import { type TnaDb, TnaError } from "../../db.ts";
 import { HIDDEN } from "../../memory/service.ts";
+import { type IrreversibleRun, irreversibleRuns } from "../../orchestrator/command-log.ts";
 import type { ContextManifest, Ctx, Task, TaskEvent } from "../../types.ts";
 import type { TnaAppPort } from "../app-port.ts";
 import { computeMetrics, type Metrics } from "../metrics.ts";
@@ -27,6 +29,7 @@ export interface MetricsDeps {
 	db: TnaDb;
 	baselines: BaselineStore;
 	sizes: SizeReviews;
+	outside: OutsideTimes;
 	hourlyRateUsd?: number;
 	memoryQuality: MemoryQuality;
 }
@@ -37,7 +40,7 @@ const hasTable = (db: TnaDb, name: string): boolean => db.get("SELECT 1 AS ok FR
 interface Range { from?: number; to?: number }
 
 /** 与时间段无关的部分：画趋势时只读一遍 */
-export interface Base { tasks: Task[]; events: TaskEvent[]; manifests: ContextManifest[]; baselines: Map<string, Baseline>; visible: ReadonlySet<string>; project?: string }
+export interface Base { tasks: Task[]; events: TaskEvent[]; manifests: ContextManifest[]; baselines: Map<string, Baseline>; outside: OutsideTime[]; commands: { at: number; verdict: IrreversibleRun["verdict"] }[]; visible: ReadonlySet<string>; project?: string }
 
 export function collectBase(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, tasks: Task[], project?: string): Base {
 	const events: TaskEvent[] = [];
@@ -53,12 +56,17 @@ export function collectBase(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, tasks:
 			}
 		}
 	}
+	// 命令记录没有时间，按那次运行开始的时间归入时段
+	const started = new Map(events.flatMap((e) => (e.body.type === "run.started" ? [[e.body.runId, e.at] as const] : [])));
+	const commands = hasTable(deps.db, "tna_orch_commands") ? tasks.flatMap((t) => irreversibleRuns(deps.db, t).map((r) => ({ at: (r.run === undefined ? undefined : started.get(r.run)) ?? t.createdAt, verdict: r.verdict }))) : [];
 	const baselines = new Map<string, Baseline>();
+	const outside: OutsideTime[] = [];
 	for (const id of project === undefined ? app.projects(ctx).map((p) => p.id) : [project]) {
 		const current = deps.baselines.current(ctx.tenantId, id);
 		if (current) baselines.set(id, current);
+		outside.push(...deps.outside.list(ctx.tenantId, id).filter((r) => r.voidedAt === undefined));
 	}
-	return { tasks, events, manifests, baselines, visible: new Set(tasks.map((t) => t.id)), ...(project === undefined ? {} : { project }) };
+	return { tasks, events, manifests, baselines, outside, commands, visible: new Set(tasks.map((t) => t.id)), ...(project === undefined ? {} : { project }) };
 }
 
 function collectSignals(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base, range: Range): Signals {
@@ -74,10 +82,18 @@ function collectSignals(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base
 	}
 	if (hasTable(db, "tna_orch_interrupts")) {
 		const days = new Map<string, { actor: string; count: number }>();
+		// 个人的和组织的不属于哪个项目：看全部项目时才算；个人的只有本人看得到
+		const countsScope = (scope: string, actor: string): boolean => {
+			const own = /^(?:project|procedural):(.+)$/.exec(scope)?.[1];
+			if (own !== undefined) return app.projects(ctx).some((p) => p.id === own) && (base.project === undefined || base.project === own);
+			return base.project === undefined && ctx.actor.only === undefined && (!scope.startsWith("user:") || actor === ctx.actor.id);
+		};
 		for (const r of db.all<{ actor: string; day: number; item: string }>("SELECT actor, day, item FROM tna_orch_interrupts WHERE tenant_id=? AND day BETWEEN ? AND ?",
 			ctx.tenantId, Math.floor(from / DAY), Math.floor(Math.min(to, 8.64e15) / DAY))) {
 			// 形如 review:<任务> 或 decision:<任务>:<请求>
-			if (!visible.has(r.item.split(":")[1] ?? "")) continue;
+			// 矛盾那一条挂在范围上（conflict:project:web），不属于哪个任务
+			const scope = /^conflict:(.*)$/.exec(r.item)?.[1];
+			if (scope === undefined ? !visible.has(r.item.split(":")[1] ?? "") : !countsScope(scope, r.actor)) continue;
 			const key = `${r.day}\0${r.actor}`;
 			const day = days.get(key) ?? { actor: r.actor, count: 0 };
 			day.count++;
@@ -86,7 +102,10 @@ function collectSignals(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base
 		signals.interrupts = [...days.values()].map((d) => ({ count: d.count, limit: app.focus.limitOf(ctx.tenantId, d.actor, app.interruptLimit) }));
 	}
 	signals.humanPlants = db.get<{ total: number; detected: number; reviewers: number }>(
-		"SELECT COUNT(*) AS total, COALESCE(SUM(detected),0) AS detected, COUNT(DISTINCT reviewer) AS reviewers FROM review_plants WHERE tenant_id=? AND reviewer!='verifier'", ctx.tenantId)!;
+		"SELECT COUNT(*) AS total, COALESCE(SUM(detected),0) AS detected, COUNT(DISTINCT reviewer) AS reviewers FROM review_plants WHERE tenant_id=? AND reviewer!='verifier' AND reviewer NOT LIKE 'verifier:%'", ctx.tenantId)!;
+	const verdicts = base.commands.filter((c) => c.at >= from && c.at <= to).map((c) => c.verdict);
+	const count = (verdict: IrreversibleRun["verdict"]) => verdicts.filter((v) => v === verdict).length;
+	signals.commands = { approved: count("approved"), missed: count("missed"), unclear: count("unclear") };
 	signals.sizeReviews = deps.sizes.outcome(ctx.tenantId, visible, from, to);
 	const memory = deps.memoryQuality(ctx, { tasks: base.tasks, ...range });
 	if (memory) signals.memory = memory;
@@ -95,7 +114,7 @@ function collectSignals(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base
 
 export function measure(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base, range: Range, now: number): Metrics {
 	return computeMetrics({
-		tasks: base.tasks, events: base.events, manifests: base.manifests, baselines: base.baselines, signals: collectSignals(app, deps, ctx, base, range), now, ...range,
+		tasks: base.tasks, events: base.events, manifests: base.manifests, baselines: base.baselines, outside: base.outside, signals: collectSignals(app, deps, ctx, base, range), now, ...range,
 		...(base.project === undefined ? { verifierPlants: app.pace.detectionRate(ctx, "verifier") } : {}),
 	});
 }

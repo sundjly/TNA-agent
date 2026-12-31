@@ -14,7 +14,7 @@ const EVENTS = labels({
 });
 const DELIVERY = labels({ pending: "待投递", delivered: "已送达", dead: "死信" });
 const ACTIONS = labels({
-	"baseline.imported": "导入基线", "baseline.locked": "锁定基线", "size.reviewed": "复核规模", "tenant.exported": "导出整租户", "token.created": "新建令牌", "token.revoked": "撤销令牌",
+	"baseline.imported": "导入基线", "baseline.locked": "锁定基线", "outside_time.recorded": "登记系统外时间", "outside_time.voided": "作废系统外时间", "size.reviewed": "复核规模", "tenant.exported": "导出整租户", "token.created": "新建令牌", "token.revoked": "撤销令牌",
 	"webhook.created": "新建出站订阅", "webhook.disabled": "停用出站订阅", "webhook.redelivered": "重投死信", "grant.set": "授权", "grant.rolled_back": "回滚授权", "policy.confirmed": "确认策略提议", "policy.dismissed": "忽略策略提议",
 });
 const SIZES = ["S", "M", "L"];
@@ -151,7 +151,7 @@ const baselines = {
 			await ctx.reload();
 		});
 		return [
-			h("p", { className: "hint" }, tr`基线是接入前的历史数据。锁定后，度量页的倍数才有依据；没有锁定的基线时显示「未校准」。`),
+			h("p", { className: "hint" }, tr`基线是接入前的历史数据。各团队锁定的版本合计满 200 条，度量页才给倍数；不够就显示「未校准」。`),
 			section(tr`导入历史需求`, h("div", { className: "panel form" },
 				field(tr`项目`, select(ctx, "base:project", base.map((b) => [b.project, nameOf(ctx, b.project)]), { initial: base[0]?.project ?? "" })),
 				field(tr`CSV 或 JSON 文件`, h("input", {
@@ -171,7 +171,7 @@ const baselines = {
 			base.map((b) => section(nameOf(ctx, b.project),
 				b.versions.length === 0 ? empty(tr`还没有基线，度量显示「未校准」。`) : b.versions.map((v) => h("div", { className: "baseline", data: { id: `${b.project}:${v.version}` } },
 					h("div", { className: "row" }, h("strong", null, tr`第 ${v.version} 版`), b.current === v.version ? tag(tr`现行`, "accent") : v.lockedAt ? tag(tr`已锁定`) : tag(tr`未锁定`),
-						tag(v.sufficient ? tr`${v.samples} 条样本` : tr`${v.samples} 条样本，不足 200，未达标`),
+						tag(tr`${v.samples} 条样本`), !v.sufficient && tag(tr`全部团队合计 ${v.tenantSamples}/200，未校准`),
 						h("span", { className: "hint" }, v.lockedAt ? tr`${v.lockedBy} 于 ${formatTime(v.lockedAt)} 锁定` : tr`${v.importedBy} 于 ${formatTime(v.importedAt)} 导入`, v.note && ` · ${v.note}`),
 						!v.lockedAt && confirmed(ctx, `lock:${b.project}:${v.version}`, tr`锁定`, tr`锁定后不能改也不能删，并成为现行基线。`, async () => {
 							await ctx.api.write(`/baselines/${encodeURIComponent(b.project)}/${v.version}/lock`);

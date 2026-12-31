@@ -14,7 +14,14 @@ export interface IssueSnapshot {
 	/** 带着约定的标签 */
 	tagged: boolean;
 	updatedAt: number;
+	/** 上游建出来的时间；读不出来就没有 */
+	createdAt?: number;
 }
+
+export const createdFrom = (raw: unknown): { createdAt?: number } => {
+	const at = typeof raw === "string" ? Date.parse(raw) : Number.NaN;
+	return at > 0 ? { createdAt: at } : {};
+};
 
 export interface Incident {
 	type: "incident";

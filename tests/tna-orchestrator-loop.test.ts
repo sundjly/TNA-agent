@@ -106,28 +106,71 @@ it("决策超时按推荐项续跑", async (h) => {
 		? run.complete({ status: "decision", decision: { question: "哪个？", options: [{ label: "甲", consequence: "1" }, { label: "乙", consequence: "2" }], recommended: 1 } })
 		: run.complete({}));
 	const id = await h.run();
+	await h.until(() => h.openRequest(id).clearedBy !== undefined, "判过");
+	h.app.observed(alice, id);
 	h.clock.at += 31 * 60_000;
 	await h.until(() => h.task(id).state === "in_review", "超时续跑");
-	assert.match(h.executor.specs[1]!.prompt, /选择：乙/);
-});
+	const { prompt } = h.executor.specs[1]!;
+	assert.match(prompt, /照推荐继续：乙/);
+	assert.match(prompt, /不代表人批准/);
+	assert.doesNotMatch(prompt, /人的决定】|选择：乙/, "不能说成人选的");
+}, { executorModel: "exec-1", clearDecision: { id: "clear-2", judge: async () => true } });
 
 // 带着练习剧本的标记也一样：只有练习里才认
 it("blocked：带原因进入收件箱，人可以让它继续或停止", async (h) => {
 	let turn = 0;
-	h.executor.script = async (run) => (++turn === 1 ? run.complete({ status: "blocked", summary: "缺少测试账号", practiceOnly: true }) : run.complete({}));
+	const ways = { question: "怎么继续？", options: [{ label: "把账号放进环境", consequence: "要你开一个账号" }, { label: "用假账号跑", consequence: "登录那条验证不了" }], recommended: 1 };
+	h.executor.script = async (run) => (++turn === 1 ? run.complete({ status: "blocked", summary: "缺少测试账号", practiceOnly: true, decision: ways }) : run.complete({}));
 	const id = await h.run();
 	assert.equal(h.task(id).state, "waiting");
-	assert.ok(h.app.inbox(alice).items.some((i) => i.ask.includes("缺少测试账号")));
-	h.app.resolveDecision(alice, id, h.openRequest(id).id, 0, "账号已放进环境");
+	const item = h.app.inbox(alice).items.find((i) => i.ask.includes("缺少测试账号"))!;
+	assert.match(item.ask, /怎么继续/);
+	const request = h.openRequest(id);
+	assert.deepEqual(request.options.map((o) => o.label), ["把账号放进环境", "用假账号跑", "停止任务"]);
+	assert.equal(request.recommended, 1);
+	assert.equal(request.timeout.defaultOption, "keep_waiting", "受阻多半要人先做点什么，不替人选");
+	h.app.resolveDecision(alice, id, request.id, 0, "账号已放进环境");
 	await h.idle();
 	assert.equal(h.task(id).state, "in_review");
+	assert.match(h.executor.specs[1]!.prompt, /选择：把账号放进环境\n备注：账号已放进环境/);
 
 	turn = 0;
 	const other = await h.run("修复另一个");
-	h.app.resolveDecision(alice, other, h.openRequest(other).id, 1);
+	h.app.resolveDecision(alice, other, h.openRequest(other).id, 2);
 	await h.idle();
 	assert.equal(h.task(other).state, "cancelled");
 	assert.equal(h.executor.released.length, 1);
+});
+
+it("受阻却没给出路：先退回去让它给，给不出来才原样转给人", async (h) => {
+	h.executor.script = async (run) => run.complete({ status: "blocked", summary: "缺少测试账号" });
+	const id = await h.run();
+	assert.equal(h.task(id).runs, 3, "退回去两次");
+	assert.match(h.executor.specs[1]!.prompt, /没有给出路/);
+	assert.match(h.executor.specs[1]!.prompt, /"decision"/, "重写的样例里有选项怎么写");
+	const request = h.openRequest(id);
+	assert.match(request.question, /缺少测试账号（没给出可选的办法）/);
+	assert.deepEqual(request.options.map((o) => o.label), ["已处理，继续", "停止任务"]);
+	h.app.resolveDecision(alice, id, request.id, 1);
+	await h.idle();
+	assert.equal(h.task(id).state, "cancelled");
+});
+
+it("占位式选项打回让 agent 重写；改好了才到人面前", async (h) => {
+	const ask = (label: string, consequence = "要多写一层") => ({ status: "decision", decision: { question: "缓存放哪？", options: [{ label: "放内存", consequence: "重启就没了" }, { label, consequence }], recommended: 0 } });
+	const answers = [ask("其他（请说明）"), ask("放 Redis", "看情况"), ask("放 Redis")];
+	h.executor.script = async (run) => run.complete(answers[h.executor.specs.length - 1]!);
+	const id = await h.run();
+	assert.match(h.executor.specs[1]!.prompt, /选项「其他（请说明）」是占位/);
+	assert.match(h.executor.specs[2]!.prompt, /选项「放 Redis」没有写清后果/);
+	assert.deepEqual(h.openRequest(id).options.map((o) => o.label), ["放内存", "放 Redis"]);
+});
+
+it("一直给占位选项：转给人，不当成做完了", async (h) => {
+	h.executor.script = async (run) => run.complete({ status: "decision", summary: "两种缓存都行", decision: { question: "缓存放哪？", options: [{ label: "TBD", consequence: "x1" }, { label: "Other", consequence: "x2" }], recommended: 0 } });
+	const id = await h.run();
+	assert.equal(h.task(id).state, "waiting");
+	assert.match(h.openRequest(id).question, /没给出可选的办法/);
 });
 
 it("L2：先出计划等批准，退回带备注重做，批准后执行", async (h) => {
@@ -169,6 +212,23 @@ it("网关审批变成 step_approval 决策，人的答复带身份回到执行�
 	await h.idle();
 	assert.deepEqual(h.executor.runs.get(h.task(id).currentRunId!)!.run.approvals, [{ id: "apr1", allow: true, actor: "alice" }]);
 	assert.equal(h.task(id).state, "in_review");
+});
+
+it("步骤审批的风险按这条命令算：撤不回的、分析不了的、没给命令的是 R3，其余 R2", async (h) => {
+	const risks: Record<string, string | undefined> = {};
+	const cases: [string, object][] = [["构建", { command: "npm run build" }], ["删库", { command: "terraform destroy -auto-approve" }], ["看不懂", { command: `echo ${"x".repeat(70_000)}` }], ["写文件", { path: "src/a.ts" }], ["没说", {}]];
+	for (const [name, more] of cases) {
+		h.executor.script = async (run) => {
+			await run.waitApproval("apr1", more);
+			return run.complete({});
+		};
+		const id = await h.run(`修复 ${name}`);
+		risks[name] = h.openRequest(id).risk;
+		assert.equal(h.app.inbox(alice).items.find((i) => i.taskId === id)?.risk, risks[name], name);
+		h.app.cancel(alice, id, "看完了");
+		await h.idle();
+	}
+	assert.deepEqual(risks, { 构建: "R2", 删库: "R3", 看不懂: "R3", 写文件: "R2", 没说: "R3" });
 });
 
 it("答复时审批已经不在：如实记下没有生效", async (h) => {
@@ -427,16 +487,89 @@ it("要求修改带意见返工，三次同类意见形成提议进收件箱", a
 	assert.equal(h.app.resolveProposal(as("olivia"), proposalId, true).status, "confirmed");
 });
 
+it("没打开过审阅卡、看得太快的接受不算进连续 20 次；离开页面时先报过的时间也算", async (h) => {
+	const counted = (id: string) => h.db.get<{ counted: number }>("SELECT counted FROM review_outcomes WHERE task_id=? AND outcome='accepted_as_is'", id)!.counted;
+	const accept = async (watch: () => void, attentionMs?: number) => {
+		const id = await h.run();
+		const { card, version } = h.app.card(alice, id);
+		watch();
+		h.app.accept(alice, id, { expectedVersion: version, inspected: card.mustInspect, ...(attentionMs === undefined ? {} : { attentionMs }) });
+		return { id, version };
+	};
+	const wait = (ms: number) => () => { h.clock.at += ms; };
+	assert.equal(counted((await accept(wait(60_000))).id), 0, "没报查看时间：等于没打开过");
+	assert.equal(counted((await accept(wait(60_000), 3_000)).id), 0, "扫一眼");
+	assert.equal(counted((await accept(wait(60_000), 60_000)).id), 1);
+	const id = await h.run();
+	const { card } = h.app.card(alice, id);
+	h.clock.at += 60_000;
+	h.app.recordAttention(alice, id, "review", 55_000);
+	h.app.accept(alice, id, { expectedVersion: h.task(id).version, inspected: card.mustInspect, attentionMs: 1_000 });
+	assert.equal(counted(id), 1, "分两次看的合在一起算");
+});
+
+it("升级：旧的接受按当时看了多久补标，没有够长记录的不算", async (h) => {
+	const [slow, quick, none] = [await h.run("甲"), await h.run("乙"), await h.run("丙")];
+	for (const id of [slow, quick, none]) h.accept(id);
+	h.db.run("UPDATE review_outcomes SET counted=1");
+	h.db.run("UPDATE review_pace SET attention_ms=100 WHERE task_id=?", quick);
+	h.db.run("DELETE FROM review_pace WHERE task_id=?", none);
+	h.db.run("DELETE FROM tna_migrations WHERE id='orch-uncounted-accepts'");
+	await h.crash();
+	await h.restart();
+	assert.deepEqual([slow, quick, none].map((id) => h.db.get<{ counted: number }>("SELECT counted FROM review_outcomes WHERE task_id=?", id)!.counted), [1, 0, 0]);
+});
+
+it("同类修改的提议不认「按评论修改」，认留言里写的；措辞不同也归得到一起", async (h) => {
+	const back = async (text: string) => {
+		const id = await h.run();
+		const { commentId } = h.app.comment(alice, id, { text });
+		h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "按评论修改", commentIds: [commentId] });
+		await h.idle();
+	};
+	for (const text of ["没有灰度开关", "改一下命名", "文案太长"]) await back(text);
+	assert.deepEqual(h.app.autonomy.listProposals(as("olivia")), [], "三条都写着「按评论修改」，说的却不是一件事");
+	for (const text of ["灰度开关要补一下", "请加上灰度开关", "缺少灰度开关"]) await back(text);
+	const [p] = h.app.autonomy.listProposals(as("olivia"));
+	assert.equal(p!.kind, "default_criterion");
+	assert.deepEqual(p!.payload.wordings, ["灰度开关要补一下", "请加上灰度开关", "缺少灰度开关"]);
+	assert.equal(p!.status, "open");
+});
+
+{
+	const asked: string[][][] = [];
+	let broken = true;
+	const said = ["边界情况没覆盖到", "用例太少了", "请补几个单测", "异常分支也测一下"];
+	it("字面归不到一起的交给模型；模型出错不影响返工，也不提议", async (h) => {
+		for (const [i, text] of said.entries()) {
+			broken = i < 3;
+			const id = await h.run();
+			h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: text });
+			await h.idle();
+			assert.equal(h.task(id).state, "in_review");
+			assert.equal(h.app.autonomy.listProposals(as("olivia")).length, broken ? 0 : 1);
+		}
+		assert.deepEqual(asked, [said.slice(0, 3), said.slice(1)].map((run) => run.map((t) => [t])), "攒够三个才问");
+		const [p] = h.app.autonomy.listProposals(as("olivia"));
+		assert.deepEqual(p!.payload.wordings, said.slice(1));
+		assert.equal(p!.status, "open", "模型只归并，生效要人确认");
+	}, { sameTheme: async ({ tasks }) => {
+		asked.push(tasks.map((t) => t.said.map((s) => s.text)));
+		if (broken) throw new Error("模型不可用");
+		return tasks.map((t) => t.said[0]!.id);
+	} });
+}
+
 /** 造出足以让单元得到 R0 的历史与授权 */
 function trusted(h: Harness, sampleRate: number): void {
 	h.executor.proven();
-	for (let i = 0; i < 20; i++) h.db.run("INSERT INTO tna_orch_outcomes (tenant_id,task_type,repo,task_id,outcome) VALUES ('t1','bug-fix','site',?,'accepted_as_is')", `old${i}`);
+	h.accepted("site", 20);
 	h.db.run("INSERT INTO tna_orch_extensions (tenant_id,repo,ext) VALUES ('t1','site','ts')");
 	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate });
 }
 
 it("R0 且授权 L4：策略验收并交付；交付后抽检失败即降级", async (h) => {
-	trusted(h, 0);
+	trusted(h, 0.05);
 	const id = await h.run("修复登录", {}, { autonomy: "L4" });
 	assert.equal(h.task(id).state, "accepted", JSON.stringify(h.task(id).risk));
 	assert.equal(h.task(id).acceptedBy!.actor.kind, "policy");
@@ -445,8 +578,18 @@ it("R0 且授权 L4：策略验收并交付；交付后抽检失败即降级", a
 	assert.equal(h.app.autonomy.listGrants(alice)[0]!.status, "downgraded");
 });
 
+it("最近接受得不够多：累计再多也不自动验收", async (h) => {
+	trusted(h, 0.05);
+	const outcome = (i: number, outcome: "rejected" | "accepted_as_is") => h.app.autonomy.recordOutcome({ tenantId: "t1", actor: { kind: "system", id: "test" } }, { taskType: "bug-fix", repo: "site", taskId: `r${i}`, outcome, by: "alice" });
+	for (let i = 0; i < 20; i++) outcome(i, i % 5 === 0 ? "rejected" : "accepted_as_is");
+	const id = await h.run("修复登录", {}, { autonomy: "L4" });
+	assert.equal(h.task(id).state, "in_review");
+	assert.equal(h.task(id).risk!.level, "R1");
+	assert.match(h.task(id).risk!.novelty.join(), /最近 20 次人工审阅只有 16 次原样接受/);
+});
+
 it("没有测试的新定时任务：攒够记录、授权 L4 也不自动验收", async (h) => {
-	trusted(h, 0);
+	trusted(h, 0.05);
 	// 检查照样通过，但改坏新代码没有任何检查发现
 	h.executor.script = async (run) => {
 		run.write("src/cron/nightly.ts", "cron.schedule(\"0 3 * * *\", () => db.orders.purge(30));");
@@ -468,7 +611,7 @@ it("抽中的留给人审，人接受记为抽检通过；没有授权时 L4 请
 	assert.equal(h.task(id).state, "in_review");
 	assert.ok(h.app.inbox(alice).items.some((i) => i.id === `notice:spot:${id}`));
 	h.accept(id);
-	assert.ok(h.db.get("SELECT 1 AS ok FROM tna_orch_outcomes WHERE task_id=? AND outcome='spot_check_pass'", id));
+	assert.ok(h.db.get("SELECT 1 AS ok FROM review_outcomes WHERE task_id=? AND outcome='spot_check_pass'", id));
 });
 
 it("决策与打断计数按人按天持久化，超限的进摘要", async (h) => {
@@ -531,7 +674,9 @@ test("createTna：不给模型也能走完闭环，验证记为不可用", async
 	try {
 		const first = await h.app.postMessage(alice, { text: "修复结算页报错", project: "web" });
 		assert.equal(first.action, "created");
-		h.confirm(first.taskId!, { autonomy: "L3" });
+		// 「结算」算高风险：没有模型时起草出来的只有系统补的标准，要人写一条才能开工
+		assert.throws(() => h.confirm(first.taskId!, { autonomy: "L3" }), /还缺一条能判断做没做对的验收标准/);
+		h.confirm(first.taskId!, { autonomy: "L3", criteria: [...h.task(first.taskId!).draft!.contract.criteria, { text: "结算页能打开，不再报错", check: "human" }] });
 		await h.idle();
 		assert.equal(h.task(first.taskId!).state, "in_review", h.task(first.taskId!).failure?.reason);
 		assert.equal(h.task(first.taskId!).verifier!.conclusion, "unavailable");
@@ -575,6 +720,31 @@ for (const level of ["L1", "L2"] as const) {
 		assert.equal(h.openRequest(id).kind, "plan_approval");
 	});
 }
+
+it("超时只在 L2 及以上、复核模型说撤得回时替人选：撤不回的和 L1 一直等", async (h) => {
+	let question = "用哪个库";
+	h.executor.script = async (run) => (run.spec.prompt.includes("没人回答的提问") ? run.complete({}) : run.complete({ status: "decision", decision: { question, options: [{ label: "A", consequence: "小" }, { label: "B", consequence: "大" }], recommended: 1 } }));
+	const open = async (autonomy: "L1" | "L2", q: string) => {
+		question = q;
+		const id = await h.delegate(`修复 ${q}`);
+		h.confirm(id, { autonomy });
+		await h.until(() => h.task(id).state === "waiting", q);
+		return id;
+	};
+	const l2 = await open("L2", "用哪个库");
+	const drop = await open("L2", "旧订单数据要不要删掉");
+	const l1 = await open("L1", "用哪个库");
+	await h.until(() => h.openRequest(l2).clearedBy !== undefined, "判过");
+	h.app.observed(alice, l2);
+	assert.deepEqual([l2, drop, l1].map((id) => h.openRequest(id).timeout.defaultOption), [1, "keep_waiting", "keep_waiting"]);
+	h.clock.at += 7 * 24 * 3_600_000;
+	await h.until(() => h.task(l2).decisionRequests[0]!.status !== "open", "L2 超时");
+	await h.idle();
+	const done = h.task(l2).decisionRequests[0]!;
+	assert.equal(done.resolution!.option, 1);
+	assert.equal(done.resolution!.by.kind, "system", "留痕：看得出是系统选的，不是人");
+	for (const id of [drop, l1]) assert.equal(h.openRequest(id).status, "open");
+}, { slots: 3, executorModel: "exec-1", clearDecision: { id: "clear-2", judge: async () => true } });
 
 it("计划阶段的提问：人的选择与备注写进下一轮计划提示词", async (h) => {
 	const prompts: string[] = [];
@@ -767,6 +937,7 @@ it("大 diff 分批验证不会被单次时限掐断；超时后中止，不再�
 
 it("授权收紧立即作用到已开工与排队的任务；调高不抬已有任务", async (h) => {
 	h.executor.script = async (run) => {
+		if (run.spec.readOnly) return run.complete({ summary: "建议" });
 		await run.onAbort;
 		return { kind: "aborted" };
 	};
@@ -780,8 +951,9 @@ it("授权收紧立即作用到已开工与排队的任务；调高不抬已有�
 	for (const id of [running, queued]) assert.equal(h.task(id).contract!.autonomy, "L0");
 	assert.equal([...h.executor.runs.values()][0]!.run.aborted, true);
 	assert.equal(h.task(running).state, "waiting");
-	assert.equal(h.task(queued).state, "ready");
-	assert.equal(h.executor.starts.length, 1);
+	// 还没开过工的那个只读着看一遍，给完建议就停下等人
+	assert.equal(h.task(queued).state, "waiting");
+	assert.deepEqual(h.executor.specs.map((s) => s.readOnly), [false, true]);
 	const changed = h.events(queued).find((e) => e.body.type === "autonomy.changed")!.body as { reason: string };
 	assert.match(changed.reason, /授权收紧.*bug-fix.*site/);
 	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L3", sampleRate: 0 });
@@ -793,16 +965,18 @@ it("问的时候能超时自动选，之后授权降了就一直等人", async (
 	h.executor.script = async (run) => run.complete({ status: "decision", decision: { question: "用哪个库", options: [{ label: "A", consequence: "小" }, { label: "B", consequence: "大" }], recommended: 0 } });
 	const id = await h.delegate();
 	h.confirm(id, { autonomy: "L3" });
-	await h.until(() => h.task(id).state === "waiting");
+	await h.until(() => h.task(id).state === "waiting" && h.openRequest(id).clearedBy !== undefined);
+	h.app.observed(alice, id);
 	assert.equal(h.openRequest(id).timeout.defaultOption, 0);
-	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L2", sampleRate: 1 });
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L1", sampleRate: 1 });
 	h.clock.at += 7 * 24 * 3_600_000;
 	assert.deepEqual(h.app.tasks.sweepDecisions(h.clock.at), []);
 	assert.equal(h.openRequest(id).status, "open");
-});
+	assert.equal(h.openRequest(id).shownAt, undefined, "降级之后重新计时：再升回来不能一下子就到点");
+}, { executorModel: "exec-1", clearDecision: { id: "clear-2", judge: async () => true } });
 
 it("回滚授权把进行中任务压回默认上限；降到 L1 重开成逐步审批；失败的任务重试时也是新等级", async (h) => {
-	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0 });
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0.05 });
 	h.executor.script = async (run) => {
 		await run.onAbort;
 		return { kind: "aborted" };
@@ -902,7 +1076,7 @@ it("确认过的授权让起草的契约直接要 L4，写明凭哪个授权、�
 	h.draft = (r) => draftContract(r);
 	const before = await h.delegate("修复 a");
 	assert.notEqual(h.task(before).draft!.contract.autonomy, "L4");
-	trusted(h, 0);
+	trusted(h, 0.05);
 	const id = await h.delegate("修复 b");
 	const { autonomy, grants } = h.task(id).draft!.contract;
 	assert.equal(autonomy, "L4");

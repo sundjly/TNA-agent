@@ -8,6 +8,8 @@ export interface MemoryAuthority {
 	isAdmin(tenantId: string, actorId: string): boolean;
 	/** 可选：项目负责人名单，用来告诉他们少了一条规矩 */
 	projectOwners?(tenantId: string, projectId: string): readonly string[];
+	/** 可选：管理员名单。组织级的说法要等他们确认，得告诉他们 */
+	admins?(tenantId: string): readonly string[];
 	/** 可选：项目读权限。不提供则同租户成员都可读项目记忆 */
 	isProjectMember?(tenantId: string, projectId: string, actorId: string): boolean;
 	/** 能否操作该任务（与任务接口同一把尺子）；不提供则无人能为任务层记忆拍板 */
@@ -61,6 +63,8 @@ export const MAX_CONTENT_BYTES = 8 * 1024;
 export const MAX_SUMMARY_BYTES = 1024;
 /** 带这个标签的条目必须写明谁能看 */
 export const SENSITIVE_TAG = "敏感";
+/** 带这个标签的条目由技能版本管着，换掉它要走技能页 */
+export const SKILL_TAG = "技能";
 const MAX_REF_BYTES = 1024;
 const MAX_NAME_BYTES = 256;
 const MAX_LIST = 32;

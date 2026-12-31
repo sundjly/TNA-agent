@@ -14,6 +14,8 @@ export interface MetricItem {
 	note?: string;
 	/** 还不能给数时缺什么；界面写「尚未校准」，不写 0 */
 	pending?: string;
+	/** 相对起点的变化，-0.8 = 下降 80%；没有起点就没有 */
+	change?: number;
 }
 
 /** 按团队与规模档分别报告，不跨团队平均（PRD §3.4） */
@@ -24,9 +26,13 @@ export interface GroupRow {
 	value: number | null;
 	numerator: number;
 	denominator: number;
-	baseline: { version: number; value: number | null; samples: number; sufficient: boolean } | null;
-	/** 相对基线的倍数（越大越好）；没有锁定的基线或分母为零时为 null，界面显示「未校准」 */
+	baseline: { version: number; value: number | null; samples: number; tenantSamples: number; sufficient: boolean } | null;
+	/** 相对基线的倍数（越大越好）；前提不齐或分母为零时为 null，界面显示「未校准」和 pending */
 	multiple: number | null;
+	/** 不给倍数的原因 */
+	pending?: string;
+	/** 只有 voah 有：计入分母的系统外小时。登记的数系统核实不了，和倍数一起给人看 */
+	outsideHours?: number;
 }
 
 type Unit = MetricItem["unit"];

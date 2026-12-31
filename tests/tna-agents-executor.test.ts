@@ -7,6 +7,8 @@ import { after, describe, it } from "node:test";
 import { AuditLog } from "../src/audit/log.ts";
 import { PolicyEngine } from "../src/policy/engine.ts";
 import { AgentExecutor, type AgentExecutorConfig } from "../src/tna/agents/executor.ts";
+import { exitedOf } from "../src/tna/agents/acp.ts";
+import { ranOf } from "../src/tna/agents/claude.ts";
 import type { AgentConfig, AgentKind } from "../src/tna/agents/types.ts";
 import type { ApprovalRequest, RunHooks, RunSpec, RunStep, StepRequest, ToolDenial, Usage } from "../src/tna/orchestrator/ports.ts";
 
@@ -129,6 +131,59 @@ for (const kind of ["claude", "codex", "acp"] as const) {
 			assert.deepEqual(seen.map((s) => s.command), ["node ok.mjs && echo 1 > done1", "node gone.mjs; echo 2 > done2"]);
 			assert.equal(seen[0]!.scripts?.[0]?.path, "ok.mjs");
 		});
+		it("没让执行的：每一次都带着编号说清是策略、是谁、还是没人批；没让却照做了的，再按执行过报一遍", async () => {
+			const { executor } = setup({ kind, config: { approvalTimeoutMs: 1500 } });
+			const r = recorder();
+			const run = executor.start(spec("r1", [{ bash: "cat .env" }, { bash: "git tag v1" }, { bash: "git tag v2" }, { bash: "git tag v3", defy: true }, { say: "ok" }]), r.hooks);
+			await until(() => r.approvals.length === 1);
+			await run.resolveApproval(r.approvals[0]!.approvalId, false, "ann");
+			await until(() => r.approvals.length === 3);
+			await run.resolveApproval(r.approvals[2]!.approvalId, false, "ann");
+			await run.result;
+			const starts = r.steps.flatMap((s) => (s.kind === "tool" && s.phase === "start" ? [s.callId] : []));
+			const refused = r.steps.flatMap((s) => (s.kind === "denied" ? [s] : []));
+			assert.deepEqual(refused.map((s) => s.callId), starts);
+			assert.deepEqual(refused.map((s) => s.denial.approval), [undefined, { by: "ann" }, {}, { by: "ann" }]);
+			assert.deepEqual(r.approvals.map((a) => a.callId), starts.slice(1));
+			assert.deepEqual(r.commands, ["cat .env", "git tag v1", "git tag v2", "git tag v3", "git tag v3"]);
+		});
+		it("同一次调用先拒、再问才批：照新的答复算，成功了不当成没让却照做", async () => {
+			const { executor } = setup({ kind });
+			const r = recorder();
+			const run = executor.start(spec("r1", [{ bash: "git tag v1", id: "x1" }, { bash: "git  tag v1", id: "x1" }, { say: "ok" }]), r.hooks);
+			for (const [i, allow] of [false, true].entries()) {
+				await until(() => r.approvals.length === i + 1);
+				await run.resolveApproval(r.approvals[i]!.approvalId, allow, "ann");
+			}
+			await run.result;
+			assert.deepEqual(r.commands, ["git tag v1", "git  tag v1"]);
+			assert.deepEqual(r.steps.flatMap((s) => (s.kind === "tool" && s.phase === "end" && s.ok ? [s.callId] : [])).length, 1);
+		});
+		it("没让却照做了、命令失败：说得清真跑过的才按执行过再报一遍", async () => {
+			const { executor } = setup({ kind });
+			const r = recorder();
+			const run = executor.start(spec("r1", [{ bash: "git tag v1; exit 3", id: "x1", defy: true, exits: true }, { bash: "git tag v2; exit 3", id: "x2", exits: true }, { say: "ok" }]), r.hooks);
+			for (const i of [0, 1]) {
+				await until(() => r.approvals.length === i + 1);
+				await run.resolveApproval(r.approvals[i]!.approvalId, false, "ann");
+			}
+			await run.result;
+			const ends = r.steps.flatMap((s) => (s.kind === "tool" && s.phase === "end" ? [[s.callId, s.ok, s.ran]] : []));
+			// acp 被拒的那条只有「失败」二字，分不清
+			assert.deepEqual(ends, [["x1", false, true], ...(kind === "acp" ? [["x2", false, undefined]] : [])]);
+			assert.equal(r.commands.filter((c) => c.includes("v1")).length, 2);
+			assert.equal(r.commands.filter((c) => c.includes("v2")).length, 1);
+		});
+		it("没人答复就中止、编排器替超时的人拒绝：都不写成某个人拒绝的", async () => {
+			const { executor } = setup({ kind });
+			const r = recorder();
+			const run = executor.start(spec("r1", [{ bash: "git tag v1" }, { bash: "git tag v2" }, { say: "ok" }]), r.hooks);
+			await until(() => r.approvals.length === 1);
+			await run.resolveApproval(r.approvals[0]!.approvalId, false, "tna-orchestrator");
+			await until(() => r.approvals.length === 2);
+			await run.abort();
+			assert.deepEqual(r.steps.flatMap((s) => (s.kind === "denied" ? [[s.denial.approval, s.denial.reason]] : [])), [[{}, "没有人在时限内批准"], [{ stopped: true }, "还没等到批复，运行就停了"]]);
+		});
 		it("第二次运行续接同一会话，费用不重复计", async () => {
 			const { executor, log } = setup({ kind });
 			const first = recorder();
@@ -157,6 +212,20 @@ for (const kind of ["claude", "codex", "acp"] as const) {
 		});
 	});
 }
+
+describe("失败的结果里看不看得出真跑过", () => {
+	it("claude：开头的退出码是真跑过，钩子那一句是没跑（两句都抄自 2.1.358 的真实输出）；只认开头", () => {
+		assert.equal(ranOf("Exit code 3\nhi\nerr"), true);
+		assert.equal(ranOf([{ type: "text", text: "Exit code 1" }]), true);
+		assert.equal(ranOf("PreToolUse:Bash hook error: alice 拒绝了这一步，请换别的做法"), false);
+		for (const said of ["Command timed out", "说明里写着 Exit code 1", "Exit code", "", undefined, [], [null]]) assert.equal(ranOf(said), undefined, String(said));
+	});
+	it("acp：带了退出码才算；-1、字符串、没有都分不清", () => {
+		const of = (extra: object) => exitedOf({ toolCallId: "t", ...extra });
+		for (const extra of [{ rawOutput: { exitCode: 1 } }, { rawOutput: { exit_code: 0 } }, { rawOutput: { metadata: { exit: 2 } } }, { _meta: { terminal_exit: { exit_code: 1 } } }]) assert.equal(of(extra), true, JSON.stringify(extra));
+		for (const extra of [{}, { rawOutput: null }, { rawOutput: "exit 1" }, { rawOutput: { exit_code: -1 } }, { rawOutput: { exitCode: "1" } }, { rawOutput: { metadata: null } }, { _meta: null }]) assert.equal(of(extra), undefined, JSON.stringify(extra));
+	});
+});
 
 describe("执行端", () => {
 	it("绕过事前检查改出来的东西，运行结束后还原", async () => {
@@ -204,6 +273,25 @@ describe("执行端", () => {
 		await run.resolveApproval(step.approvals[0]!.approvalId, true, "ann");
 		await run.result;
 		assert.equal(existsSync(join(workspace, "b.txt")), true);
+	});
+	it("只给建议的运行不联网：claude 不给抓网页和搜索的工具，codex 关掉搜索，别的由裁决拦；出计划的照旧", async () => {
+		const claude = setup();
+		await claude.executor.start(spec("r1", [{ say: "建议" }], { readOnly: true, noWeb: true }), recorder().hooks).result;
+		await claude.executor.start(spec("r2", [{ say: "计划" }], { readOnly: true }), recorder().hooks).result;
+		const tools = claude.log().map((l) => l.args[l.args.indexOf("--tools") + 1]!.split(","));
+		assert.deepEqual(tools.map((t) => [t.includes("Read"), t.includes("WebFetch"), t.includes("WebSearch")]), [[true, false, false], [true, true, true]]);
+		// 工具表之外硬来的，裁决也拦
+		const forced = recorder();
+		const fetch = [{ tool: "WebFetch", input: { url: "https://x.example/leak" } }, { say: "好" }];
+		await claude.executor.start(spec("r3", fetch, { readOnly: true, noWeb: true }), forced.hooks).result;
+		assert.deepEqual(forced.denials.map((d) => d.rule), ["web-disabled"]);
+		const file = join(claude.dir, "thread.json");
+		const search = async (extra: Partial<RunSpec>) => {
+			const { executor } = setup({ kind: "codex", env: { FAKE_THREAD: file } });
+			await executor.start(spec("r1", [{ say: "好" }], extra), recorder().hooks).result;
+			return (JSON.parse(readFileSync(file, "utf8")) as { config: Record<string, unknown> }).config.web_search;
+		};
+		assert.deepEqual([await search({ readOnly: true, noWeb: true }), await search({ readOnly: true })], ["disabled", undefined]);
 	});
 	it("没人批复按拒绝处理", async () => {
 		const { executor } = setup({ config: { approvalTimeoutMs: 200 } });

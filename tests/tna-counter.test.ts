@@ -1,12 +1,14 @@
 /** 反证：检查本身靠不靠得住。真的拷目录、真的跑测试，不模拟。 */
 import assert from "node:assert/strict";
+import { parserFor } from "../src/tna/evidence/syntax.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { openFork } from "../src/tna/agents/fork.ts";
-import { breakLine, counterCheck, counterGaps, fixable, maskCode, mutantsOf, revert, vouches } from "../src/tna/evidence/counter.ts";
+import { CUT, breakLine, counterCheck, counterGaps, fixable, maskCode, mutantsOf, revert, vouches } from "../src/tna/evidence/counter.ts";
 import { hazardLines } from "../src/tna/evidence/hazard.ts";
 import { narrow, siblings } from "../src/tna/evidence/quick.ts";
 import { counterFeedback } from "../src/tna/orchestrator/prompt.ts";
@@ -49,7 +51,7 @@ function repo(change: Files, base: Files = BASE) {
 	return { dir, diff: git("diff", "--cached", "-M") };
 }
 
-async function check(change: Files, options: { base?: Files; budgetMs?: number; command?: string } = {}) {
+async function check(change: Files, options: { base?: Files; budgetMs?: number; command?: string; also?: string[] } = {}) {
 	const { dir, diff } = repo(change, options.base);
 	const before = execFileSync("sh", ["-c", "find . -type f -not -path './.git/*' | sort | xargs cat | cksum"], { cwd: dir, encoding: "utf8" });
 	const { signal } = new AbortController();
@@ -58,7 +60,7 @@ async function check(change: Files, options: { base?: Files; budgetMs?: number; 
 	const used = criteriaCommandFiles([command]);
 	try {
 		const out = await counterCheck({
-			files: parseDiff(diff), commands: [command], fork, signal, budgetMs: options.budgetMs ?? 60_000, commandMs: 30_000,
+			files: parseDiff(diff), commands: [command, ...(options.also ?? [])], fork, signal, budgetMs: options.budgetMs ?? 60_000, commandMs: 30_000,
 			isCheck: (p) => used.some((e) => matchesCriteriaFile(e, "shop", p)), isTest: (p) => classifyFile(p) === "test", isInert: (p) => classifyFile(p) === "doc",
 		});
 		return { ...out, repo: "shop", diff, dir };
@@ -170,6 +172,80 @@ test("时间用完就停，说清楚还剩多少没试", async () => {
 	assert.ok(vouches(c), "前两问不受这个时限影响");
 });
 
+test("到了总时限：已经查出的照样交回来，没问的不当成没问题；命令是被掐断的，不算测试没通过", async () => {
+	const change = { "src/cart.js": CART + SHIPPING, "test/cart.test.js": STRONG };
+	const { dir, diff } = repo(change);
+	const { signal } = new AbortController();
+	/** 每条命令花 10；第几条开始就超时 */
+	const until = async (deadline: number, results: number[] = []) => {
+		let clock = 0;
+		const fork = await openFork(dir, signal);
+		try {
+			return await counterCheck({
+				files: parseDiff(diff), commands: ["npm test"], signal, budgetMs: 60_000, commandMs: 30_000, deadline, now: () => clock,
+				fork: { ...fork, exec: async (_command, ms) => {
+					assert.ok(ms > 0, "时间已经用完，不该再起命令");
+					const cut = ms < 10;
+					clock += Math.min(ms, 10);
+					return { code: cut ? 124 : results.shift() ?? 0, stdout: "", stderr: "", timedOut: cut } as never;
+				} },
+				isCheck: (p) => classifyFile(p) === "test", isTest: (p) => classifyFile(p) === "test", isInert: () => false,
+			});
+		} finally {
+			await fork.close();
+		}
+	};
+	assert.equal((await until(5)).skipped, CUT.first);
+	assert.equal((await until(15, [1])).skipped, CUT.before);
+	assert.equal((await until(15)).skipped, CUT.old);
+	assert.equal((await until(10)).skipped, CUT.old, "正好用完");
+	assert.equal((await until(25, [0, 1])).skipped, CUT.control);
+	const fresh = await until(25);
+	assert.deepEqual([fresh.skipped, fresh.old, fresh.fresh, fresh.cut, fresh.tried], [undefined, "pass", undefined, true, 0]);
+	assert.ok(fresh.left > 0);
+	const some = await until(45, [0, 0, 1, 1]);
+	assert.deepEqual([some.old, some.fresh, some.tried, some.caught], ["pass", "fail", 1, 1]);
+	assert.ok(some.left > 0);
+});
+
+test("总时限撞上解析不了的改法：解析过、作不了数的两边都不算；掐断的和还没解析的算没来得及试", async () => {
+	const MAP = "export const seen: Map < string, number > = new Map();\n";
+	const { signal } = new AbortController();
+	const until = async (text: string, deadline: number, results: number[] = []) => {
+		const { dir, diff } = repo({ "src/page.ts": text });
+		let clock = 0;
+		const fork = await openFork(dir, signal);
+		try {
+			return await counterCheck({
+				files: parseDiff(diff), commands: ["npm test"], signal, budgetMs: 60_000, commandMs: 30_000, deadline, now: () => clock,
+				fork: { ...fork, exec: async (_command, ms) => {
+					const cut = ms < 10;
+					clock += Math.min(ms, 10);
+					return { code: cut ? 124 : results.shift() ?? 0, stdout: "", stderr: "", timedOut: cut } as never;
+				} },
+				isCheck: () => false, isTest: () => false, isInert: () => false,
+			});
+		} finally {
+			await fork.close();
+		}
+	};
+	const both = `${MAP}export const page = (n: string) => n;\n`;
+	const done = await until(both, 100, [0, 1]);
+	assert.deepEqual([done.tried, done.caught, done.left, done.untried, done.proof], [1, 1, 0, undefined, [{ path: "src/page.ts", blind: [1] }]]);
+	const all = (text: string) => mutantsOf(newFile("src/page.ts", text), text).length;
+	const cut = await until(both, 15);
+	assert.deepEqual([cut.tried, cut.caught, cut.left, cut.untried, cut.reached, cut.proof], [0, 0, all(both), ["src/page.ts"], undefined, []]);
+	const last = await until("export const page = (n: string) => n;\n", 15);
+	assert.deepEqual([last.tried, last.left, last.untried, last.reached], [0, 1, ["src/page.ts"], undefined], "掐断的正好是最后一处");
+	// 一处都改不了的，只剩看有没有检查用到它：没来得及看，就说没轮到，不说没人盯着
+	const none = await until(MAP, 15);
+	assert.deepEqual([none.tried, none.left, none.cut, none.untried, none.reached], [0, 0, true, ["src/page.ts"], undefined]);
+	const early = await until(MAP, 10);
+	assert.deepEqual([early.tried, early.left, early.untried, early.reached], [0, all(MAP), ["src/page.ts"], undefined]);
+	const used = await until(MAP, 100, [0, 1]);
+	assert.deepEqual([used.tried, used.left, used.cut, used.untried, used.reached], [0, 0, undefined, undefined, ["src/page.ts"]]);
+});
+
 test("倒回改动：新增、删除、改名、多段都还原成改动前的样子", () => {
 	const lines = Array.from({ length: 40 }, (_, i) => `const v${i} = ${i};`);
 	const changed = [...lines];
@@ -185,7 +261,7 @@ test("倒回改动：新增、删除、改名、多段都还原成改动前的�
 
 test("改坏的写法不碰字符串、注释、导入与日志，也不产生半截语句", () => {
 	const broken = (line: string, path = "a.ts") => breakLine(line, maskCode(line, path), path);
-	assert.deepEqual(broken('if (a >= 10) return "a && b";'), ['if (a > 10) return "a && b";', 'if (a >= 11) return "a && b";', 'if (!(a >= 10)) return "a && b";']);
+	assert.deepEqual(broken('if (a >= 10) return "a && b";'), ['if (a > 10) return "a && b";', 'if (a >= 11) return "a && b";', "if (a >= 10) return undefined;", 'if (!(a >= 10)) return "a && b";']);
 	assert.deepEqual(broken("return a + b; // 1 + 2"), ["return a - b; // 1 + 2", "return undefined;"]);
 	assert.deepEqual(broken("save(order);"), [";"]);
 	assert.deepEqual(broken("if a and not b:", "a.py"), ["if a or not b:", "if a and b:", "if not (a and not b):"]);
@@ -308,6 +384,17 @@ test("常量、单纯赋值、缓存与打点调用不拿来改坏；比较、�
 		["a.ts", "const d = base * 2;", ["const d = base / 2;", "const d = base * 3;"]],
 		["a.ts", "return 5;", ["return 6;", "return undefined;"]],
 		["a.ts", "const ok = a === 1;", ["const ok = a !== 1;", "const ok = a === 2;"]],
+		["a.ts", "return `hi ${name}`;", ["return undefined;"]],
+		["a.ts", 'return "hi " + name;', ['return "hi " - name;', "return undefined;"]],
+		["a.ts", "return /x/.test(name);", ["return undefined;"]],
+		["a.py", "    return 'hi'", ["    return None"]],
+		["a.ts", 'function hi() { return "hi"; }', ["function hi() { return undefined; }"]],
+		["a.ts", "export const hi = (name) => `hi ${name}`;", ["export const hi = (name) => undefined;"]],
+		["a.ts", "module.exports = async (a, b) => load(a, b)", ["module.exports = async (a, b) => undefined"]],
+		["a.ts", "const f = (a) => {", []],
+		["a.ts", "const f = (a) => ({", []],
+		["a.ts", "\tonClick: (e) => go(e),", []],
+		["a.ts", "return [1, {", []],
 	];
 	for (const [path, line, want] of table) assert.deepEqual(breakLine(line, maskCode(line, path), path), want, `${path} ${line}`);
 });
@@ -316,6 +403,102 @@ const held = (text: string, path = "a.ts"): string[] => {
 	const set = hazardLines(text, path);
 	return text.split("\n").filter((l, i) => set.has(i + 1) && l.trim() && !/^\s*[})\]]/.test(l)).map((l) => l.trim());
 };
+
+const newFile = (path: string, text: string) => parseDiff(`diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${text.trimEnd().split("\n").length} @@\n${text.trimEnd().split("\n").map((l) => `+${l}`).join("\n")}\n`)[0]!;
+
+test("改法不许是语法错误，也不许只动类型：解析得了的语言逐个解析过", async () => {
+	const cases: [string, string, string[]][] = [
+		["a.js", "export function page(name) {\n\treturn html`\n\t\t<h1>${name}</h1>\n\t`;\n}\n", []],
+		["a.js", "export const page = (name) => String.raw`\n\t<h1>${name}</h1>\n`;\n", []],
+		["a.js", "export const mw = (store) => (next) =>\n\t(action) => next(action);\n", []],
+		["a.js", "export const f = (a) => a, g = 2;\n", []],
+		["a.js", "export const f = (a) => pair(a,\n\t1);\n", []],
+		["a.js", "export const f = (a) => pair(a\n\t, 1);\n", []],
+		["a.js", "export function f(a) {\n\treturn a +\n\t\tg(a) - 1;\n}\n", ["g(a) + 1;", "g(a) - 2;"]],
+		["a.ts", "export const handlers: Map<string, (x: number) => void> = new Map();\n", []],
+		["a.ts", "export const table: Record<string, (e: Event) => string> = {};\n", []],
+		["a.ts", "export interface Hooks {\n\tonUsage: (delta: number) => void;\n\tformat: (n: number) => string;\n}\n", []],
+		["a.ts", "export function run(\n\tonDone: (result: string) => void\n) {}\n", []],
+		["a.ts", "type Opts = {\n\tretry: (n: number) => boolean;\n};\n", []],
+		["a.ts", "export const get = (k: string) => k;\n", ["export const get = (k: string) => undefined;"]],
+		["a.tsx", "export const Hello = (p) => <div>\n\t{p.name}\n</div>;\n", []],
+		["Hello.jsx", "export function Hello(p) {\n\treturn <div\n\t\tclassName=\"x\">{p.name}</div>;\n}\n", []],
+		["Hello.jsx", "export function Hello(p) {\n\treturn p.ok && <b>\n\t\t{p.name}</b>;\n}\n", ["return p.ok || <b>"]],
+		["Hello.jsx", "export function Hello(p) {\n\treturn p.ok ? <A/> : <B\n\t\tname={p.name}/>;\n}\n", []],
+		["Hello.jsx", "export function Hello(p) {\n\treturn p.ok && <b>hi<i>{p.name}</i></b>;\n}\n", ["return p.ok || <b>hi<i>{p.name}</i></b>;", "return undefined;"]],
+		["a.ts", "export function f(a) {\n\treturn pick<string>(a);\n}\n", ["return undefined;"]],
+		["a.tsx", "export const Hello = (p) => <b>{p.name}</b>;\n", ["export const Hello = (p) => undefined;"]],
+		["a.py", 'def f(a):\n    return f"""\n    {a}\n    """\n', []],
+		["a.py", "def f(a):\n    return 'a' \\\n        'b'\n", []],
+		["a.py", "def f(a):\n    return 'a'\n", ["return None"]],
+	];
+	for (const [path, text, want] of cases) assert.deepEqual(mutantsOf(newFile(path, text), text).map((m) => m.to), want, text);
+	const odd: [string, string, string, boolean][] = [
+		["a.js", "export const a = 1;\n", "export const a = ;\n", false],
+		["a.ts", "interface A { x: 1 }\nlet a = 1;\n", "interface A { x: 2 }\nlet a = 1;\n", false],
+		["a.ts", "enum A { B }\nlet a = 1;\n", "enum A { B }\nlet a = 2;\n", true],
+		["a.js", "f(a +\n\tg(a));\n", "f(a +\n\t);\n", false],
+		["a.js", "let a = 1;\n", "let a: number = 1;\n", false],
+		["a.py", "a = 1\n", "a = (\n", false],
+		["a.py", "a = 1\n", "a = 2\n", true],
+	];
+	for (const [path, before, after, ok] of odd) assert.equal(await (await parserFor(path, before))!(after), ok, after);
+	assert.equal(await parserFor("a.jsx", "let a = <b/>;\n"), undefined);
+	assert.equal(await parserFor("a.js", "with (a) b;\n"), undefined, "原文就解析不了的，回答不了");
+});
+
+test("改坏后编译不过的不算试过，更不算证明：什么都没断言的测试拿不到「有检查发现」", async () => {
+	const assertNothing = (ext: string) => `import test from "node:test"; import assert from "node:assert/strict"; import * as m from "../src/page.${ext}"; test("引到", () => assert.ok(m));\n`;
+	for (const [ext, code] of [
+		["js", "export const page = (name) => String.raw`\n\t<h1>${name}</h1>\n`;\n"],
+		// 比大小的写法出现在类型里：改了编译不过，或者只动了类型
+		["ts", "export const page: Map < string, number > = new Map();\n"],
+		["ts", "export interface Page {\n\tready: true;\n}\nexport const page: Page = { ready: Boolean(1) as true };\n"],
+	] as const) {
+		const c = await check({ [`src/page.${ext}`]: code, "test/page.test.js": assertNothing(ext) });
+		assert.deepEqual([c.tried, c.caught, c.missed, c.proof], [0, 0, [], []], code);
+		assert.deepEqual(c.reached, [`src/page.${ext}`], "照样看得出有检查用到它");
+		assert.equal(risk(c).level, "R2");
+	}
+	// 有一行证明了，另一行的改法全作不了数：后者写进没被证明过的行
+	const c = await check({ "src/page.ts": "export const seen: Map < string, number > = new Map();\nexport const page = (n: string) => `hi ${n}`;\n", "test/page.test.js": 'import test from "node:test"; import assert from "node:assert/strict"; import { page } from "../src/page.ts"; test("问候", () => assert.equal(page("a"), "hi a"));\n' });
+	assert.deepEqual([c.tried, c.caught, c.proof], [1, 1, [{ path: "src/page.ts", blind: [1] }]]);
+});
+
+test("JSX 跨行的返回值，检查只是编译一下：拿不到「有检查发现」", async () => {
+	const lib = JSON.stringify(createRequire(import.meta.url).resolve("typescript"));
+	const compile = `import { createRequire } from "node:module"; import { readFileSync } from "node:fs";
+const ts = createRequire(import.meta.url)(${lib});
+const out = ts.transpileModule(readFileSync("Hello.jsx", "utf8"), { fileName: "Hello.jsx", reportDiagnostics: true, compilerOptions: { jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext } });
+if (out.diagnostics.length) process.exit(1);
+`;
+	const base = { ...BASE, "build-check.mjs": compile };
+	for (const code of ["export function Hello(p) {\n\treturn <div\n\t\tclassName=\"x\">{p.name}</div>;\n}\n", "export function Hello(p) {\n\treturn p.ok && <b>\n\t\t{p.name}</b>;\n}\n", "export function Hello(p) {\n\treturn <b>{p.name}</b>;\n}\n"]) {
+		const c = await check({ "Hello.jsx": code }, { base, command: "node build-check.mjs" });
+		assert.deepEqual([c.caught, c.proof ?? []], [0, []], code);
+	}
+});
+
+test("只有 lint 或类型检查用到这处改动：照实说；真有测试跑到、或分不清时不这么说", async () => {
+	const change = { "src/label.js": 'export default "hi";\n' };
+	const base = { ...BASE, "bin/eslint": '#!/bin/sh\n# 冒充 lint：看不懂这个文件就失败\nexec node src/label.js\n' };
+	const said = (c: Awaited<ReturnType<typeof check>>) => [...risk(c).unverified].filter((u) => u.includes("label.js"));
+	const only = "用到这处改动的只有 lint 或类型检查，没有检查实际跑到过它：src/label.js";
+	const used = "有检查用到了这处改动，但没能证明它盯着：src/label.js";
+	const ESLINT = "sh ./bin/eslint";
+	assert.deepEqual(said(await check(change, { base, also: [ESLINT] })), [only]);
+	assert.deepEqual(said(await check(change, { base, command: ESLINT })), [only]);
+	assert.equal(risk(await check(change, { base, also: [ESLINT] })).level, "R2");
+	const imported = { ...change, "test/label.test.js": 'import test from "node:test"; import "../src/label.js"; test("引到", () => {});\n' };
+	assert.deepEqual(said(await check(imported, { base, also: [ESLINT] })), [used]);
+	assert.deepEqual(said(await check(change, { base, command: `${ESLINT} && npm test` })), [used], "混在一条命令里分不清");
+});
+
+test("跨行的模板串只看得到半截：不改，免得语法错误被当成「被发现」", () => {
+	const text = "export const a = () => {\n\treturn `one\ntwo`;\n};\n";
+	const [file] = parseDiff(`diff --git a/a.js b/a.js\nnew file mode 100644\n--- /dev/null\n+++ b/a.js\n@@ -0,0 +1,4 @@\n${text.trimEnd().split("\n").map((l) => `+${l}`).join("\n")}\n`);
+	assert.deepEqual(mutantsOf(file!, text), []);
+});
 
 test("会删东西的函数整个不碰，调它的、它调的、共用可变值的也不碰；注释和字符串里提到不算", () => {
 	const text = [

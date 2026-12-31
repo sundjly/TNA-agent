@@ -1,12 +1,15 @@
 /** 用模型客户端装配起草、归属与独立验证，服务端与演示共用。 */
-import { judgeConflicts, routeAttribution } from "./attribution.ts";
+import { findSameTheme, judgeConflicts, routeAttribution } from "./attribution.ts";
 import { draftContract } from "./drafter.ts";
 import { TnaApp } from "./app.ts";
 import { ModelError } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
-import type { Usage } from "../types.ts";
-import type { DraftFn, Meter, RouteFn, JudgeFn, TnaAppOptions, TriageAgent, VerifyFn } from "./settings.ts";
+import type { Task, Usage } from "../types.ts";
+import type { AskRiskFn, DecisionClearer, DraftFn, Meter, RouteFn, JudgeFn, ThemeFn, TnaAppOptions, ReviewIrreversibleFn, TriageAgent, VerifyFn } from "./settings.ts";
 import { activeSpan } from "../trace/store.ts";
+import { reviewIrreversible } from "./irreversible.ts";
+import { judgeReversible } from "./reversibility-prompt.ts";
+import { askRisk } from "./risky.ts";
 import { judgeStep } from "./triage.ts";
 import { verify } from "./verifier.ts";
 
@@ -17,14 +20,22 @@ export interface TnaModels {
 	attribution?: ModelClient;
 	/** 过滤 agent：程序说不清的一步先由它看；缺省时按策略名单办 */
 	triage?: ModelClient;
+	/** 不可逆复核；缺省时只靠规则认 */
+	irreversible?: ModelClient;
 	/** 独立验证；高风险任务要求与执行模型不同。different 给多个时取第一个与执行者不同的 */
 	verifier?: { same?: ModelClient; different?: ModelClient | readonly ModelClient[] };
 }
 
-export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" | "verify" | "judge" | "triage"> {
+export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "askRisk" | "route" | "verify" | "judge" | "sameTheme" | "triage" | "reviewIrreversible" | "clearDecision"> {
 	models?: TnaModels;
 	attribution?: { threshold: number; margin: number };
 }
+
+/** 契约还没确认的按草案的额度看；都没有就不拦 */
+const hasBudget = ({ contract, draft, usage }: Task): boolean => {
+	const budget = contract?.budget ?? draft?.contract.budget;
+	return !budget || (usage.costUsd < budget.costUsd && usage.activeMs / 60_000 < budget.timeMin);
+};
 
 /** 起一次命令行加一次短回答；再久就不如直接问人 */
 const TRIAGE_MS = 20_000;
@@ -59,20 +70,23 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 	const timeout = options.modelTimeoutMs === undefined ? {} : { timeoutMs: options.modelTimeoutMs };
 
 	const draft: DraftFn = (request, meter) => {
-		const model = metered(models.drafter, meter);
-		return draftContract({ ...request, ...timeout, ...(model ? { model } : {}) });
+		const { noModel, ...rest } = request;
+		const model = noModel ? undefined : metered(models.drafter, meter);
+		return draftContract({ ...rest, ...timeout, ...(model ? { model } : {}) });
 	};
+
+	const ask: AskRiskFn | undefined = models.drafter && ((about, meter) => askRisk(metered(models.drafter, meter)!, about, options.modelTimeoutMs));
 
 	const route: RouteFn = async (text, actor, tasks, projects, confirmationsLeft, meter, history) => {
 		const model = metered(models.attribution, meter);
 		const { decision, scores, byModel } = await routeAttribution(
 			{ text, actor, tasks, projects, now: options.db.clock.now(), ...(history ? { history } : {}) },
-			{ ...attribution, confirmationsLeft, ...timeout, ...(model ? { model } : {}) });
+			{ ...attribution, confirmationsLeft, ...timeout, ...(model ? { model } : {}), affordable: (id) => hasBudget(tasks.find((t) => t.id === id)!) });
 		const reasons = (taskId: string) => scores.candidates.find((c) => c.taskId === taskId)?.reasons.join("；") ?? "";
 		switch (decision.action) {
 			case "chat": return { action: "chat", reason: byModel ? "模型判断不是在交代工作" : "看起来不是在交代工作", ...(scores.project ? { project: scores.project } : {}) };
 			case "attach": return { action: "attach", taskId: decision.taskId, reason: byModel ? "模型判断是在说这个任务" : reasons(decision.taskId) };
-			case "new": return { action: "new", taskType: decision.taskType, reason: byModel ? "模型判断是一件新事" : "没有足够接近的进行中任务", ...(decision.project ? { project: decision.project } : {}) };
+			case "new": return { action: "new", taskType: decision.taskType, reason: byModel ? "模型判断是一件新事" : "进行中的任务里没有相关的，所以新建了一个", ...(decision.project ? { project: decision.project } : {}) };
 			case "ask": return {
 				action: "ask", reason: byModel ? "模型分不清是哪一个" : "几个任务都可能相关", taskType: scores.taskType, ...(scores.project ? { project: scores.project } : {}),
 				options: decision.options.map((taskId) => ({
@@ -91,7 +105,13 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 
 	const calibrateSameModel = Boolean(models.verifier?.same) && [models.verifier?.different ?? []].flat().length > 0;
 	const judge: JudgeFn | undefined = models.attribution && ((request, meter) => judgeConflicts({ ...request, ...timeout, model: metered(models.attribution, meter)! }));
+	const sameTheme: ThemeFn | undefined = models.attribution && ((request, meter) => findSameTheme({ ...request, ...timeout, model: metered(models.attribution, meter)! }));
 	const { triage: filter } = models;
 	const triage = filter && { id: filter.id, timeoutMs: TRIAGE_MS, judge: ((question, meter, signal) => judgeStep(question, metered(filter, meter)!, TRIAGE_MS, signal)) satisfies TriageAgent["judge"] };
-	return new TnaApp({ ...rest, draft, route, verify: check, ...(calibrateSameModel ? { calibrateSameModel } : {}), ...(judge ? { judge } : {}), ...(triage ? { triage } : {}) });
+	const second: ReviewIrreversibleFn | undefined = models.irreversible && (({ goal, ...request }, meter) => reviewIrreversible({
+		...request, language: /\p{Script=Han}/u.test(goal) ? "zh" : "en", now: options.db.clock.now(), timeoutMs: options.modelTimeoutMs ?? 120_000,
+	}, metered(models.irreversible, meter)!));
+	const { irreversible } = models;
+	const clearDecision: DecisionClearer | undefined = irreversible && { id: irreversible.id, judge: (question, meter) => judgeReversible(question, metered(irreversible, meter)!, options.modelTimeoutMs ?? 120_000) };
+	return new TnaApp({ ...rest, draft, route, verify: check, ...(ask ? { askRisk: ask } : {}), ...(calibrateSameModel ? { calibrateSameModel } : {}), ...(judge ? { judge } : {}), ...(sameTheme ? { sameTheme } : {}), ...(triage ? { triage } : {}), ...(second ? { reviewIrreversible: second } : {}), ...(clearDecision ? { clearDecision } : {}) });
 }

@@ -5,17 +5,21 @@
  * 人作出决定后当场告诉本人；个人结果只有本人和策略引擎看得到。
  */
 import { sha256, TnaError } from "../db.ts";
+import { CALIBRATION_DOWNGRADE } from "../review/autonomy.ts";
 import { buildCard, checkInspection } from "../review/card.ts";
-import { DEFECTS, type DefectClass } from "../review/plant-cases.ts";
+import type { DefectClass } from "../review/plant-cases.ts";
 import { mutateAccepted, pickBuiltin, type Plant, type PlantLang, pickClean, pointsAt } from "../review/plants.ts";
+import type { InboxDraft } from "../review/inbox.ts";
 import { ENGINE_VERSION } from "../review/risk.ts";
-import type { Contract, Ctx, InboxItem, ReviewCard, ReviewComment, Task } from "../types.ts";
+import type { Contract, Ctx, ReviewCard, ReviewComment, Task } from "../types.ts";
 import type { ProjectConfig } from "./commands.ts";
 import { clip, type Core, errorText, writableRepos } from "./context.ts";
 
 export interface CalibrationSettings {
-	/** 0 = 不自动投放（缺省） */
+	/** 0 = 不自动投放。没设过时：有生效的 L4 授权就是 30，没有就是 0 */
 	everyDays: number;
+	/** 没人设过，按缺省来的 */
+	byDefault?: true;
 	verifier: boolean;
 	humans: boolean;
 	nextAt?: number;
@@ -60,6 +64,17 @@ UPDATE tna_calibrations SET status='void', resolved_at=created_at WHERE status='
 UPDATE review_plants SET reviewer='verifier:old-rule' WHERE reviewer='verifier';
 `;
 
+const BY_DEFAULT = "ALTER TABLE tna_calibration_settings ADD COLUMN by_default INTEGER NOT NULL DEFAULT 0;";
+
+const MANUAL = "CREATE TABLE tna_calibration_manual (tenant_id TEXT NOT NULL, project TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, project)) STRICT;";
+
+/** 手动投放两次之间至少隔这么久：每次都是真的模型调用 */
+export const MANUAL_COOLDOWN_MS = 3_600_000;
+/** 间隔再长就起不到校准的作用 */
+export const MAX_GUARD_DAYS = 90;
+export type CalibrationGap = "off" | "rare" | "no_humans" | "no_verifier";
+/** 开着自动验收又没人设过频率时，多少天校准一次 */
+export const DEFAULT_EVERY_DAYS = 30;
 const DAY = 86_400_000;
 const VERIFIER = "verifier";
 /** 每次给验证器几个样本：每个都是一次真的模型调用 */
@@ -76,14 +91,14 @@ interface Row extends Record<string, unknown> {
 	tenant_id: string; id: string; project: string; task_type: string; repo: string; subject: string; plant_key: string; defect: DefectClass; plant: string; comments: string;
 	status: VerifierRun["status"]; detail: string | null; model: string | null; cost_usd: number; created_at: number; resolved_at: number | null; rule: number; track: string;
 }
-interface SettingsRow extends Record<string, unknown> { tenant_id: string; project: string; every_days: number; verifier: number; humans: number; next_at: number }
+interface SettingsRow extends Record<string, unknown> { tenant_id: string; project: string; every_days: number; verifier: number; humans: number; next_at: number; by_default: number }
 
 export class Calibration {
 	readonly #core: Core;
 
 	constructor(core: Core) {
 		this.#core = core;
-		core.settings.db.migrate([{ id: "orch-calibration-1", sql: SCHEMA }, { id: "orch-calibration-2", sql: RULE_2 }]);
+		core.settings.db.migrate([{ id: "orch-calibration-1", sql: SCHEMA }, { id: "orch-calibration-2", sql: RULE_2 }, { id: "orch-calibration-3", sql: BY_DEFAULT }, { id: "orch-calibration-4", sql: MANUAL }]);
 	}
 
 	// ───────────── 设置（项目负责人） ─────────────
@@ -98,7 +113,42 @@ export class Calibration {
 	settings(ctx: Ctx, projectId: string): CalibrationSettings {
 		this.#owned(ctx, projectId);
 		const row = this.#core.settings.db.get<SettingsRow>("SELECT * FROM tna_calibration_settings WHERE tenant_id=? AND project=?", ctx.tenantId, projectId);
-		return row ? { everyDays: row.every_days, verifier: row.verifier === 1, humans: row.humans === 1, ...(row.every_days > 0 ? { nextAt: row.next_at } : {}) } : { everyDays: 0, verifier: true, humans: true };
+		if (row?.by_default === 0) return { everyDays: row.every_days, verifier: row.verifier === 1, humans: row.humans === 1, ...(row.every_days > 0 ? { nextAt: row.next_at } : {}) };
+		if (!this.#autoAccepts(ctx.tenantId, projectId)) return { everyDays: 0, verifier: true, humans: true };
+		return { everyDays: DEFAULT_EVERY_DAYS, verifier: true, humans: true, byDefault: true, ...(row ? { nextAt: row.next_at } : {}) };
+	}
+
+	/** 项目里有没有哪个仓库开着自动验收 */
+	#autoAccepts(tenantId: string, projectId: string): boolean {
+		const project = this.#core.project(tenantId, projectId);
+		return project !== undefined && this.#core.autonomy.hasL4(tenantId, project.repos.map((r) => r.id));
+	}
+
+	/** 开着自动验收，定期校准却被人关掉、隔得太久或只校准一边的项目：授权页要醒目写出来 */
+	unguarded(ctx: Ctx): { id: string; name: string; gaps: CalibrationGap[]; everyDays: number }[] {
+		const rows = new Map(this.#core.settings.db.all<SettingsRow>("SELECT * FROM tna_calibration_settings WHERE tenant_id=?", ctx.tenantId).map((r) => [r.project, r]));
+		return this.#core.visibleProjects(ctx).flatMap(({ id, name }) => {
+			const r = rows.get(id);
+			if (!r || !this.#autoAccepts(ctx.tenantId, id)) return [];
+			const gaps: CalibrationGap[] = r.every_days === 0 ? ["off"] : [...(r.every_days > MAX_GUARD_DAYS ? ["rare" as const] : []), ...(r.humans === 0 ? ["no_humans" as const] : []), ...(r.verifier === 0 ? ["no_verifier" as const] : [])];
+			return gaps.length ? [{ id, name, gaps, everyDays: r.every_days }] : [];
+		});
+	}
+
+	/** 有 L4 授权而没人设过频率的项目按缺省排上；授权没了，缺省排上的也撤掉。人设过的不动 */
+	#scheduleDefaults(): void {
+		const { db, practice } = this.#core.settings;
+		if (practice) return;
+		for (const tenantId of this.#core.tenantIds()) {
+			const rows = new Map(db.all<SettingsRow>("SELECT * FROM tna_calibration_settings WHERE tenant_id=?", tenantId).map((r) => [r.project, r]));
+			for (const { id } of this.#core.tenant(tenantId)!.projects) {
+				const row = rows.get(id);
+				if (row?.by_default === 0) continue;
+				const on = this.#autoAccepts(tenantId, id);
+				if (on && !row) db.run("INSERT INTO tna_calibration_settings (tenant_id, project, every_days, verifier, humans, next_at, by_actor, at, by_default) VALUES (?,?,?,1,1,?,'system',?,1)", tenantId, id, DEFAULT_EVERY_DAYS, this.#nextAt(tenantId, id, DEFAULT_EVERY_DAYS), this.#core.now());
+				else if (!on && row) db.run("DELETE FROM tna_calibration_settings WHERE tenant_id=? AND project=? AND by_default=1", tenantId, id);
+			}
+		}
 	}
 
 	configure(ctx: Ctx, projectId: string, input: { everyDays: number; verifier: boolean; humans: boolean }): CalibrationSettings {
@@ -108,7 +158,7 @@ export class Calibration {
 			if (input.everyDays > 0 && !input.verifier && !input.humans) throw new TnaError("invalid_input", "至少选一个校准对象");
 			this.#core.settings.db.run(
 				`INSERT INTO tna_calibration_settings (tenant_id, project, every_days, verifier, humans, next_at, by_actor, at) VALUES (?,?,?,?,?,?,?,?)
-				 ON CONFLICT (tenant_id, project) DO UPDATE SET every_days=excluded.every_days, verifier=excluded.verifier, humans=excluded.humans, next_at=excluded.next_at, by_actor=excluded.by_actor, at=excluded.at`,
+				 ON CONFLICT (tenant_id, project) DO UPDATE SET every_days=excluded.every_days, verifier=excluded.verifier, humans=excluded.humans, next_at=excluded.next_at, by_actor=excluded.by_actor, at=excluded.at, by_default=0`,
 				plain.tenantId, projectId, input.everyDays, input.verifier ? 1 : 0, input.humans ? 1 : 0, this.#nextAt(plain.tenantId, projectId, input.everyDays), plain.actor.id, this.#core.now());
 			return this.settings(plain, projectId);
 		});
@@ -123,7 +173,17 @@ export class Calibration {
 
 	/** 手动投放一轮。不说投给了谁 */
 	start(ctx: Ctx, projectId: string, input: { verifier: boolean; humans: boolean }): { verifier: number; humans: number } {
-		return this.#core.once(ctx, "startCalibration", { projectId, input }, (plain) => this.#launch(plain.tenantId, this.#owned(plain, projectId), input));
+		return this.#core.once(ctx, "startCalibration", { projectId, input }, (plain) => {
+			const project = this.#owned(plain, projectId);
+			const { db } = this.#core.settings;
+			const now = this.#core.now();
+			// 只看手动的：按定期投放的时间拒绝，等于告诉人什么时候投过
+			const last = db.get<{ at: number }>("SELECT at FROM tna_calibration_manual WHERE tenant_id=? AND project=?", plain.tenantId, projectId);
+			if (last && now < last.at + MANUAL_COOLDOWN_MS) throw new TnaError("conflict", `刚手动投放过，${Math.ceil((last.at + MANUAL_COOLDOWN_MS - now) / 60_000)} 分钟后才能再投`);
+			const started = this.#launch(plain.tenantId, project, input);
+			if (started.verifier + started.humans > 0) db.run("INSERT INTO tna_calibration_manual (tenant_id, project, at) VALUES (?,?,?) ON CONFLICT (tenant_id, project) DO UPDATE SET at=excluded.at", plain.tenantId, projectId, now);
+			return started;
+		});
 	}
 
 	// ───────────── 投放 ─────────────
@@ -208,6 +268,7 @@ export class Calibration {
 		const { db } = core.settings;
 		const now = core.now();
 		db.run("UPDATE tna_calibrations SET status='void', detail='过期没有处理', resolved_at=? WHERE status='open' AND subject<>? AND created_at<?", now, VERIFIER, now - PLANT_TTL_DAYS * DAY);
+		this.#scheduleDefaults();
 		for (const s of db.all<SettingsRow>("SELECT * FROM tna_calibration_settings WHERE every_days>0 AND next_at<=?", now)) {
 			const project = core.project(s.tenant_id, s.project);
 			if (!project) continue;
@@ -275,8 +336,8 @@ export class Calibration {
 	#outcome(row: Row, detected: boolean): void {
 		const ctx = this.#core.sys(row.tenant_id);
 		this.#core.pace.plantOutcome(ctx, { taskId: row.id, reviewer: row.subject, detected });
-		// 原因里不写是谁漏的：授权页别人也看得到
-		if (!detected) this.#core.autonomy.downgrade(ctx, { taskType: row.task_type, repo: row.repo }, `校准未检出：${DEFECTS[row.defect].zh}`);
+		// 原因里不写是谁、漏了哪一类：授权页别人也看得到
+		if (!detected) this.#core.autonomy.downgrade(ctx, { taskType: row.task_type, repo: row.repo }, CALIBRATION_DOWNGRADE);
 	}
 
 	/** 验证器的成绩不涉及个人，负责人都能看 */
@@ -351,7 +412,7 @@ export class Calibration {
 
 	card(ctx: Ctx, id: string): { card: ReviewCard; version: number } {
 		const task = this.task(ctx, id);
-		const pace = this.#core.pace.assess(ctx, ctx.actor.id);
+		const pace = this.#core.pace.assess(ctx, ctx.actor.id, task.taskType);
 		return { card: buildCard({ task, reviewDepthBump: pace.depthBump, ...(pace.warning ? { paceWarning: pace.warning } : {}) }), version: task.version };
 	}
 
@@ -360,11 +421,11 @@ export class Calibration {
 		return (JSON.parse(this.#get(ctx, id).plant) as Plant).diff;
 	}
 
-	inboxItems(ctx: Ctx): InboxItem[] {
+	inboxItems(ctx: Ctx): InboxDraft[] {
 		const rows = ctx.actor.kind === "human" ? this.#core.settings.db.all<Row>("SELECT * FROM tna_calibrations WHERE tenant_id=? AND subject=? AND status='open'", ctx.tenantId, ctx.actor.id) : [];
 		return rows.filter((r) => this.owns(ctx, r.id)).map((r) => ({
 			id: `review:${r.id}`, category: "review", taskId: r.id, title: (JSON.parse(r.plant) as Plant).title, project: r.project, risk: "R1", blocking: 0,
-			score: 2 * (1 + Math.max(0, this.#core.now() - r.created_at) / DAY), ask: "审阅结果并决定是否接受", since: r.created_at, digestible: true,
+			ask: "审阅结果并决定是否接受", since: r.created_at, digestible: true,
 		}));
 	}
 

@@ -34,10 +34,11 @@ export function scriptRef(argv: string[], cwd: string): ScriptRef | undefined {
 	const plain = rest.filter((a) => !a.startsWith("-") && !a.includes("="));
 	const at = (path: string, kind: ScriptRef["kind"]): ScriptRef => ({ kind, paths: [join(cwd, path)] });
 	const byName = (path: string): ScriptRef => at(path, /\.(py|js|mjs|cjs|ts|rb|pl|php)$/i.test(path) ? "code" : /\.sql$/i.test(path) ? "sql" : "shell");
-	if (/^(sh|bash|zsh|dash|source|\.)$/.test(prog)) return rest.some((a) => /^-[a-z]*[cn]$/.test(a)) || !plain[0] ? undefined : at(plain[0], "shell");
+	if (/^(sh|bash|zsh|dash|source|\.)$/.test(prog)) return rest.slice(0, rest.indexOf(plain[0] ?? "")).some((a) => /^-[a-z]*[cn]$/.test(a)) || !plain[0] ? undefined : at(plain[0], "shell");
 	if (/^(python[\d.]*|node|ruby|perl|php|deno|bun|tsx|ts-node)$/.test(prog)) {
 		const file = plain.find((a) => /\.(py|js|mjs|cjs|ts|rb|pl|php)$/i.test(a));
-		return file && !rest.some((a) => /^(-c|-e|-m|--eval|--test|--check)$/.test(a)) ? at(file, "code") : undefined;
+		// 写在脚本名后面的是给脚本的参数
+		return file && !rest.slice(0, rest.indexOf(file)).some((a) => /^(-c|-e|-m|--eval|--test|--check)$/.test(a)) ? at(file, "code") : undefined;
 	}
 	if (/^(psql|mysql|mariadb|sqlite3|clickhouse-client)$/.test(prog)) {
 		const file = rest.find((a, i) => /^(-f|--file)$/.test(rest[i - 1] ?? "")) ?? rest.find((a) => /\.sql$/i.test(a));
@@ -105,7 +106,3 @@ export function scriptBody(ref: ScriptRef, files: RepoFiles | undefined): { path
 	// 按 shebang 认出没有后缀的脚本语言
 	return { path: path!, body: text };
 }
-
-/** 读不到内容时只能看名字：动词直说了要删、要发、要付的才认 */
-const DANGEROUS_NAME = /(^|[-_.])(cleanup|purge|wipe|drop|truncate|delete|destroy|nuke|refunds?|payouts?|charge|send|blast|e?mail|sms|broadcast)([-_.]|$)|群发|退款|打款|扣款|清空|删除|销毁|清理/i;
-export const dangerousName = (path: string): boolean => !/(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\./i.test(path) && DANGEROUS_NAME.test(path.slice(path.lastIndexOf("/") + 1).replace(/\.\w+$/, ""));

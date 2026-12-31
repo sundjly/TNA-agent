@@ -42,6 +42,8 @@ iOS and Android. There are four tabs: Inbox, Tasks, Delegate and Settings. You a
 
 You don't need the app: scan the same code with your phone's camera, and the web version opens in the browser.
 
+On a phone you can only accept R0 and R1 tasks. You can read R2 and R3 tasks, request changes and reject them, but accepting takes a computer. This is only a limit in the interface, not a security boundary.
+
 ### When you're not on the same network
 
 On the same network, the app connects directly. When it can't, it switches to the **relay** automatically, and switches back to a direct connection when you get home. The relay runs in your own Cloudflare account (the free plan is enough) or on your own server. It only carries ciphertext and can't see your tasks or code:

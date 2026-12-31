@@ -150,7 +150,7 @@ function seed(now) {
 				{ label: "升级依赖", consequence: "一并升级到 React 18，需要回归整站，多花约 2 小时" },
 				{ label: "加兼容层", consequence: "只改登录页，改动小；兼容层以后要拆" },
 			],
-			recommended: 1, timeout: { afterMin: 90, defaultOption: 1 }, createdAt: now - 38 * MIN, status: "open",
+			recommended: 1, timeout: { afterMin: 90, defaultOption: 1 }, createdAt: now - 38 * MIN, clearedBy: "reviewer", shownAt: now - 38 * MIN, status: "open",
 		}],
 		manifests: ["m-auth"],
 	}));
@@ -179,7 +179,7 @@ function seed(now) {
 			{ id: "cm-a", at: now - 90 * MIN, by: "lin", text: "指纹长度也要校验", status: "open", anchor: { artifactId: "a-auth-old", path: "src/auth/session.ts", line: 3 } },
 			{ id: "cm-b", at: now - 80 * MIN, by: "zhao", text: "日志先不用加", status: "withdrawn" },
 		],
-		decisions: [{ id: "dec-1", at: now - 3 * HOUR, by: { kind: "human", id: "lin" }, question: "指纹缺失时怎么办", choice: "拒绝登录", rationale: "安全优先", alternatives: ["放行并记录"] }],
+		decisions: [{ id: "dec-1", at: now - 3 * HOUR, by: { kind: "human", id: "lin" }, question: "指纹缺失时怎么办", choice: "拒绝登录", rationale: "安全优先", alternatives: ["放行并记录"] }, { id: "dec-2", at: now - 2 * HOUR, by: { kind: "system", id: "system" }, question: "失败提示放在哪", choice: "放在按钮下面", rationale: "没人答，系统按 agent 的推荐继续；不代表人批准", alternatives: ["弹窗"] }],
 	}));
 
 	tasks.push(task("t-purge", {
@@ -230,8 +230,17 @@ function seed(now) {
 
 	tasks.push(task("t-failed", {
 		title: "升级支付回调的签名算法", state: "failed", ball: "human", project: "pay",
-		failure: { reason: "沙箱里拉不到私有依赖 @corp/sign", at: now - 3 * HOUR },
+		failure: {
+			reason: "沙箱里拉不到私有依赖 @corp/sign", at: now - 3 * HOUR,
+			report: { tried: [{ text: "npm ci 退出码 1：@corp/sign 404", times: 2 }], runs: 2, costUsd: 0.42, activeMs: 540_000, next: ["看过原因再重试；重试时写一句要它注意什么，会带给 agent", "也可以重试之后自己接管，做完再交回来"] },
+		},
 		contract: contract([criterion("c1", "旧签名在过渡期内仍能通过", "pending")]),
+	}));
+	tasks.push(task("t-stopped", {
+		title: "清理旧的优惠券脚本", state: "cancelled", ball: "human", cancelReason: "先不做了",
+		contract: contract([criterion("c1", "脚本不再被引用", "pending", "human")]),
+		advice: { text: "- 先确认定时任务里没有引用\n- 再删脚本", at: now - 5 * HOUR, runId: "r-adv" },
+		leftovers: [{ id: "lo1", what: "git push origin tna/t-stopped", certain: true }, { id: "lo2", what: "curl -X POST https://hooks.example.com/notify", certain: false }],
 	}));
 	tasks.push(task("t-running", {
 		title: "整理账户注销的接口文档", state: "running", ball: "agent", currentRunId: "r-9",
@@ -325,12 +334,16 @@ function seed(now) {
 			{ tenantId: "demo", id: "g-1", taskType: "doc-fix", repo: "web-help", level: "L4", confirmedBy: "lin", confirmedAt: now - 200 * HOUR, status: "active", sampleRate: 0.1 },
 			{ tenantId: "demo", id: "g-2", taskType: "bug-fix", repo: "web-shop", level: "L3", confirmedBy: "zhao", confirmedAt: now - 90 * HOUR, status: "downgraded", statusReason: "抽检发现缺陷", sampleRate: 0.2 },
 		],
+		uncalibrated: [{ id: "account", name: "账户体系", gaps: ["off"], everyDays: 0 }, { id: "open", name: "开放平台", gaps: ["rare", "no_humans"], everyDays: 120 }],
+		weak: [{ id: "g-1", accepted: 7, needed: 20 }],
 		proposals: [
 			{ tenantId: "demo", id: "pr-1", kind: "default_criterion", taskType: "migration", repo: "web-shop", evidenceTaskIds: ["t-auth", "t-decide"], summary: "连续 3 次被要求补灰度开关，建议作为默认验收标准", payload: { text: "改动带灰度开关且默认关闭", check: "machine", command: "npm run test:flags -- --strict" }, status: "open", createdAt: now - 10 * HOUR },
 			{ tenantId: "demo", id: "pr-2", kind: "auto_accept", taskType: "bug-fix", repo: "web-help", evidenceTaskIds: ["t-auto"], summary: "连续 20 次原样接受，建议升为自动验收", payload: { level: "L4", sampleRate: 0.2 }, status: "open", createdAt: now - 30 * HOUR },
 		],
+		interruptsToday: 3,
 		messages: new Map(),
 		removals: new Map(),
+		unreleased: new Map(),
 		connections: [
 			{ id: "repo:web-shop", kind: "delivery", provider: "github", project: "account", name: "acme/web-shop", status: "ok", lastAt: now - 3 * MIN, linked: 1, problems: [] },
 			{ id: "issues", kind: "requirement", provider: "github", project: "account", name: "acme/web-shop", status: "ok", lastAt: now - 4 * MIN, linked: 12, problems: [] },
@@ -435,7 +448,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	const hashOf = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 	function move(t, state, over = {}) {
-		Object.assign(t, { state, ball: state === "running" ? "agent" : state === "in_review" || state === "failed" || state === "clarifying" ? "human" : "system" }, over);
+		Object.assign(t, { state, ball: state === "running" || state === "verifying" ? "agent" : state === "in_review" || state === "failed" || state === "clarifying" ? "human" : "system" }, over);
 		t.enteredAt[state] ??= Date.now();
 		if (state !== "waiting") delete t.waitingOn;
 		if (state !== "in_review") delete t.reviewConfirmations;
@@ -538,7 +551,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	route("GET", "/tasks/:id", ({ params: [id] }) => {
 		const t = get(id);
 		const children = childrenOf(id).map(summary);
-		return { task: t, summary: summary(t), children, ...(t.draft ? { draftHash: hashOf(t.draft) } : {}), ...(children.length ? { progress: progress(id), rollup: rollup([t, ...childrenOf(id)]) } : {}) };
+		return { task: t, summary: summary(t), children, ...(db.unreleased.has(id) ? { unreleased: db.unreleased.get(id) } : {}), ...(t.draft ? { draftHash: hashOf(t.draft) } : {}), ...(children.length ? { progress: progress(id), rollup: rollup([t, ...childrenOf(id)]) } : {}) };
 	});
 	route("GET", "/tasks/:id/events", ({ params: [id] }) => ({ events: taskEvents(id) }));
 	route("GET", "/tasks/:id/brief", ({ params: [id] }) => {
@@ -582,6 +595,15 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		return { task: t };
 	});
 
+	route("POST", "/tasks/:id/not-high-risk", ({ params: [id], body, actor }) => {
+		const t = get(id);
+		need(t, "clarifying");
+		t.notHighRisk = { by: actor, at: Date.now(), ...(body.reason ? { reason: body.reason } : {}) };
+		t.draft = { ...t.draft, openQuestions: t.draft.openQuestions.filter((q) => !t.draft.risk?.asks?.includes(q)) };
+		emit(id, { type: "high_risk.dismissed" }, actor);
+		return { task: t };
+	});
+
 	route("POST", "/tasks/:id/merge", ({ params: [id], body, actor }) => {
 		const source = get(id);
 		const target = get(body.into);
@@ -617,6 +639,26 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		t.ownership.executor = `human:${actor}`;
 		return { type: "task.taken_over", by: actor };
 	});
+	simple("handback", ["running", "changes_requested"], (t, b) => {
+		t.ownership.executor = "agent:sonnet";
+		return { type: "ownership.changed", ownership: t.ownership, reason: b.note ?? "", back: true };
+	});
+	const STATES = [...ALIVE, "failed", "accepted", "cancelled"];
+	simple("watch", STATES, (t, b, actor) => {
+		t.ownership.watchers.push(b.who ?? actor);
+		return { type: "watcher.added", who: b.who ?? actor };
+	});
+	simple("unwatch", STATES, (t, b, actor) => {
+		t.ownership.watchers = t.ownership.watchers.filter((w) => w !== (b.who ?? actor));
+		return { type: "watcher.removed", who: b.who ?? actor };
+	});
+	route("POST", "/tasks/:id/leftovers/:leftover", ({ params: [id, leftover], body, actor }) => {
+		const t = get(id);
+		const l = t.leftovers.find((x) => x.id === leftover);
+		Object.assign(l, { outcome: body.outcome, by: actor, at: Date.now() });
+		emit(id, { type: "leftover.settled", id: leftover, outcome: body.outcome }, actor);
+		return { task: t };
+	});
 	simple("submit", ["running"], (t, b) => {
 		text(b.summary, "说明");
 		move(t, "in_review");
@@ -637,7 +679,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 
 	route("GET", "/inbox", () => {
 		const tasks = [...db.tasks.values()];
-		const { items, digest } = buildInbox({ tasks, blocking: (id) => blocking(id), actor: "lin", now: Date.now(), interruptLimit: 8, interruptsToday: 3, notices: db.inboxNotices });
+		const { items, digest } = buildInbox({ tasks, blocking: (id) => blocking(id), actor: "lin", interruptLimit: 8, interruptsToday: db.interruptsToday, notices: db.inboxNotices });
 		items.push(...db.deliveries.map((d) => {
 			const t = get(d.taskId);
 			return {
@@ -647,12 +689,21 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		}));
 		// 人自己开的会话报上来的：不是任务
 		items.push(...(hooks.sessionNotes ?? []));
-		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8, ...hooks.inbox };
+		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: db.interruptsToday, interruptLimit: 8, ...hooks.inbox };
 	});
 	route("POST", "/sessions/:id/dismiss", ({ params: [id] }) => {
 		if (!hooks.sessionNotes?.some((n) => n.session.id === id)) throw missing();
 		hooks.sessionNotes = hooks.sessionNotes.filter((n) => n.session.id !== id);
 		return { ok: true };
+	});
+	route("POST", "/decisions/:taskId/:requestId/follow", ({ params: [id, requestId], actor }) => {
+		const t = get(id);
+		const r = t.decisionRequests.find((x) => x.id === requestId) ?? (() => { throw missing(); })();
+		if (r.status !== "open" || !r.replied) throw conflict("先在任务上留言，才能让它按留言来");
+		r.status = "withdrawn";
+		r.resolution = { option: r.recommended, by: { kind: "human", id: actor }, at: Date.now() };
+		move(t, "running");
+		return { task: t };
 	});
 	route("POST", "/decisions/:taskId/:requestId/resolve", ({ params: [id, requestId], body, actor }) => {
 		const t = get(id);
@@ -717,8 +768,8 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		Object.assign(r, { status: outcome, detail });
 		emit(id, { type: "release.finished", repo: r.repo, outcome, detail });
 		if (outcome === "released") {
-			get(id).releasedAt = Date.now();
-			emit(id, { type: "release.recorded", repo: r.repo, at: Date.now(), ref: r.commit, by: "lin" });
+			Object.assign(get(id), { releasedAt: Date.now(), releasedHow: "command" });
+			emit(id, { type: "release.recorded", repo: r.repo, at: Date.now(), ref: r.commit, by: "lin", how: "command" });
 		}
 		return { task: get(id) };
 	};
@@ -738,6 +789,15 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	});
 	route("POST", "/tasks/:id/release/resolve", ({ params: [id], body }) => finish(id, releaseOf(id, body, "unknown"), body.released ? "released" : "failed", text(body.note, "说明")));
 	route("POST", "/tasks/:id/release/abandon", ({ params: [id], body }) => finish(id, releaseOf(id, body, "ready", "blocked", "failed"), "abandoned", text(body.reason, "原因")));
+	route("POST", "/tasks/:id/release/record", ({ params: [id], body, actor }) => {
+		const at = body.at === undefined ? Date.now() : Date.parse(body.at);
+		const closedPulls = [get(id), ...childrenOf(id)].flatMap((t) => t.pullRequests ?? []).filter((p) => p.state === "closed").map(({ repo, number }) => ({ repo, number }));
+		if (closedPulls.length && body.ackClosed !== true) throw new Fail(409, "conflict", "PR 关掉了，没有合并：确认改动是从别的途径上线的，才能登记");
+		Object.assign(get(id), { releasedAt: at, releasedHow: "manual" });
+		db.unreleased.delete(id);
+		emit(id, { type: "release.recorded", repo: "account", at, ref: "manual", by: actor, how: "manual", note: text(body.note, "说明"), ...(closedPulls.length ? { closedPulls } : {}) }, actor);
+		return { task: get(id) };
+	});
 	route("GET", "/integrations", () => ({ connections: db.connections }));
 	route("POST", "/integrations/:id/retry", ({ params: [id] }) => {
 		const c = db.connections.find((x) => x.id === decodeURIComponent(id)) ?? (() => { throw missing(); })();
@@ -807,6 +867,8 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	});
 	route("GET", "/memories/export", () => ({ owner: "lin", entries: [...db.memories.values()].filter((m) => m.proposedBy === "lin"), history: [] }));
 	route("GET", "/memories/notices", () => ({ notices: db.notices }));
+	route("GET", "/memories/asks", () => ({ decide: [], mine: [] }));
+	route("GET", "/memories/supersessions", () => ({ supersessions: [], uncompared: 7, judge: "model" }));
 	route("GET", "/memories/review-queue", () => ({ items: db.memories.has("mem-old") ? [{ entry: db.memories.get("mem-old"), reason: "长期未命中" }] : [] }));
 	route("GET", "/memories/:id/history", ({ params: [id] }) => ({ versions: db.history.get(id) ?? [memory(id)] }));
 	route("POST", "/memories/:id/confirm", ({ params: [id] }) => ({ memory: Object.assign(memory(id), { status: "active", confidence: "high" }) }));
@@ -820,6 +882,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		const m = Object.assign(memory(id), { status: "stale", supersededBy: body.replacementId });
 		return { memory: m, rerun: rerun(id) };
 	});
+	route("POST", "/memories/:id/restore", ({ params: [id] }) => ({ memory: Object.assign(memory(id), { status: "active", supersededBy: undefined }) }));
 	route("DELETE", "/memories/:id", ({ params: [id] }) => {
 		memory(id);
 		db.memories.delete(id);
@@ -846,7 +909,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	const governed = () => {
 		if (!governor) throw new Fail(403, "forbidden", "只有项目负责人或管理员可以管理授权");
 	};
-	route("GET", "/grants", () => (governed(), { grants: db.grants }));
+	route("GET", "/grants", () => (governed(), { grants: db.grants, uncalibrated: db.uncalibrated, weak: db.weak }));
 	route("POST", "/grants/rollback", ({ body }) => {
 		text(body.reason, "原因");
 		const hit = db.grants.filter((g) => g.status === "active" && (body.by === "all" || (body.by === "confirmer" ? g.confirmedBy === body.confirmer : g.taskType === body.taskType && g.repo === body.repo)));
@@ -868,6 +931,13 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		emit(id);
 		return { task: get(id) };
 	});
+	const budgetUse = (open) => ({
+		usedUsd: open.reduce((n, t) => n + t.usage.costUsd, 0), limitUsd: open.reduce((n, t) => n + t.contract.budget.costUsd, 0),
+		tasks: open.map((t) => {
+			const [cost, time] = [t.usage.costUsd / t.contract.budget.costUsd, t.usage.activeMs / 60_000 / t.contract.budget.timeMin];
+			return { task: summary(t), share: Math.max(cost, time), by: cost >= time ? "cost" : "time" };
+		}).filter((r) => r.share > 0).sort((a, b) => b.share - a.share).slice(0, 8),
+	});
 	route("GET", "/cockpit", () => {
 		const tasks = [...db.tasks.values()];
 		const byState = {};
@@ -878,6 +948,8 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 			requirements: tasks.filter((t) => t.kind === "requirement" && childrenOf(t.id).length).map((t) => ({ task: summary(t), progress: progress(t.id) })),
 			blocked: tasks.filter((t) => !TERMINAL.has(t.state) && (t.waitingOn || t.failure)).map((t) => ({ task: summary(t), reason: t.waitingOn?.reason ?? t.failure.reason })),
 			spend: { todayUsd: 4.18, totalUsd: 63.5 },
+			spotChecks: { days: 30, autoAccepted: 6, passed: 1, failed: 1, unseen: 2, failures: [summary(get("t-auto"))] },
+			budget: budgetUse(tasks.filter((t) => !TERMINAL.has(t.state) && t.contract && childrenOf(t.id).length === 0)),
 		};
 	});
 	const enterprise = enterpriseRoutes(route, { projects: PROJECTS, summary: (id) => summary(get(id)), isGovernor: () => governor, Fail, missing });
@@ -915,7 +987,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url, "http://fixture");
-		if (url.pathname === "/auth/config") return reply(res, 200, { oidc });
+		if (url.pathname === "/auth/config") return reply(res, 200, { oidc, mode });
 		if (url.pathname === "/auth/oidc/login" && oidc) {
 			log.push({ method: "GET", path: url.pathname, query: url.searchParams });
 			res.writeHead(303, { location: hooks.login ?? `/${url.searchParams.get("return")}`, "set-cookie": `tna_session=${session}.lin; Path=/; HttpOnly; SameSite=Strict` }).end();

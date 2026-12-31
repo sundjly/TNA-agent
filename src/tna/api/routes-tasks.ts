@@ -159,7 +159,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			...(r.caller.access ? { agent: r.ctx.actor.via, scopes: r.caller.access.scopes } : {}),
 			...(r.caller.csrfToken === undefined ? {} : { csrfToken: r.caller.csrfToken }), admin: app.isAdmin(r.ctx),
 			// 只有一个固定执行端时没得选
-			...(app.agents().length ? { agents: app.agents() } : {}),
+			...(app.agents(r.ctx.tenantId).length ? { agents: app.agents(r.ctx.tenantId) } : {}),
 			...(practice ? { practice } : {}),
 		})),
 		route("GET", "/projects", {}, (r) => ({
@@ -191,13 +191,16 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		route("GET", "/tasks", {
 			query: { project: opt(ID), state: opt(stateList), parent: opt(ID), kind: opt(oneOf(["task", "requirement"])), limit: opt(intText(1, 200)), before: opt(ID) },
 		}, (r) => listTasks(app, r)),
-		route("GET", "/tasks/:id", { query: { at: opt(str(40)) } }, (r) => {
+		route("GET", "/tasks/:id", { query: { at: opt(str(40)), background: opt(oneOf(["1"])) } }, (r) => {
 			const task = r.view.task(r.params.id!);
 			if (r.query.at !== undefined) return pastTask(app, r.view, task, r.query.at);
-			app.observed(r.ctx, task.id);
+			// 页面在后台自己重读的，不算人打开过
+			if (r.query.background === undefined) app.observed(r.ctx, task.id);
 			const children = readableChildren(r.view, task);
+			const unreleased = app.unreleased(r.ctx, task.id);
 			return {
 				task: r.view.publicTask(task), summary: r.view.summary(task),
+				...(unreleased.length > 0 ? { unreleased } : {}),
 				// 判据 id（c1…）跨草案复用，确认时靠它认出「看的是哪一版」
 				...(task.draft ? { draftHash: hashOf(task.draft) } : {}),
 				...(children.length > 0 ? { progress: progressOf(r.view, task.id, children), rollup: rollupOf(r.view, task, children) } : {}),
@@ -243,22 +246,27 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			r.view.task(r.params.id!);
 			return { task: r.view.publicTask(await app.redraft(r.ctx, r.params.id!, r.body)) };
 		}),
+		command("not-high-risk", obj({ expectedVersion: VERSION, reason: opt(TEXT) }), (r, id) => app.notHighRisk(r.ctx, id, r.body)),
 		command("cancel", REASON, (r, id) => app.cancel(r.ctx, id, r.body.reason)),
 		command("retry", REASON, (r, id) => app.retry(r.ctx, id, r.body.reason)),
 		command("takeover", undefined, (r, id) => app.takeOver(r.ctx, id)),
 		command("submit", obj({ summary: TEXT }), (r, id) => app.submitManual(r.ctx, id, r.body.summary)),
+		command("watch", obj({ who: opt(ID) }), (r, id) => app.setWatcher(r.ctx, id, r.body.who, true)),
+		command("unwatch", obj({ who: opt(ID) }), (r, id) => app.setWatcher(r.ctx, id, r.body.who, false)),
+		command("handback", obj({ note: opt(str(4000, 0)) }), (r, id) => app.handBack(r.ctx, id, r.body.note ?? "")),
 		command("handoff", obj({ to: ID, note: str(4000, 0) }), (r, id) => app.handoff(r.ctx, id, r.body.to, r.body.note)),
 		command("autonomy", obj({ level: oneOf(AUTONOMY), reason: TEXT }), (r, id) => app.setAutonomy(r.ctx, id, r.body.level, r.body.reason)),
 		command("executor", obj({ executor: EXECUTOR, reason: TEXT }), (r, id) => app.setExecutor(r.ctx, id, r.body.executor, r.body.reason)),
 		command("defects", obj({ description: TEXT }), (r, id) => app.reportDefect(r.ctx, id, r.body.description)),
 
-		route("GET", "/inbox", {}, (r) => {
+		route("GET", "/inbox", { query: { viewing: opt(oneOf(["1"])) } }, (r) => {
 			const inbox = app.inbox(r.ctx);
-			// 决定可以直接在收件箱里做：看到列表就算打开了那个任务
-			for (const i of inbox.items) if (i.category === "decision" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
-			// 人自己开的会话报上来的不是任务：只有本人看得到，没有可遮的关联
-			const shape = (items: typeof inbox.items) => items.filter((i) => i.session !== undefined || r.view.canRead(i.taskId)).map((i) =>
-				(i.session ? i : r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) })));
+			// 决定可以直接在收件箱里做：人开着列表看，就算打开了那个任务。角标、后台刷新读的不带 viewing，不算
+			if (r.query.viewing !== undefined) for (const i of inbox.items) if (i.category === "decision" && i.taskId !== "" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
+			// 人自己开的会话、记忆的矛盾与取代不是任务：没有可遮的关联，按项目过滤
+			const planted = (id: string) => app.learning?.calibration.owns(r.ctx, id) ?? false;
+			const shape = (items: typeof inbox.items) => items.filter((i) => i.taskId === "" ? r.view.untaskedVisible(i) : r.view.canRead(i.taskId) || planted(i.taskId)).map((i) =>
+				(i.taskId === "" || !r.view.canRead(i.taskId) ? i : r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) })));
 			const budget = budgetAlert(r as ApiRequest);
 			return {
 				...(budget ? { budget } : {}),
@@ -272,11 +280,15 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			r.view.task(r.params.taskId!);
 			return { task: r.view.publicTask(app.resolveDecision(r.ctx, r.params.taskId!, r.params.requestId!, r.body.option, r.body.note)) };
 		}),
-		route("GET", "/tasks/:id/card", {}, (r) => {
+		route("POST", "/decisions/:taskId/:requestId/follow", {}, (r) => {
+			r.view.task(r.params.taskId!);
+			return { task: r.view.publicTask(app.followReply(r.ctx, r.params.taskId!, r.params.requestId!)) };
+		}),
+		route("GET", "/tasks/:id/card", { query: { background: opt(oneOf(["1"])) } }, (r) => {
 			const task = r.view.task(r.params.id!);
 			// 聚合卡含子任务内容，有一个看不见就整张不给
 			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
-			const { card, version } = app.card(r.ctx, task.id);
+			const { card, version } = app.card(r.ctx, task.id, r.query.background === undefined);
 			return { card: r.view.scrubFor(task, card), version };
 		}),
 		route("POST", "/tasks/:id/accept", { body: obj({ expectedVersion: VERSION, inspected: INSPECTED, attentionMs: opt(MS) }) }, (r) => {
@@ -291,6 +303,9 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			// 父任务卡上的意见可能出自子任务：和看卡片一样，有看不见的就不让动
 			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
 			return onTask(r, (id) => app.dismissFinding(r.ctx, id, r.body));
+		}),
+		route("POST", "/tasks/:id/leftovers/:leftoverId", { body: obj({ outcome: oneOf(["undone", "kept"]), note: opt(str(4000, 0)) }) }, (r) => {
+			return onTask(r, (id) => app.settleLeftover(r.ctx, id, r.params.leftoverId!, r.body.outcome, r.body.note ?? ""));
 		}),
 		route("POST", "/tasks/:id/steps/:stepId/flag", {}, (r) => {
 			const task = r.view.task(r.params.id!);
@@ -330,6 +345,11 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			return { task: r.view.publicTask(r.view.task(id)), pending };
 		}),
 		command("delivery/abandon", obj({ repo: ID, reason: TEXT }), (r, id) => app.abandonDelivery(r.ctx, id, r.body.repo, r.body.reason)),
+		command("release/record", obj({ note: TEXT, at: opt(str(40)), ackClosed: opt(bool) }), (r, id) => {
+			const at = r.body.at === undefined ? undefined : ISO_TIME.test(r.body.at) ? Date.parse(r.body.at) : Number.NaN;
+			if (Number.isNaN(at)) invalid("at", "要给带时区的 ISO 时间");
+			return app.recordRelease(r.ctx, id, { note: r.body.note, ...(at === undefined ? {} : { at }), ...(r.body.ackClosed === undefined ? {} : { ackClosed: r.body.ackClosed }) });
+		}),
 		route("POST", "/batch/accept", { body: obj({ items: arr(obj({ taskId: ID, expectedVersion: VERSION, inspected: INSPECTED }), 100) }) }, (r) => ({
 			results: r.body.items.map(({ taskId, ...input }) => {
 				try {

@@ -25,6 +25,8 @@ const PUBLIC_NAME: Readonly<Record<string, OutboundEvent>> = {
 export interface OutboundConfig {
 	/** 精确主机名，非 443 端口要写成 host:port */
 	hosts: string[];
+	/** 只给某个租户用的主机，别的租户看不见也用不了 */
+	tenantHosts?: Record<string, string[]>;
 	/** 派生每个订阅签名密钥的主密钥 */
 	signingKey: string;
 	/** 收方就在内网时才打开 */
@@ -154,26 +156,27 @@ CREATE INDEX IF NOT EXISTS tna_outbound_due ON tna_outbound_deliveries (status, 
 	get enabled(): boolean {
 		return this.#config !== undefined;
 	}
-	get hosts(): readonly string[] {
-		return this.#config?.hosts ?? [];
+	hosts(tenantId: string): readonly string[] {
+		const own = this.#config?.tenantHosts;
+		return [...this.#config?.hosts ?? [], ...own && Object.hasOwn(own, tenantId) ? own[tenantId]! : []];
 	}
 
 	#secret(tenantId: string, id: string): string {
 		return `whsec_${createHmac("sha256", this.#config!.signingKey).update(`${tenantId}\0${id}`).digest("base64url")}`;
 	}
 
-	#urlOk(text: string): string {
+	#urlOk(tenantId: string, text: string): string {
 		if (!this.#config) throw new TnaError("conflict", "没有配置出站 webhook（outbound），请联系部署的人");
 		const url = URL.canParse(text) ? new URL(text) : undefined;
 		if (!url || url.protocol !== "https:") throw new TnaError("invalid_input", "地址必须是 https");
 		if (url.username || url.password || url.hash) throw new TnaError("invalid_input", "地址里不能带凭据或片段");
-		if (!this.#config.hosts.includes(url.host)) throw new TnaError("invalid_input", "这个主机不在允许的名单里");
+		if (!this.hosts(tenantId).includes(url.host)) throw new TnaError("invalid_input", "这个主机不在允许的名单里");
 		return url.href;
 	}
 
 	/** secret 只在这里返回一次，库里不存 */
 	subscribe(ctx: Ctx, input: { url: string; events: OutboundEvent[]; projects?: string[] }): { subscription: Subscription; secret: string } {
-		const url = this.#urlOk(input.url);
+		const url = this.#urlOk(ctx.tenantId, input.url);
 		if (input.events.length === 0) throw new TnaError("invalid_input", "至少选一种事件");
 		return this.#db.tx(() => {
 			const id = this.#db.newId("sub");
@@ -257,7 +260,7 @@ CREATE INDEX IF NOT EXISTS tna_outbound_due ON tna_outbound_deliveries (status, 
 		let ok = false;
 		try {
 			// 名单后来收窄了，旧订阅也不能再发
-			this.#urlOk(url);
+			this.#urlOk(row.tenant_id, url);
 			const status = await this.#send(url, row.payload, {
 				"content-type": "application/json; charset=utf-8", "user-agent": "tna-webhook/1",
 				"x-tna-event": row.event, "x-tna-delivery": row.id, "x-tna-timestamp": stamp, "x-tna-signature": `sha256=${signature}`,

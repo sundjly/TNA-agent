@@ -1,12 +1,15 @@
 /** 需求分解与聚合（技术方案 §6.6）。父任务自己不执行。 */
 import { TnaError } from "../db.ts";
-import { aggregateRisk, RISK_ORDER } from "../review/risk.ts";
-import type { Actor, Contract, Criterion, EvidenceRef, Scope, SubtaskPlan, Task, TaskEventBody } from "../types.ts";
+import { aggregateRisk, ENGINE_VERSION, RISK_ORDER, stoodIn } from "../review/risk.ts";
+import type { Actor, Contract, Criterion, Ctx, EvidenceRef, Scope, SubtaskPlan, Task, TaskEventBody } from "../types.ts";
 import { autoDecide, childrenOf } from "./acceptance.ts";
 import { clip, type Core, humanExecuted, writableRepos } from "./context.ts";
+import { holdForDependencies } from "./dependencies.ts";
 import { chainSameRepo } from "./drafter.ts";
 import { compileManifest, repoOf } from "./run-loop.ts";
+import { isRisky, newRisk } from "./risky.ts";
 import { restack } from "./stack.ts";
+import { goalCriterion, isFiller, isHighRiskGoal, missingCriterion } from "../task/high-risk.ts";
 
 const MAX_SUBTASKS = 20;
 
@@ -63,12 +66,13 @@ export function narrow(scope: Scope, criteria: Criterion[], plans: SubtaskPlan[]
 }
 
 /** 在父契约确认的同一事务里建子任务；契约由系统从父契约派生 */
-export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): void {
+export function createChildren(core: Core, by: Ctx, parent: Task, plans: SubtaskPlan[]): void {
 	const ctx = core.sys(parent.tenantId);
 	const contract = parent.contract!;
 	const applies = (c: Criterion, repo: string) => !c.repo || c.repo === repo;
 	const covered = new Set(plans.flatMap((p) => p.criteriaIds.filter((id) => contract.criteria.some((c) => c.id === id && applies(c, p.repo)))));
-	const share = (total: number) => total / plans.length;
+	// 起草和归属已经花掉的，从能分的里面扣
+	const share = (total: number, spent: number) => Math.max(0, total - spent) / plans.length;
 	const ids = new Map<string, string>();
 	for (const plan of plans) {
 		const child = core.store.create(ctx, {
@@ -81,15 +85,28 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 		const midway = plans.some((p) => p.repo === plan.repo && p.dependsOn.includes(plan.key));
 		let criteria = contract.criteria.filter((c) => applies(c, plan.repo) && (plan.criteriaIds.includes(c.id) || (!covered.has(c.id) && (c.check === "machine" || !midway))));
 		if (criteria.length === 0 && !midway) criteria = contract.criteria.filter((c) => applies(c, plan.repo));
-		if (criteria.length === 0) criteria = [{ id: "goal", text: `结果符合目标：${plan.goal}`, check: "human", status: "pending", evidenceRefs: [] }];
+		if (criteria.length === 0) criteria = [{ id: "goal", text: goalCriterion(plan.goal), check: "human", filler: true, status: "pending", evidenceRefs: [] }];
+		// 拆出来的这一步自己就是高风险的：把需求里写明结果的那几条带上，都没有就不能开工
+		// 人说过需求不是高风险的，这一步没说到新的高风险的事就沿用
+		const cleared = parent.notHighRisk && !newRisk(plan.goal, `${parent.intent.goal}\n${parent.intent.background ?? ""}`);
+		const missing = () => missingCriterion({ ...parent.intent, goal: plan.goal }, criteria, parent.scope, cleared ? false : isRisky(plan.goal) || undefined);
+		// 模型说需求是高风险，说不准是哪一步：没有像样标准的都带上
+		const unsure = !midway && !parent.notHighRisk && parent.draft?.risk?.model === "yes" && criteria.every((c) => isFiller(c, parent.intent.goal));
+		if (missing() || unsure) {
+			criteria = [...criteria, ...contract.criteria.filter((c) => applies(c, plan.repo) && !isFiller(c, parent.intent.goal) && !criteria.some((x) => x.id === c.id))];
+			const why = missing();
+			if (why) throw new TnaError("invalid_input", why);
+		}
 		const scope = parent.scope!;
+		// 子任务没有自己的草案，状态机只看得到它的目标：把人的话记到它名下
+		if (cleared && isHighRiskGoal(`${plan.goal}\n${parent.intent.background ?? ""}`)) core.store.append(by, child.id, [{ type: "high_risk.dismissed", ...(parent.notHighRisk!.reason ? { reason: parent.notHighRisk!.reason } : {}) }]);
 		core.store.append(ctx, child.id, [{
 			type: "contract.confirmed", inheritedFrom: parent.id, subtasks: [],
 			contract: {
 				criteria: criteria.map((c) => ({ ...c, status: "pending", evidenceRefs: [] })),
 				constraints: contract.constraints,
 				budget: {
-					timeMin: share(contract.budget.timeMin), costUsd: share(contract.budget.costUsd),
+					timeMin: share(contract.budget.timeMin, parent.usage.activeMs / 60_000), costUsd: share(contract.budget.costUsd, parent.usage.costUsd),
 					// 打断额度不切份：所有子任务从父任务的同一份里扣
 					interrupts: contract.budget.interrupts,
 				},
@@ -116,10 +133,10 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 		const children = childrenOf(core, parent);
 		const live = children.filter((c) => c.state !== "cancelled");
 		if (live.length === 0) {
-			core.fail(tenantId, parentId, "全部子任务已取消");
+			core.fail(tenantId, parentId, "全部子任务已取消", "children");
 			return;
 		}
-		if (!live.every((c) => c.state === "in_review") || core.store.pendingDependencies(ctx, parent).length > 0) return;
+		if (!live.every((c) => c.state === "in_review") || holdForDependencies(core, parent)) return;
 
 		const state = core.state(tenantId, parentId);
 		const runId = core.newId("aggregate");
@@ -145,6 +162,9 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 		});
 		let risk = aggregateRisk(live.map((c) => c.risk!));
 		const cancelled = children.filter((c) => c.state === "cancelled").map((c) => `子任务已取消，这部分没有完成：${c.title}`);
+		// 需求自己在分解之前问过的，和升级之前按旧规则评过的
+		const doubts = [...stoodIn(parent), ...(live.some((c) => c.risk!.engineVersion !== ENGINE_VERSION) ? ["有子任务的风险是按旧规则评的"] : [])];
+		if (doubts.length > 0) risk = { ...risk, level: risk.level === "R0" ? "R1" : risk.level, unverified: [...risk.unverified, ...doubts] };
 		if (cancelled.length > 0) risk = { ...risk, level: RISK_ORDER[risk.level] < RISK_ORDER.R2 ? "R2" : risk.level, unverified: [...risk.unverified, ...cancelled] };
 		core.append(tenantId, ctx.actor, parentId,
 			...evidence.map((e): TaskEventBody => ({ type: "evidence.attached", evidence: e })),

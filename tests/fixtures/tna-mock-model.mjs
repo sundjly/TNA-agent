@@ -19,9 +19,10 @@
  *   }],
  *   "drafter":     [{ "match": "正则", "response": {…} 或 "原样文本", "delayMs": 0 }],
  *   "verifier":    [同上],
- *   "attribution": [同上]
+ *   "attribution": [同上],
+ *   "contradiction": [同上]
  * }
- * 系统提示含 [tna:drafter] / [tna:verifier] / [tna:attribution] 的请求走对应分组，
+ * 系统提示含 [tna:drafter] / [tna:verifier] / [tna:attribution] / [tna:contradiction] 的请求走对应分组，
  * match 匹配其用户消息。规则按顺序取第一条匹配。
  * 步骤下标 = 最后一条用户消息之后已有的 assistant 回合数；超出时返回固定文本。
  *
@@ -46,7 +47,7 @@ function answer(body) {
 	const last = textOf(users.at(-1)?.content);
 	const after = messages.slice(messages.findLastIndex((m) => m.role === "user") + 1);
 	const toolResults = after.filter((m) => m.role === "tool").map((m) => textOf(m.content));
-	const kind = ["drafter", "verifier", "attribution"].find((k) => system.includes(`[tna:${k}]`)) ?? "agent";
+	const kind = ["drafter", "verifier", "attribution", "contradiction"].find((k) => system.includes(`[tna:${k}]`)) ?? "agent";
 	if (kind !== "agent") {
 		const index = find(rules[kind], last, last);
 		const rule = rules[kind]?.[index];

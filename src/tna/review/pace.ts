@@ -10,6 +10,8 @@ const PLANT_WINDOW = 10;
 const MIN_DETECTION = 0.7;
 /** 打开到决定不足这么久，读不完一张卡片：不算达标 */
 export const MIN_PLAUSIBLE_MS = 5_000;
+/** 一次接受至少要花这么久，才能当作放宽授权的依据；和节奏报警的线一致 */
+export const minAttentionMs = (risk: RiskLevel): number => Math.max(MIN_PLAUSIBLE_MS, TARGET_MS[risk] / 3);
 
 export class PaceMonitor {
 	readonly #db: TnaDb;
@@ -27,12 +29,29 @@ CREATE TABLE review_plants (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, revi
 			sql: `
 CREATE TABLE review_opened (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, task_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, actor, task_id)) STRICT;
 CREATE TABLE review_credited (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (tenant_id, actor)) STRICT;`,
+		}, {
+			id: "review-pace-2",
+			sql: "ALTER TABLE review_pace ADD COLUMN task_type TEXT NOT NULL DEFAULT '';",
+		}, {
+			id: "review-viewed-1",
+			sql: "CREATE TABLE review_viewed (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, task_id TEXT NOT NULL, submission INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, task_id, submission, actor)) STRICT;",
 		}]);
 	}
 
 	/** 服务端看到这个人打开了任务；重复打开不往后挪起点 */
 	opened(ctx: Ctx, taskId: string): void {
 		this.#db.tx(() => this.#db.run("INSERT OR IGNORE INTO review_opened (tenant_id,actor,task_id,at) VALUES (?,?,?,?)", ctx.tenantId, ctx.actor.id, taskId, this.#db.clock.now()));
+	}
+
+	/** 送审之后有人打开过第几次提交的结果；只记第一次 */
+	viewed(ctx: Ctx, taskId: string, submission: number): void {
+		this.#db.tx(() => this.#db.run("INSERT OR IGNORE INTO review_viewed (tenant_id,actor,task_id,submission,at) VALUES (?,?,?,?,?)", ctx.tenantId, ctx.actor.id, taskId, submission, this.#db.clock.now()));
+	}
+
+	/** 从打开这一次提交到现在多久；没打开过是 undefined。actor 不给就看有没有任何人打开过 */
+	viewedMs(tenantId: string, taskId: string, submission: number, actor?: string): number | undefined {
+		const row = this.#db.get<{ at: number | null }>("SELECT MIN(at) AS at FROM review_viewed WHERE tenant_id=? AND task_id=? AND submission=? AND (? IS NULL OR actor=?)", tenantId, taskId, submission, actor ?? null, actor ?? null);
+		return row?.at == null ? undefined : this.#db.clock.now() - row.at;
 	}
 
 	/**
@@ -55,28 +74,37 @@ CREATE TABLE review_credited (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, unti
 		});
 	}
 
-	record(ctx: Ctx, input: { taskId: string; risk: RiskLevel; action: ReviewAction; attentionMs: number }): void {
+	record(ctx: Ctx, input: { taskId: string; taskType: string; risk: RiskLevel; action: ReviewAction; attentionMs: number }): void {
 		if (ctx.actor.kind !== "human") throw new TnaError("forbidden", "只记录人的审阅");
 		if (!(input.attentionMs >= 0) || !(input.risk in TARGET_MS)) throw new TnaError("invalid_input", "审阅记录不合法");
-		this.#db.tx(() => this.#db.run("INSERT INTO review_pace (tenant_id,actor,task_id,risk,action,attention_ms,at) VALUES (?,?,?,?,?,?,?)",
-			ctx.tenantId, ctx.actor.id, input.taskId, input.risk, input.action, Math.round(input.attentionMs), this.#db.clock.now()));
+		this.#db.tx(() => this.#db.run("INSERT INTO review_pace (tenant_id,actor,task_id,task_type,risk,action,attention_ms,at) VALUES (?,?,?,?,?,?,?,?)",
+			ctx.tenantId, ctx.actor.id, input.taskId, input.taskType, input.risk, input.action, Math.round(input.attentionMs), this.#db.clock.now()));
 	}
 
-	assess(ctx: Ctx, actor: string): { warning?: string; depthBump: 0 | 1 } {
+	/** 按「人」和「人 × 任务类型」各看一遍，任一触发就算：只按人算，某一类一律秒过会被别的类型稀释 */
+	assess(ctx: Ctx, actor: string, taskType?: string): { warning?: string; depthBump: 0 | 1 } {
 		if (ctx.actor.kind !== "system" && !(ctx.actor.kind === "human" && ctx.actor.id === actor)) {
 			throw new TnaError("forbidden", "无权读取他人的审阅节奏");
 		}
 		const missed = this.#misses(ctx.tenantId, actor);
 		if (missed) return { warning: missed, depthBump: 1 };
+		if (taskType && this.#rushed(ctx.tenantId, actor, taskType)) {
+			return { warning: `最近 ${WINDOW} 次 ${taskType} 类审阅几乎全部接受且用时很短，本次请展开查看改动与验收标准`, depthBump: 1 };
+		}
+		if (this.#rushed(ctx.tenantId, actor)) return { warning: `最近 ${WINDOW} 次审阅几乎全部接受且用时很短，本次请展开查看改动与验收标准`, depthBump: 1 };
+		return { depthBump: 0 };
+	}
+
+	#rushed(tenantId: string, actor: string, taskType?: string): boolean {
 		const rows = this.#db.all<{ risk: RiskLevel; action: ReviewAction; attention_ms: number }>(
-			"SELECT risk, action, attention_ms FROM review_pace WHERE tenant_id=? AND actor=? ORDER BY seq DESC LIMIT ?", ctx.tenantId, actor, WINDOW);
-		if (rows.length < WINDOW) return { depthBump: 0 };
+			"SELECT risk, action, attention_ms FROM review_pace WHERE tenant_id=? AND actor=? AND (? IS NULL OR task_type=?) ORDER BY seq DESC LIMIT ?",
+			tenantId, actor, taskType ?? null, taskType ?? null, WINDOW);
+		if (rows.length < WINDOW) return false;
 		const acceptRate = rows.filter((r) => r.action === "accept").length / rows.length;
 		// 各风险档目标不同，先归一成比值再取中位数
 		const ratios = rows.map((r) => r.attention_ms / TARGET_MS[r.risk]).sort((a, b) => a - b);
 		const median = (ratios[WINDOW / 2 - 1]! + ratios[WINDOW / 2]!) / 2;
-		if (acceptRate < 0.95 || median >= 1 / 3) return { depthBump: 0 };
-		return { warning: `最近 ${WINDOW} 次审阅几乎全部接受且用时很短，本次请展开查看改动与验收标准`, depthBump: 1 };
+		return acceptRate >= 0.95 && median < 1 / 3;
 	}
 
 	/** 校准里漏得多的人，接受前多看几块；只对本人说 */

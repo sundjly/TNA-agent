@@ -43,7 +43,8 @@ function ownerPart(ctx, project, { settings, verifier }) {
 	return [
 		section(tr`投放设置`,
 			h("p", { className: "hint" }, tr`审阅人会在收件箱里看到一个和真任务一样的审阅，作出决定后马上揭晓。它不会交付、不影响指标、不写记忆。漏检会收回这类任务的自动验收，但不写是谁漏的。`),
-			field(tr`隔几天投放一次`, input(ctx, `${key}:days`, { initial: String(settings.everyDays), inputMode: "numeric", maxLength: 3 }), settings.everyDays === 0 ? tr`0 = 不定期投放（现在就是）` : tr`0 = 不定期投放；时间前后错开一点，免得能猜到`),
+			field(tr`隔几天投放一次`, input(ctx, `${key}:days`, { initial: String(settings.everyDays), inputMode: "numeric", maxLength: 3 }), settings.byDefault ? tr`项目里开着自动验收，没人设过，按缺省 ${settings.everyDays} 天一次。填 0 并保存就关掉，授权页上会一直写着没有定期校准`
+				: settings.everyDays === 0 ? tr`0 = 不定期投放（现在就是）` : tr`0 = 不定期投放；时间前后错开一点，免得能猜到`),
 			checkbox(ctx, `${key}:verifier`, tr`校准验证器（会调用验证模型，产生费用）`, settings.verifier),
 			checkbox(ctx, `${key}:humans`, tr`校准最近审阅过的人`, settings.humans),
 			h("div", { className: "row" }, button(ctx, tr`保存设置`, save, { kind: "primary", busyKey: key, key: `${key}:save` }), button(ctx, tr`现在投放一次`, start, { busyKey: key, key: `${key}:start` }))),

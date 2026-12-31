@@ -24,7 +24,7 @@ const agentId: Schema<string> = described({ type: "string", pattern: RUNNER_AGEN
 const AGENT = obj({ id: agentId, name: str(64), kind: oneOf(["claude", "codex", "acp", "pi"]), model: opt(str(100)), planModel: opt(str(100)), models: opt(arr(str(100), 20)) });
 
 const text = (max: number) => str(max, 0);
-const DENIAL = obj({ tool: text(LIMITS.name), command: opt(text(LIMITS.command)), path: opt(text(LIMITS.path)), rule: text(LIMITS.name), reason: text(LIMITS.reason) });
+const DENIAL = obj({ tool: text(LIMITS.name), command: opt(text(LIMITS.command)), path: opt(text(LIMITS.path)), rule: text(LIMITS.name), reason: text(LIMITS.reason), approval: opt(obj({ by: opt(text(LIMITS.name)), stopped: opt(bool) })) });
 const count = num(0, 1e12);
 const kinds: Record<RunnerEvent["kind"], Schema<unknown>> = {
 	usage: obj({ kind: oneOf(["usage"]), usage: obj({ inputTokens: count, outputTokens: count, cacheReadTokens: count, costUsd: num(0, 1e6), activeMs: count }) }),
@@ -35,7 +35,7 @@ const kinds: Record<RunnerEvent["kind"], Schema<unknown>> = {
 	effect: obj({ kind: oneOf(["effect"]), effect: obj({ callId: text(LIMITS.name), action: text(LIMITS.command), command: bool, ok: opt(bool) }) }),
 	step: obj({ kind: oneOf(["step"]), step: (v, p) => {
 		const kind = (v as { kind?: unknown } | null)?.kind;
-		if (kind === "tool") return obj({ kind: oneOf(["tool"]), phase: oneOf(["start", "end"]), callId: text(LIMITS.name), tool: text(LIMITS.name), command: opt(text(LIMITS.command)), path: opt(text(LIMITS.path)), ok: opt(bool), replayed: opt(bool) })(v, p);
+		if (kind === "tool") return obj({ kind: oneOf(["tool"]), phase: oneOf(["start", "end"]), callId: text(LIMITS.name), tool: text(LIMITS.name), command: opt(text(LIMITS.command)), path: opt(text(LIMITS.path)), ok: opt(bool), replayed: opt(bool), ran: opt(bool) })(v, p);
 		if (kind === "denied") return obj({ kind: oneOf(["denied"]), callId: opt(text(LIMITS.name)), denial: DENIAL })(v, p);
 		if (kind === "model") return obj({ kind: oneOf(["model"]), phase: oneOf(["first", "end", "error"]), message: opt(text(LIMITS.reason)) })(v, p);
 		return invalid(p, "不认识的步骤");

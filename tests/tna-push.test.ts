@@ -146,3 +146,20 @@ test("不由任务事件引起的收件箱条目（人自己开的会话报上�
 	await new Promise((r) => setTimeout(r, 20));
 	assert.deepEqual(sent, ["exception"]);
 });
+
+test("关注者只收通知类推送；取消关注后不再推", async (t) => {
+	const { h, push, sent } = await setup(t);
+	const phone = device();
+	push.subscribe(as("bob"), { endpoint: "https://fcm.googleapis.com/fcm/send/bob", keys: phone.keys, lang: "zh" });
+	const bobs = () => sent.filter((s) => s.endpoint.endsWith("/bob")).map((s) => JSON.parse(phone.open(s.init.body as Uint8Array)).category);
+	const id = await h.delegate("修复登录超时");
+	h.app.setWatcher(as("bob"), id, undefined, true);
+	h.confirm(id);
+	await h.until(() => bobs().length === 1, "待审阅的通知");
+	assert.deepEqual(bobs(), ["notice"]);
+	h.app.setWatcher(as("bob"), id, undefined, false);
+	const before = sent.length;
+	h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "再改" });
+	await h.until(() => sent.length > before, "委派人照常收到下一次待审阅");
+	assert.equal(bobs().length, 1);
+});

@@ -104,6 +104,14 @@ describe("出站 webhook", () => {
 		assert.equal((await bare.call("alice", "GET", "/admin/webhooks")).status, 403);
 	});
 
+	test("租户自己的主机只按写在配置里的算：租户名撞上对象自带的属性名，也只拿到公用的那份", async () => {
+		const h = await harness({ enterprise: { outbound: { hosts: ["hooks.example.com"], tenantHosts: { t1: ["t1.example.com"] }, signingKey: KEY } } });
+		open.push(h);
+		const { outbound } = h.server.enterprise;
+		assert.deepEqual(outbound.hosts("t1"), ["hooks.example.com", "t1.example.com"]);
+		for (const id of ["t2", "constructor", "toString", "__proto__"]) assert.deepEqual(outbound.hosts(id), ["hooks.example.com"], id);
+	});
+
 	test("内网地址一律不连：各种写法、以及解析结果里混着一个", async () => {
 		for (const a of ["127.0.0.1", "10.1.2.3", "172.31.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "::", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "64:ff9b::a00:1", "2002:7f00:1::", "不是地址"]) assert.equal(isPrivateAddress(a), true, a);
 		for (const a of ["93.184.216.34", "172.32.0.1", "2606:4700::1111", "::ffff:8.8.8.8"]) assert.equal(isPrivateAddress(a), false, a);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTnaServer } from "../src/tna/api/server.ts";
 import { TnaError } from "../src/tna/db.ts";
-import { PLANT_TTL_DAYS, VERIFIER_CLEAN, VERIFIER_SAMPLES } from "../src/tna/orchestrator/calibration.ts";
+import { MANUAL_COOLDOWN_MS, PLANT_TTL_DAYS, VERIFIER_CLEAN, VERIFIER_SAMPLES } from "../src/tna/orchestrator/calibration.ts";
 import { parseDiff } from "../src/tna/review/diff.ts";
 import { DEFECTS, PLANT_CASES } from "../src/tna/review/plant-cases.ts";
 import { builtinPlant, mutateAccepted, pickBuiltin, pointsAt } from "../src/tna/review/plants.ts";
@@ -84,7 +84,7 @@ test("验证器校准：指得出埋在哪才算发现；干净样本拦了算�
 		assert.equal(h.app.store.headSeq("t1"), headBefore, "没有任何任务事件");
 		const grant = h.app.autonomy.listGrants(olivia).find((g) => g.repo === "site")!;
 		assert.equal(grant.status, "downgraded");
-		assert.match(grant.statusReason!, /^校准未检出：/);
+		assert.equal(grant.statusReason, "校准后降级", "不写漏了哪一类");
 	});
 });
 
@@ -119,10 +119,12 @@ test("指到埋点那几行才算发现；逐条说有问题的验证器在干�
 test("人的校准：本人在收件箱里看到它，接受即漏检，当场揭晓；别人看不见，不留任务痕迹", async () => {
 	await withApp(async (h) => {
 		const real = await h.run();
-		h.app.autonomy.grant(olivia, { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0 });
+		h.app.autonomy.grant(olivia, { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0.05 });
 		const { calibration } = h.app.learning;
 		assert.throws(() => calibration.start(alice, "web", { verifier: false, humans: true }), code("forbidden"));
 		assert.deepEqual(calibration.start(olivia, "web", { verifier: false, humans: true }), { verifier: 0, humans: 1 });
+		assert.throws(() => calibration.start(olivia, "web", { verifier: true, humans: false }), (err: any) => err.code === "conflict" && /60 分钟后/.test(err.message), "连着点不许再投：每次都是真的模型调用");
+		h.clock.at += MANUAL_COOLDOWN_MS;
 		assert.equal(calibration.start(olivia, "web", { verifier: false, humans: true }).humans, 0, "手上有没处理的就不再给");
 		const [item] = calibration.inboxItems(alice);
 		assert.equal(item!.category, "review");
@@ -156,6 +158,7 @@ test("要求修改算检出，不降级；漏得多的人之后审阅要多看�
 		const id = await h.run();
 		const { calibration } = h.app.learning;
 		const round = (action: "accept" | "request_changes") => {
+			h.clock.at += MANUAL_COOLDOWN_MS;
 			calibration.start(olivia, "web", { verifier: false, humans: true });
 			const plant = calibration.inboxItems(alice)[0]!.taskId;
 			const { card, version } = calibration.card(alice, plant);
@@ -200,6 +203,53 @@ test("缺省不投放；设了频率到点投放一次；没人理的过期作�
 		calibration.sweep();
 		assert.deepEqual(calibration.inboxItems(alice), []);
 		assert.equal(calibration.mine(alice).total, 0);
+	});
+});
+
+test("开着自动验收、没人设过：缺省 30 天投放一次；授权没了就撤；明确关掉就不投，授权页写明", async () => {
+	await withApp(async (h) => {
+		await h.run();
+		const { calibration } = h.app.learning;
+		const row = () => h.db.get<{ every_days: number; next_at: number }>("SELECT every_days, next_at FROM tna_calibration_settings WHERE project='web'");
+		const l4 = () => h.app.autonomy.grant(olivia, { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0.05 });
+		calibration.sweep();
+		assert.equal(row(), undefined);
+		l4();
+		calibration.sweep();
+		assert.equal(row()!.every_days, 30);
+		const settings = calibration.settings(olivia, "web");
+		assert.deepEqual([settings.everyDays, settings.byDefault, settings.verifier, settings.humans], [30, true, true, true]);
+		assert.deepEqual(calibration.unguarded(olivia), []);
+		h.app.autonomy.rollback(olivia, { by: "unit", taskType: "bug-fix", repo: "site", reason: "x" });
+		calibration.sweep();
+		assert.equal(row(), undefined, "没有自动验收了，缺省排上的也撤掉");
+		l4();
+		calibration.sweep();
+		assert.equal(calibration.inboxItems(alice).length, 0, "刚排上，还没到点");
+		h.clock.at = row()!.next_at;
+		await h.run("近期还有活动");
+		await h.until(() => h.verifications.length >= VERIFIER_SAMPLES + VERIFIER_CLEAN, "到点投放");
+		await h.idle();
+		assert.equal(calibration.inboxItems(alice).length, 1);
+
+		l4();
+		calibration.sweep();
+		assert.equal(row()!.every_days, 30);
+		assert.equal(calibration.configure(olivia, "web", { everyDays: 0, verifier: true, humans: true }).byDefault, undefined);
+		calibration.sweep();
+		assert.equal(row()!.every_days, 0, "人关掉的，缺省不能再打开");
+		assert.deepEqual(calibration.unguarded(olivia), [{ id: "web", name: "web", gaps: ["off"], everyDays: 0 }]);
+		for (const [input, gaps] of [
+			[{ everyDays: 90, verifier: true, humans: true }, undefined], [{ everyDays: 91, verifier: true, humans: true }, ["rare"]],
+			[{ everyDays: 30, verifier: true, humans: false }, ["no_humans"]], [{ everyDays: 365, verifier: false, humans: true }, ["rare", "no_verifier"]],
+		] as const) {
+			calibration.configure(olivia, "web", input);
+			assert.deepEqual(calibration.unguarded(olivia)[0]?.gaps, gaps, JSON.stringify(input));
+		}
+		calibration.configure(olivia, "web", { everyDays: 0, verifier: true, humans: true });
+		assert.deepEqual(calibration.unguarded(as("mallory")), [], "别的项目的人看不到");
+		h.app.autonomy.rollback(olivia, { by: "unit", taskType: "bug-fix", repo: "site", reason: "x" });
+		assert.deepEqual(calibration.unguarded(olivia), [], "没有自动验收就不用提醒");
 	});
 });
 
@@ -264,6 +314,8 @@ test("经接口：埋点与真任务走同一套地址；揭晓只在作出决�
 			assert.equal((await call("bob", "GET", "/calibration")).body.results.length, 0);
 			assert.equal((await call("alice", "GET", "/projects/web/calibration")).status, 403);
 
+			assert.equal((await call("olivia", "POST", "/projects/web/calibration/start", { verifier: false, humans: true })).status, 409);
+			h.clock.at += MANUAL_COOLDOWN_MS;
 			const second = await plant();
 			const taken = await call("alice", "POST", `/tasks/${second}/takeover`);
 			assert.deepEqual([taken.status, /已经作废/.test(taken.body.error.message)], [409, true]);
@@ -271,6 +323,7 @@ test("经接口：埋点与真任务走同一套地址；揭晓只在作出决�
 			assert.equal((await call("alice", "GET", "/calibration")).body.total, 1, "作废的不计");
 
 			// 访问令牌背后是 agent：看不见埋点，也不能算到人头上
+			h.clock.at += MANUAL_COOLDOWN_MS;
 			const third = await plant();
 			const viaToken = { ...alice, actor: { ...alice.actor, via: "agent:ci/1" } };
 			assert.equal(h.app.learning.calibration.owns(alice, third), true);

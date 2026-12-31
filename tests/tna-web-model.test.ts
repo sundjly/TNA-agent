@@ -6,7 +6,7 @@ import { createApi } from "../web/tna/api.js";
 import { normalizeAppearance, THEMES } from "../web/tna/appearance.js";
 import { changedParts, groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import { addSubtask, splitTask, orderOptions, droppedRepos, dropSubtask, 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
-	decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
+	AUTONOMY_LABELS, canFollow, decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, repliedHint, riskInfo, searchEntries,
 	goalState, niceMax, sidebarGroups, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
@@ -40,6 +40,9 @@ test("R3：第一次确认后进入第二步", () => {
 	assert.equal(batchEligibility(r3([])), "R3 只能单独审阅");
 	assert.match(batchEligibility(card()), /要先查看/);
 	assert.equal(batchEligibility(card({ mustInspect: [] })), "");
+	const onPhone = (risk?: string) => batchEligibility(card({ risk, mustInspect: [] }), true);
+	assert.deepEqual([onPhone("R0"), onPhone("R1")], ["", ""]);
+	for (const risk of ["R2", "R3", undefined]) assert.equal(onPhone(risk), "风险较高，请到电脑上看过再接受", `${risk} 不在手机上接受`);
 });
 
 test("有未验证项时结论不能是通过色，且一定写出未验证", () => {
@@ -86,9 +89,15 @@ test("标签、时间与指标", () => {
 	assert.equal(riskInfo("__proto__").tone, "unknown");
 	assert.equal(formatMetric({ value: null, unit: "ratio" }), "暂无数据");
 	assert.equal(formatMetric({ value: 0, unit: "ratio" }), "0.0%");
-	const request = { createdAt: 0, timeout: { afterMin: 30, defaultOption: 1 }, options: [{ label: "甲" }, { label: "乙" }] };
+	const request = { shownAt: 0, timeout: { afterMin: 30, defaultOption: 1 }, options: [{ label: "甲" }, { label: "乙" }] };
 	assert.equal(decisionTiming(request, 10 * 60_000), "20 分钟内不回应，按「乙」处理。");
 	assert.match(decisionTiming(request, 31 * 60_000), /已超时/);
+	assert.equal(decisionTiming({ ...request, shownAt: undefined }, 7 * 86_400_000), "你看到之后 30 分钟内不回应，按「乙」处理。");
+	const said = { ...request, id: "decision_1", kind: "choice", replied: { by: "alice", at: 1 } };
+	assert.match(decisionTiming(said, 31 * 60_000), /有人留了话，不会自动处理/);
+	assert.equal(repliedHint(said, "alice"), "你留了话，请点一个选项，或让它按你的话重新来。");
+	assert.match(repliedHint(said, "bob"), /^有人留了话/);
+	assert.deepEqual([canFollow(said), canFollow({ ...said, id: "blocked_1" }), canFollow({ id: "decision_1" })], [true, false, false]);
 	assert.match(decisionTiming({ ...request, timeout: { afterMin: 1, defaultOption: "keep_waiting" } }, 0), /一直等你/);
 	assert.equal(describeEvent({ at: 1, actor: { kind: "human", id: "lin" }, body: { type: "review.ready" } }).text, "进入审阅");
 	assert.equal(describeEvent({ at: 1, actor: { kind: "system", id: "s" }, body: { type: "constructor" } }).text, "constructor");
@@ -336,6 +345,8 @@ test("侧栏：需要你跟收件箱走，子任务并在父任务里，项目�
 	assert.deepEqual(all.needs.map((t) => t.id), ["r", "asked-child"], "顺序照收件箱");
 	assert.deepEqual(all.working.map((t) => t.id), ["b", "a", "n"], "最近更新的在前；通知不算等你");
 	assert.deepEqual(all.settled.map((t) => t.id), ["done"]);
+	const outside = sidebarGroups([task("w", { state: "waiting", ball: "external" }), task("v", { state: "verifying" })], []).working;
+	assert.deepEqual(outside.map((t: any) => [t.id, t.status, t.moving]), [["w", "等外部", false], ["v", "自检中", true]], "等外部的不转圈");
 	const session = (id: string, project: string) => item(`session:${id}`, "", "exception", { project, session: { id } });
 	const own = [session("1", "p"), session("2", "q"), session("3", "q")];
 	assert.deepEqual([sidebarGroups([], own).needs.map((t) => t.id), sidebarGroups([], own, "q").needs.length], [["session:1", "session:2", "session:3"], 2], "自己开的会话没有任务编号，各占一行");
@@ -356,6 +367,12 @@ test("搜索：每个词都要命中，标题开头的在前；列表时间按�
 	assert.deepEqual([formatWhen(new Date(2026, 2, 1, 0, 5).getTime(), now), formatWhen(new Date(2026, 1, 28, 23, 59).getTime(), now), formatWhen(new Date(2026, 1, 27, 9).getTime(), now)], ["00:05", "昨天", "2月27日"]);
 });
 
+test("自主程度：每一档的说法不一样，L1 是每步都问", () => {
+	const shown = Object.entries(AUTONOMY_LABELS).map(([level, text]) => String(text).replace(level, "").trim());
+	assert.equal(new Set(shown).size, 5);
+	assert.equal(AUTONOMY_LABELS.L1, "L1 每步都问");
+});
+
 // ── 链路与外观 ──
 
 const span = (over: Partial<Span>): Span => ({ id: "x", taskId: "t", kind: "tool", name: "x", status: "ok", startedAt: 0, attrs: {}, ...over });
@@ -373,6 +390,24 @@ test("时间占用：每一刻只算给一处，有人干活就不算等，各�
 	assert.deepEqual(lanes, { human: 100, model: 40, tool: 30, system: 30, queue: 50, idle: 50 });
 	assert.equal(Object.values(lanes).reduce((a, b) => a + b), total);
 	assert.equal(breakdown([], 5).total, 0);
+});
+
+test("时间占用：工具停下来等人批准的那段算等人，不算工具在跑；同时在跑的别的事照旧不算等", () => {
+	const spans = [
+		span({ id: "r", kind: "run", startedAt: 0, endedAt: 1000 }),
+		span({ id: "slow", parentId: "r", startedAt: 0, endedAt: 40 }),
+		span({ id: "tag", parentId: "r", startedAt: 100, endedAt: 950 }),
+		span({ id: "h", kind: "human", startedAt: 110, endedAt: 910 }),
+	];
+	const { total, lanes } = breakdown(spans, 1000);
+	assert.deepEqual([total, lanes.human, lanes.tool, lanes.system], [1000, 800, 90, 110]);
+	const other = [...spans, span({ id: "m", kind: "model", taskId: "sibling", startedAt: 200, endedAt: 300 })];
+	assert.deepEqual([breakdown(other, 1000).lanes.human, breakdown(other, 1000).lanes.model], [700, 100]);
+	assert.equal(createScale(spans, 1000).breaks.length, 0, "短的照实画");
+	const twice = [span({ id: "t", startedAt: 0, endedAt: 1000 }), span({ id: "h2", kind: "human", startedAt: 600, endedAt: 800 }), span({ id: "h1", kind: "human", startedAt: 0, endedAt: 300 })];
+	assert.deepEqual([breakdown(twice, 1000).lanes.human, breakdown(twice, 1000).lanes.tool], [500, 500], "停下来两次，记录的先后不影响");
+	const night = [...spans.slice(0, 2), span({ id: "tag", parentId: "r", startedAt: 100, status: "running" }), span({ id: "h", kind: "human", startedAt: 110, status: "running" })];
+	assert.deepEqual(createScale(night, 28_800_000).breaks.map((b) => [b.from, b.to]), [[110, 28_800_000]], "等了一夜的批准也压窄");
 });
 
 test("坐标：长等待压窄并报出断口，顺序不乱；可以按真实比例画", () => {

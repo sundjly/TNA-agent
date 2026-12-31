@@ -50,6 +50,8 @@ export type ServerAuth =
 export type ModelSource = ModelClientConfig | { agent: string; model?: string };
 
 export interface ServerConfig {
+	/** 配置没错、但结果可能和想的不一样的地方，启动时打印 */
+	notices?: string[];
 	listen: { host: string; port: number; allowedOrigins: string[]; allowedHosts?: string[] };
 	db: string;
 	policy: PolicyEngine;
@@ -82,7 +84,7 @@ export interface ServerConfig {
 		sandbox?: "sbx";
 	};
 	executorModel: string;
-	models: { drafter?: ModelSource; attribution?: ModelSource; approvals?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
+	models: { drafter?: ModelSource; attribution?: ModelSource; approvals?: ModelSource; irreversible?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
 	scheduler: {
 		slots?: number; interruptLimit?: number; askLimit?: number; requireTwoPeople?: boolean;
 		checkTimeoutMs?: number; modelTimeoutMs?: number; counterMs?: number; sweepMs?: number;
@@ -326,6 +328,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	const publicUrl = listenNode.raw("publicUrl") === undefined ? undefined : url(listenNode, "publicUrl", ["http:", "https:"]);
 	listenNode.done();
 	const integrations: IntegrationsConfig = { ...(publicUrl ? { publicUrl } : {}), repos: [], requirements: [] };
+	const notices: string[] = [];
 
 	const db = path(root.str("db"));
 	const policyFile = path(root.str("policyFile", join(import.meta.dirname, "../../config/policy.yaml")));
@@ -391,6 +394,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 				const github = n.optNode("github");
 				const release = n.optNode("release");
 				const { source } = repos[repoId]!;
+				if (release && github?.bool("mergeIsRelease")) fail(github.at("mergeIsRelease"), "和 release 只能写一个：有发布命令的，命令成功才算上线");
 				// 推到 GitHub 和发布都要从本机 source 取已交付的提交
 				if ((github || release) && !source) fail(n.at("source"), "缺失：配了 github 或 release 的仓库必须有本机 source");
 				if (source) integrations.repos.push({
@@ -471,7 +475,10 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 			const release = p.optNode("release");
 			if (release) {
 				const shared = parseRelease(release, env);
-				for (const r of integrations.repos) if (r.tenantId === tenantId && r.project === id) r.release ??= shared;
+				for (const r of integrations.repos) if (r.tenantId === tenantId && r.project === id) {
+					if (r.github?.mergeIsRelease) notices.push(`${r.repo} 写明了 mergeIsRelease，合并就算上线，项目 ${id} 的发布命令不会用在它上面`);
+					else r.release ??= shared;
+				}
 			}
 			integrations.requirements.push(...p.list("requirements", (r, rat) => {
 				const parsed = parseRequirement(new Node(r, rat), { tenantId, project: id }, secret);
@@ -696,11 +703,14 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	// 每次命令都可能等它：没写 fastModel 就不默认开，免得又慢又贵。写 off 关掉，只按策略名单办
 	const off = ["off", false].includes(m?.raw("approvals") as string | boolean);
 	const approvals = off ? undefined : optional("approvals", borrowed?.model ? borrowed : undefined);
+	// 不可逆复核每次送审一次，便宜的模型就够；没写 fastModel 不默认开，写 off 关掉
+	const irreversible = ["off", false].includes(m?.raw("irreversible") as string | boolean) ? undefined : optional("irreversible", borrowed?.model ? borrowed : undefined);
 	const models: ServerConfig["models"] = {
 		verifier: { different, ...(same ? { same: endpoint(same) } : main ? { same: { agent: main.id } } : {}) },
 		...(drafter ? { drafter } : {}),
 		...(attribution ? { attribution } : {}),
 		...(approvals ? { approvals } : {}),
+		...(irreversible ? { irreversible } : {}),
 	};
 	v?.done();
 	m?.done();
@@ -734,12 +744,19 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	}
 	const out = root.optNode("outbound");
 	if (out) {
-		const hosts = out.list("hosts", (item, at) => {
+		const host = (item: unknown, at: string): string => {
 			const text = String(item);
 			return /^[a-z0-9.-]+(:\d{1,5})?$/.test(text) && URL.canParse(`https://${text}`) && new URL(`https://${text}`).host === text ? text : fail(at, "必须是精确的主机名（小写，可带端口，不带协议、路径与通配符）");
-		}, { required: true });
+		};
+		const hosts = out.list("hosts", host, { required: true });
+		const own = out.optNode("tenantHosts");
+		const tenantHosts = own && Object.fromEntries(own.keys().map((id) => {
+			if (!tenants.some((t) => t.id === id)) fail(own.at(id), "没有这个租户");
+			return [id, own.list(id, host)];
+		}));
+		own?.done();
 		const allowPrivate = out.bool("allowPrivate");
-		enterprise.outbound = { hosts, signingKey: secret(out, "signingKeyEnv", 32), ...(allowPrivate === undefined ? {} : { allowPrivate }) };
+		enterprise.outbound = { hosts, ...(tenantHosts ? { tenantHosts } : {}), signingKey: secret(out, "signingKeyEnv", 32), ...(allowPrivate === undefined ? {} : { allowPrivate }) };
 		out.done();
 	}
 
@@ -817,7 +834,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	}
 	root.done();
 
-	return { listen, db, policy, auth, ...(gateway ? { gateway } : {}), ...(agents ? { agents } : {}), executorModel, models, scheduler, tenants, repos, webhooks, schedules, enterprise, integrations, previews, ...(push ? { push } : {}) };
+	return { listen, db, policy, auth, ...(gateway ? { gateway } : {}), ...(agents ? { agents } : {}), executorModel, models, scheduler, tenants, repos, webhooks, schedules, enterprise, integrations, previews, ...(push ? { push } : {}), ...(notices.length ? { notices } : {}) };
 }
 
 export function loadServerConfig(file: string, env: NodeJS.ProcessEnv = process.env): ServerConfig {

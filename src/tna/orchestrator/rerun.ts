@@ -1,4 +1,5 @@
 /** 上下文被纠正后的重跑（技术方案 §5.3）与撤销归属后的撤回。 */
+import { neutralize } from "../memory/compiler.ts";
 import { ERASED } from "../memory/store.ts";
 import { HIDDEN } from "../memory/service.ts";
 import type { Actor, Ctx, ManifestItem, Task, TaskEventBody } from "../types.ts";
@@ -12,6 +13,9 @@ export function restartRun(core: Core, tenantId: string, taskId: string, reason:
 	core.update(tenantId, taskId, (s) => {
 		delete s.activeRun;
 		delete s.heldQuestion;
+		delete s.heldAsk;
+		// 停在验证半路上的：那份提交是旧上下文做的，答复之后不接着验
+		if (core.store.get(core.sys(tenantId), taskId).resumeTo) delete s.submission;
 		s.nextReason = reason;
 		// 重写报告块的提示词不带记忆，留着它等于没纠正
 		if (reason === "context_corrected") delete s.repair;
@@ -21,9 +25,11 @@ export function restartRun(core: Core, tenantId: string, taskId: string, reason:
 
 /** 装过这些条目中任一条的最后一份清单 */
 function holding(core: Core, task: Task, ids: ReadonlySet<string>) {
+	// 让位给更新说法、又没展开过的那行标题没起过作用：定了它退下，手上的事不用重做
+	const held = (i: ManifestItem): boolean => ids.has(i.memoryId) && (!i.pendingSupersededBy || used(i));
 	const items = (manifestId: string) => core.memory.store.getManifest(task.tenantId, manifestId)?.manifest.items ?? [];
-	const id = task.manifests.findLast((m) => items(m).some((i) => ids.has(i.memoryId)));
-	return id === undefined ? undefined : { id, items: items(id).filter((i) => ids.has(i.memoryId)) };
+	const id = task.manifests.findLast((m) => items(m).some(held));
+	return id === undefined ? undefined : { id, items: items(id).filter(held) };
 }
 
 /** 展开读过，或报告里说用过 */
@@ -47,12 +53,12 @@ function influenced(core: Core, task: Task, ids: ReadonlySet<string>, forced: bo
 }
 
 /** 记下错在哪一条，下一次运行的提示词要说清。只存编号，正文彻底删除时不会在这里留一份 */
-export function noteCorrections(core: Core, task: Task, ids: ReadonlySet<string>, source = task, late = false): void {
+export function noteCorrections(core: Core, task: Task, ids: ReadonlySet<string>, source = task, late = false, by?: string): void {
 	const found = holding(core, source, ids);
 	if (!found) return;
 	core.update(task.tenantId, task.id, (s) => {
 		const kept = (s.corrections ?? []).filter((c) => !ids.has(c.memoryId));
-		s.corrections = [...kept, ...found.items.map((i) => ({ memoryId: i.memoryId, manifestId: found.id, ...(late ? { late: true as const } : {}) }))];
+		s.corrections = [...kept, ...found.items.map((i) => ({ memoryId: i.memoryId, manifestId: found.id, ...(late ? { late: true as const } : {}), ...(by === undefined ? {} : { by }) }))];
 	});
 }
 
@@ -73,14 +79,17 @@ export function correctionNotes(core: Core, task: Task, corrections: readonly Co
 			seen.add(next.id);
 			next = core.memory.store.get(reader, next.supersededBy);
 		}
-		const right = next && next.id !== c.memoryId && next.status === "active" ? core.memory.list(reader).find((e) => e.id === next.id)?.content : undefined;
-		const fix = right === undefined ? "不要再照它做（人指出它不适用）" : `不对了，现在以「${clip(right, 500)}」为准`;
-		return [`上下文更正：原来用的「${clip(old, 500)}」${fix}。只改依赖旧说法的地方，其余已经做好的保留，不要从头重做。`];
+		const mine = c.by === undefined ? undefined : core.memory.store.get(reader, c.by);
+		// 提议撤回或被拒了，旧的照旧作数，没有什么要更正
+		if (mine && mine.status !== "proposed" && mine.status !== "active") return [];
+		const right = mine ? mine.content : next && next.id !== c.memoryId && next.status === "active" ? core.memory.list(reader).find((e) => e.id === next.id)?.content : undefined;
+		const fix = right === undefined ? "不要再照它做（人指出它不适用）" : `不对了，现在以「${neutralize(clip(right, 500))}」为准`;
+		return [`上下文更正：原来用的「${neutralize(clip(old, 500))}」${fix}。只改依赖旧说法的地方，其余已经做好的保留，不要从头重做。`];
 	});
 }
 
-/** 返回是否有任务因此重做。from = 人是在这个任务的清单上动手的；only = 只动它。须在事务内调用 */
-export function rerunAffected(core: Core, actor: Actor, tenantId: string, memoryIds: string[], { from, only = false }: { from?: Task; only?: boolean } = {}): boolean {
+/** 返回是否有任务因此重做。from = 人是在这个任务的清单上动手的；only = 只动它；mine = 只动他委派的，改成按这条提议做；own = 只动他委派的，不再照它做。须在事务内调用 */
+export function rerunAffected(core: Core, actor: Actor, tenantId: string, memoryIds: string[], { from, only = false, mine, own = mine !== undefined }: { from?: Task; only?: boolean; mine?: string; own?: boolean } = {}): boolean {
 	const ids = new Set(memoryIds);
 	const ctx = core.sys(tenantId);
 	// 需求自己不执行：在它的清单上动手，算在装过这一条的子任务头上
@@ -90,10 +99,11 @@ export function rerunAffected(core: Core, actor: Actor, tenantId: string, memory
 	for (const listed of tasks) {
 		// 前面的任务可能已经把它（父任务）改了状态
 		const task = core.store.get(ctx, listed.id);
+		if (own && task.ownership.delegator !== actor.id) continue;
 		if (isParent(task) || humanExecuted(task) || !["running", "waiting", "verifying", "in_review", "changes_requested"].includes(task.state) ) continue;
 		const hit = influenced(core, task, ids, forced.has(task.id));
 		if (hit === "no") continue;
-		noteCorrections(core, task, ids, task, hit === "watch");
+		noteCorrections(core, task, ids, task, hit === "watch", mine);
 		if (hit === "watch") continue;
 		switch (task.state) {
 			case "running": case "waiting": case "changes_requested":

@@ -1,6 +1,7 @@
 /** 批量审阅（PRD R-7）：同类任务合成一张卡。共性改动看一次，差异逐个列；有没看过的必看项就单独审。 */
 import { h } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
+import { onPhone } from "../native.js";
 import { batchBlocker, cardFacts, splitCommon, stoppers } from "../review-model.js";
 import { button, checkbox, lazyBlock, riskChip, tag } from "../ui.js";
 import { fileView, loadDiffs } from "./diffview.js";
@@ -57,7 +58,7 @@ function taskSection(ctx, { card }, files, why, result) {
 export const batchView = {
 	async load(ctx, route) {
 		const ids = [...new Set(route.id.split(",").filter(Boolean))].slice(0, 50);
-		const cards = await Promise.all(ids.map((id) => ctx.api.get(`/tasks/${encodeURIComponent(id)}/card`).catch((err) => {
+		const cards = await Promise.all(ids.map((id) => ctx.api.get(ctx.watched(`/tasks/${encodeURIComponent(id)}/card`)).catch((err) => {
 			// 一件看不了不该挡住其余的
 			if (err.status === 404) return undefined;
 			throw err;
@@ -70,7 +71,7 @@ export const batchView = {
 		const loaded = cards.map(({ card }) => ({ card, diffs: loadDiffs(ctx, card) }));
 		const waiting = loaded.flatMap((l) => l.diffs.parts).find((p) => p.res.state !== "ok");
 		const { common, rest } = splitCommon(loaded.map(({ card, diffs }) => ({ taskId: card.taskId, files: diffs.parts.flatMap((p) => p.res.value?.files ?? []) })));
-		const why = (card) => batchBlocker(card, ctx.inspection.list(card));
+		const why = (card) => batchBlocker(card, ctx.inspection.list(card), onPhone());
 		const eligible = cards.filter(({ card }) => !why(card));
 		const picked = eligible.filter(({ card }) => ctx.draft(`batch:pick:${card.taskId}`, true));
 		const busyKey = `batch:${route.id}`;

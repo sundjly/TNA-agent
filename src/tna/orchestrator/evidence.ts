@@ -100,9 +100,9 @@ export async function captureOptions(core: Core, tenantId: string, sessionRef: s
 		if ("markdown" in preview) return { ...option, preview: { kind: "markdown", blob: db.putBlob(tenantId, preview.markdown) } };
 		const kind = PREVIEW_KINDS[extname(preview.file).toLowerCase()];
 		const bytes = kind && await evidence?.readFile(sessionRef, preview.file, MAX_PREVIEW_BYTES).catch(() => undefined);
-		if (!bytes) return option;
+		if (!bytes) return { ...option, previewLost: true };
 		const buf = Buffer.from(bytes);
 		const type = kind === "image" ? MAGIC.find(([, match]) => match(buf))?.[0] : "text/plain; charset=utf-8";
-		return type ? { ...option, preview: { kind, blob: db.putBlob(tenantId, buf, type), path: preview.file } } : option;
+		return type ? { ...option, preview: { kind, blob: db.putBlob(tenantId, buf, type), path: preview.file } } : { ...option, previewLost: true };
 	}));
 }

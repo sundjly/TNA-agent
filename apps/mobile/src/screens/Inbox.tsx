@@ -1,6 +1,7 @@
+import { useIsFocused } from "@react-navigation/native";
 import { useEffect, useState } from "react";
-import { RefreshControl, SectionList, View } from "react-native";
-import { categoryLabel, formatDuration, formatTime } from "../../../../web/tna/model.js";
+import { AppState, RefreshControl, SectionList, View } from "react-native";
+import { categoryLabel, formatDuration, formatTime, needsComputer } from "../../../../web/tna/model.js";
 import { tr, ts } from "../../../../web/tna/i18n.js";
 import type { Snapshot } from "../core/connection.ts";
 import type { InboxItem } from "../core/types.ts";
@@ -18,6 +19,20 @@ export function useMinute(): void {
 	}, []);
 }
 
+/** 这一屏在眼前时告诉服务端：人看到这些提问了。后台刷新和角标不算 */
+export function useViewing(): void {
+	const focused = useIsFocused();
+	const { servers } = useApp();
+	const asked = servers.flatMap((s) => (s.inbox?.items ?? []).flatMap((i) => (i.decision ? [`${i.id}:${i.decision.clearedBy ?? ""}:${s.status}`] : []))).join();
+	useEffect(() => {
+		if (!focused || !asked) return;
+		const tell = () => { if (AppState.currentState === "active") for (const c of store.connections()) void c.viewing(); };
+		tell();
+		const sub = AppState.addEventListener("change", tell);
+		return () => sub.remove();
+	}, [focused, asked]);
+}
+
 export function ItemRow({ snapshot, item, last }: { snapshot: Snapshot; item: InboxItem; last: boolean }) {
 	const theme = useTheme();
 	const titleFirst = item.category === "review" || item.id.startsWith("contract:");
@@ -33,7 +48,7 @@ export function ItemRow({ snapshot, item, last }: { snapshot: Snapshot; item: In
 				</View>
 				<T weight="strong" numberOfLines={3}>{lead}</T>
 				<T size="aux" tone="muted" numberOfLines={2}>{sub}</T>
-				<T size="meta" tone="muted">{[project, tr`已等 ${formatDuration(Date.now() - item.since)}`, (item.points ?? 0) > 0 && tr`关系到 ${item.points} 个需求点`, item.blocking > 0 && tr`阻塞 ${item.blocking} 个任务`].filter(Boolean).join(" · ")}</T>
+				<T size="meta" tone="muted">{[project, tr`已等 ${formatDuration(Date.now() - item.since)}`, (item.points ?? 0) > 0 && tr`关系到 ${item.points} 个需求点`, item.blocking > 0 && tr`阻塞 ${item.blocking} 个任务`, item.category === "review" && item.risk && needsComputer(item.risk) && tr`要到电脑上接受`].filter(Boolean).join(" · ")}</T>
 			</View>
 			<Icon name="next" size={14} color={theme.muted} />
 		</Row>
@@ -52,13 +67,14 @@ export function StatusLine({ snapshot }: { snapshot: Snapshot }) {
 
 export function InboxScreen() {
 	useMinute();
+	useViewing();
 	const theme = useTheme();
 	const { servers } = useApp();
 	const [pulling, setPulling] = useState(false);
 	const several = servers.length > 1;
 	const sections = servers.flatMap((snapshot) => [
 		{ key: snapshot.server.id, title: several ? snapshot.server.name : "", snapshot, data: snapshot.inbox?.items ?? [], first: true },
-		...(snapshot.inbox?.digest.length ? [{ key: `${snapshot.server.id}:digest`, title: tr`定时摘要（${snapshot.inbox.digest.length}）`, snapshot, data: snapshot.inbox.digest, first: false }] : []),
+		...(snapshot.inbox?.digest.length ? [{ key: `${snapshot.server.id}:digest`, title: tr`有 ${snapshot.inbox.digest.length} 件在等你`, snapshot, data: snapshot.inbox.digest, first: false }] : []),
 	]);
 	const refresh = async () => {
 		setPulling(true);

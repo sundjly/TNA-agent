@@ -13,7 +13,8 @@ const listeners = [];
 
 export const currentLang = () => lang;
 export const onLang = (fn) => listeners.push(fn);
-export const resolveLang = (choice, preferred = "") => (choice === "zh" || choice === "en" ? choice : /^zh\b/i.test(preferred) ? "zh" : "en");
+/** 浏览器写 zh-CN，系统的 LANG 写 zh_CN.UTF-8：两种都认 */
+export const resolveLang = (choice, preferred = "") => (choice === "zh" || choice === "en" ? choice : /^zh(?![a-z])/i.test(preferred) ? "zh" : "en");
 export function setLang(next) {
 	if (next === lang) return;
 	lang = next;

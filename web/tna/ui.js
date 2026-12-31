@@ -26,6 +26,11 @@ export const riskChip = (level) => {
 	const r = riskInfo(level);
 	return h("span", { className: `risk risk-${r.tone}` }, r.label);
 };
+/** 来自任务或审阅的，点得到那个任务；其余照写 */
+export const refLink = (ctx, ref) => {
+	const [head, , id] = /^(task|review):([^#]+)/.exec(ref) ?? [];
+	return id ? [button(ctx, ctx.titleOf(id), () => ctx.go({ view: "task", id }), { kind: "link" }), ref.slice(head.length) && ` ${ref.slice(head.length)}`] : ref;
+};
 export const tag = (text, kind = "") => h("span", { className: kind ? `tag ${kind}` : "tag" }, text);
 
 export function field(labelText, control, hint) {

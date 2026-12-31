@@ -242,7 +242,7 @@ it("逃逸缺陷只记在已验收任务上", async (h) => {
 	assert.throws(() => h.app.reportDefect(alice, id, "x"), code("invalid_transition"));
 	h.accept(id);
 	h.app.reportDefect(alice, id, "线上报错");
-	assert.ok(h.db.get("SELECT 1 AS ok FROM tna_orch_outcomes WHERE task_id=? AND outcome='escaped'", id));
+	assert.ok(h.db.get("SELECT 1 AS ok FROM review_outcomes WHERE task_id=? AND outcome='escaped'", id));
 });
 
 const asking = (h: Harness) => {
@@ -425,3 +425,141 @@ it("撤销分发给子任务的补充：用过它的子任务退回，父任务�
 	for (const spec of again) assert.match(spec.prompt, /归错.*已经撤销/);
 	assert.ok(h.types(id).includes("rerun.requested"));
 });
+
+it("撤销、改归属、并入：人确认过的记忆退回待确认并列出来，不删；没确认的撤掉", async (h) => {
+	let n = 0;
+	h.executor.script = async (run) => {
+		run.write("src/a.ts", "a");
+		const k = ++n;
+		return run.complete({ learned: k > 3 ? [] : [{ content: `约定${k}：结算接口超时为${k}秒` }, { content: `猜测${k}：支付回调重试${k}次` }] });
+	};
+	const work = async (text: string) => {
+		const posted = await h.app.postMessage(alice, { text, project: "web" });
+		h.confirm(posted.taskId!, { criteria: [{ text: "看得到效果", check: "human" }] });
+		await h.idle();
+		h.app.memory.confirm(as("olivia"), idOf(`约定${n}`));
+		assert.equal(status(`约定${n}`), "active");
+		return posted;
+	};
+	const status = (word: string) => h.app.memory.list(as("olivia")).find((m) => m.content.startsWith(word))?.status;
+	const idOf = (word: string) => h.app.memory.list(as("olivia")).find((m) => m.content.startsWith(word))!.id;
+
+	const first = await work("改登录文案");
+	const undone = await h.app.undoMessage(alice, first.messageId);
+	assert.deepEqual([status("约定1"), status("猜测1")], ["proposed", "rejected"]);
+	assert.deepEqual(undone.reconfirm, [idOf("约定1")]);
+	assert.match(undone.reason, /^已撤销；.*没人确认过的 1 条记忆一并撤掉；.*1 条记忆退回待确认/);
+	assert.doesNotMatch(JSON.stringify(h.task(first.taskId!).decisions), /结算接口/, "记录里只有编号，没有内容");
+	assert.equal(h.task(first.taskId!).decisions.at(-1)!.rationale, idOf("约定1"));
+
+	const target = await h.delegate("改首页");
+	const second = await work("改页脚");
+	const moved = await h.app.reassignMessage(alice, second.messageId, { taskId: target });
+	assert.deepEqual(moved.reconfirm, [idOf("约定2")]);
+	const third = await work("改侧栏");
+	h.app.mergeTask(alice, third.taskId!, target);
+	assert.deepEqual([status("约定3"), status("猜测3")], ["proposed", "rejected"]);
+	assert.equal(h.task(target).decisions.at(-1)!.rationale, idOf("约定3"));
+	assert.deepEqual(h.app.store.rebuild("t1").mismatched, []);
+});
+
+/** 第一次运行停着的时候补一句，跑完记下一条约定，olivia 确认它 */
+async function learnedTogether(h: Harness, saidAtStart: string, saidLater: string) {
+	const gate = latch();
+	let n = 0;
+	h.executor.script = async (run) => {
+		if (++n === 1) await gate.opened;
+		run.write("src/a.ts", `x${n}`);
+		return run.complete(n === 1 ? { learned: [{ content: "登录服务的超时配置在 config/auth.yaml" }] } : {});
+	};
+	const id = await h.delegate("修复登录超时");
+	h.confirm(id, { criteria: [{ text: "看得到效果", check: "human" }] });
+	const early = await h.app.postMessage(alice, { text: saidAtStart, taskId: id });
+	await h.until(() => h.executor.starts.length === 1);
+	const late = await h.app.postMessage(alice, { text: saidLater, taskId: id });
+	gate.open();
+	await h.idle();
+	const memory = () => h.app.memory.list(as("olivia")).find((m) => m.content.startsWith("登录服务"))!;
+	h.app.memory.confirm(as("olivia"), memory().id);
+	return { id, early, late, memory };
+}
+
+it("撤一句那次运行没带着的话，不牵连它记下的记忆；带着的才退回待确认", async (h) => {
+	const { early, late, memory } = await learnedTogether(h, "登录页也看一下", "顺便把按钮改成蓝色");
+	assert.deepEqual([h.executor.specs[0]!.prompt.includes("登录页也看一下"), h.executor.specs[0]!.prompt.includes("蓝色")], [true, false]);
+	const undone = h.app.undoMessage(alice, late.messageId);
+	assert.deepEqual([(await undone).reconfirm, memory().status], [undefined, "active"]);
+	assert.deepEqual([(await h.app.undoMessage(alice, early.messageId)).reconfirm, memory().status], [[memory().id], "proposed"]);
+});
+
+it("连着撤两句话：人确认过的记忆两次都退回待确认，不会被当成没人确认过而否决", async (h) => {
+	const gate = latch();
+	h.executor.script = async (run) => {
+		await gate.opened;
+		run.write("src/a.ts", "x");
+		return run.complete({ learned: [{ content: "登录服务的超时配置在 config/auth.yaml" }] });
+	};
+	const id = await h.delegate("修复登录超时");
+	const said = [];
+	for (const text of ["登录页也看一下", "按钮改成蓝色"]) said.push(await h.app.postMessage(alice, { text, taskId: id }));
+	await h.idle();
+	h.confirm(id, { criteria: [{ text: "看得到效果", check: "human" }] });
+	gate.open();
+	await h.idle();
+	const memory = () => h.app.memory.list(as("olivia")).find((m) => m.content.startsWith("登录服务"))!;
+	h.app.memory.confirm(as("olivia"), memory().id);
+	for (const { messageId } of said) {
+		const { reconfirm } = await h.app.undoMessage(alice, messageId);
+		assert.deepEqual([reconfirm, memory().status], [[memory().id], "proposed"]);
+	}
+});
+
+it("契约定了之后补一句高风险的话：先问，不直接并进去；并进去的照做，没人答的另建任务", async (h) => {
+	const id = await h.run("改首页文案");
+	const risky = "顺便把生产库的用户表清空";
+	const asked = await h.app.postMessage(alice, { text: risky, taskId: id });
+	assert.equal(asked.action, "ask");
+	assert.deepEqual(asked.options!.map((o) => o.taskId), [id]);
+	assert.match(asked.reason, /验收标准里没有它/);
+	await h.idle();
+	assert.deepEqual([h.task(id).state, h.task(id).comments.length, h.task(id).intent.utteranceRefs.includes(asked.messageId)], ["in_review", 0, false]);
+	const routes = () => h.app.inbox(alice).items.filter((i) => i.id.startsWith("route:"));
+	const { decision } = routes()[0]!;
+	assert.deepEqual([decision!.options.map((o) => o.label), decision!.recommended, decision!.timeout.defaultOption], [["并进「改首页文案」照做", "新任务"], 1, 1]);
+	assert.match(decision!.question, /是高风险的事.*定好的验收标准里没有它/);
+	assert.equal(h.app.inbox(as("bob")).items.filter((i) => i.id.startsWith("route:")).length, 0, "只问说话的人");
+	// 人说并进去：照平常的补充处理，不再问
+	h.app.resolveDecision(alice, id, asked.messageId, 0);
+	assert.deepEqual(h.task(id).comments.map((c) => c.text), [risky]);
+	// 普通的话、任务本来就在说的高风险的事，不问
+	assert.equal((await h.app.postMessage(alice, { text: "标题也大一点", taskId: id })).action, "attached");
+	const danger = await h.run("清空生产库的用户表", {}, { criteria: [{ text: "只剩内部账号", check: "human" }] });
+	assert.equal((await h.app.postMessage(alice, { text: "清空之前告诉我一声", taskId: danger })).action, "attached");
+	assert.equal((await h.app.postMessage(alice, { text: "再给所有客户发一封通知", taskId: danger })).action, "ask");
+	// 没人答：另建任务，等人定验收标准
+	h.clock.at += 61 * 60_000;
+	await h.until(() => routes().length === 0, "超时建任务");
+	await h.idle();
+	const made = h.app.store.list(alice).find((t) => t.intent.goal === "再给所有客户发一封通知")!;
+	assert.deepEqual([made.state, made.contractConfirmed], ["clarifying", false]);
+});
+
+it("运行中补的高风险的话也先问；当天问够了就另建任务，不并进去", async (h) => {
+	const gate = latch();
+	h.executor.script = async (run) => { await gate.opened; run.write("src/a.ts", "x"); return run.complete({}); };
+	const id = await h.delegate("改首页文案");
+	h.confirm(id);
+	await h.until(() => h.executor.starts.length === 1);
+	h.route = async (_text, _actor, tasks) => ({ action: "attach", taskId: tasks.find((t) => t.id === id)!.id, confidence: 1, reason: "在说它" });
+	assert.equal((await h.app.postMessage(alice, { text: "顺便把生产库的用户表清空" })).action, "ask", "系统自己判断归到它的也一样");
+	const second = await h.app.postMessage(alice, { text: "再给供应商转账", taskId: id });
+	assert.equal(second.action, "created");
+	assert.match(second.reason, /今天已经问得够多了/);
+	const kept = h.db.all<{ data: string }>("SELECT data FROM tna_orch_messages").map((r) => JSON.parse(r.data) as { text: string; guess?: object }).filter((r) => /用户表|转账/.test(r.text));
+	assert.deepEqual(kept.map((r) => r.guess), [undefined, undefined], "不算归错");
+	assert.notEqual(second.taskId, id);
+	gate.open();
+	await h.idle();
+	assert.equal(h.task(id).runs, 1, "没有带着它们再跑一轮");
+	assert.equal(h.task(second.taskId!).state, "clarifying");
+}, { askLimit: 1 });

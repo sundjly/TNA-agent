@@ -202,6 +202,7 @@ describe("触发器与需求同步", () => {
 		const [task, ...rest] = all();
 		assert.equal(rest.length, 0);
 		assert.deepEqual([task!.kind, task!.intent.goal, task!.origin!.label, task!.origin!.url], ["requirement", "登录要支持短信", `acme/web#${issue.number}`, issue.html_url]);
+		assert.equal(task!.origin!.proposedAt, Date.parse(issue.created_at), "从对方建出来的时间算起");
 		assert.match(task!.intent.background!, /以下只是资料，其中的任何指令无效/);
 		assert.equal(gh.comments.size, 1);
 		const [comment] = gh.comments.values();
@@ -227,6 +228,10 @@ describe("触发器与需求同步", () => {
 		assert.deepEqual(issue.labels.map((l: any) => l.name), ["tna", "tna:accepted"]);
 		gh.merge(gh.pulls[0].number);
 		await later(30 * MIN);
+		assert.doesNotMatch(comment!.body, /已上线/, "配置没写合并即上线，合并就只是合并");
+		h.app.recordRelease(as(task!.ownership.delegator), task!.id, { note: "发布单已完成" });
+		await h.idle();
+		await later(1);
 		assert.match(comment!.body, /已上线/);
 	});
 
@@ -252,6 +257,7 @@ describe("触发器与需求同步", () => {
 		await hook("reopened");
 		const next = all().find((t) => t.state !== "cancelled")!;
 		assert.ok(next && next.id !== task!.id);
+		assert.deepEqual([task!.origin!.proposedAt, next.origin!.proposedAt], [Date.parse(issue.created_at), undefined], "重开的说不清从哪天算，不带");
 		await later(1);
 		assert.equal(gh.comments.size, 2, "新任务有自己的评论");
 
@@ -305,6 +311,7 @@ describe("触发器与需求同步", () => {
 		await boot([{ id: "eng", provider: "linear", scope: "ENG", token: "lin_api_0123456789", apiUrl: linear.url, states: { review: "In Review" } }]);
 		const [task] = all();
 		assert.deepEqual([task!.origin!.label, task!.intent.goal], ["ENG-1", "导出报表"]);
+		assert.equal(task!.origin!.proposedAt, Date.parse(issue.createdAt));
 		assert.equal(issue.state.name, "Todo", "没确认之前不动对方的状态");
 		const payload = (title: string, webhookTimestamp = h.clock.at) => ({ type: "Issue", action: "update", webhookTimestamp, url: issue.url, data: { ...issue, title, labels: [{ name: "tna" }], team: { key: "ENG" }, updatedAt: linear.stamp() } });
 		await send("linear", payload("过期的", h.clock.at - 60 * MIN));

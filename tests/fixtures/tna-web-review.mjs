@@ -119,7 +119,7 @@ function tasks(db, now) {
 	db.tasks.set("t-mock", {
 		...structuredClone(waiting), id: "t-mock", title: "选登录验证的样式", createdAt: now - 60 * MIN, waitingOn: { ...waiting.waitingOn, reason: "等你选样式", decisionId: "d-2" },
 		decisionRequests: [{
-			id: "d-2", taskId: "t-mock", kind: "choice", question: "登录验证用哪种样式？", recommended: 0, timeout: { afterMin: 120, defaultOption: 0 }, createdAt: now - 5 * MIN, status: "open",
+			id: "d-2", taskId: "t-mock", kind: "choice", question: "登录验证用哪种样式？", recommended: 0, timeout: { afterMin: 120, defaultOption: 0 }, createdAt: now - 5 * MIN, clearedBy: "reviewer", shownAt: now - 5 * MIN, status: "open",
 			options: [
 				{ label: "嵌在表单里的滑块", consequence: "改动最小，手机上也够用", preview: { kind: "image", blob: "opt-image", path: "mocks/a.png" } },
 				{ label: "图形验证码", consequence: "不用新脚本，老人不好认", preview: { kind: "markdown", blob: "opt-md" } },

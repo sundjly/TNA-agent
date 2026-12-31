@@ -74,6 +74,10 @@ models:
     baseUrl: http://127.0.0.1:8080/v1
     tokenEnv: TNA_MODEL_TOKEN
     model: default
+  irreversible:            # 可省：送审时再看一遍有没有不可逆动作，便宜的小模型就够；省略时只靠规则认
+    baseUrl: http://127.0.0.1:8080/v1
+    tokenEnv: TNA_MODEL_TOKEN
+    model: reviewer
   verifier:
     different:             # 必填，且模型必须与 executor 不同
       baseUrl: http://127.0.0.1:8080/v1
@@ -123,6 +127,7 @@ tenants:
             #   - { id: p99, label: 接口延迟, command: node bench.mjs, parse: { regex: "p99 ([\\d.]+)" }, unit: ms, better: lower, tolerancePct: 10 }
             # 验收后把同一个提交再推到 GitHub 并开 PR；要先有上面的 source
             # github: { repo: acme/web-shop, tokenEnv: TNA_GITHUB_TOKEN }   # 可加 base: main；企业版加 apiUrl: https://ghe.example/api/v3
+            # 合并到目标分支就会自动部署的，加 mergeIsRelease: true，合并才算上线；不写就由人登记。和 release 只能写一个
             # 发布：检查通过后等人两次确认才执行，永不自动。写在项目上则对所有仓库生效
             # release:
             #   label: 正式环境
@@ -174,6 +179,7 @@ tenants:
 
 # 出站 webhook：订阅由管理员在界面上建，这里限定能发到哪些主机。只支持 https，不走代理。
 # outbound:
-#   hosts: [hooks.example.com]
+#   hosts: [hooks.example.com]        # 所有租户都能用，各租户的管理员都看得到
+#   tenantHosts: { acme: [hooks.acme.example] }   # 可省：只给某个租户用的
 #   signingKeyEnv: TNA_OUTBOUND_KEY   # 至少 32 个字符；换掉它，所有订阅的签名密钥都会变
 #   allowPrivate: false               # 收方在内网时才打开

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, describe, test } from "node:test";
+import { placed, traffic } from "./fixtures/web-placed.ts";
 
 let chromium: any;
 try {
@@ -121,6 +122,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 	test("主流程：登录、收件箱、决策、委派、契约、审阅、R3、清单", async () => {
 		const s = await open({ login: false, allow: [401] });
 		const { page, fx } = s;
+		await page.locator("#login-form", { hasText: "tna link" }).waitFor();
 		await page.fill("#token", fx.token);
 		await page.fill("#actor", "lin");
 		await page.click("#login-form button");
@@ -151,7 +153,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator(".delegate-result", { hasText: "新建了任务" }).waitFor();
 
 		await go(page, "#/contract/t-contract");
-		assert.ok((await page.locator(".questions").boundingBox()).y < (await page.locator(".criteria-edit").boundingBox()).y, "待澄清问题排在最前");
+		assert.ok((await placed(page.locator(".questions"))).y < (await placed(page.locator(".criteria-edit"))).y, "待澄清问题排在最前");
 		assert.equal(await page.locator(".criterion-edit code").first().isVisible(), false);
 		await page.locator(".criterion-edit textarea").first().fill("导出金额与订单一致");
 		await page.getByLabel("新的验收标准").fill("导出有审计记录");
@@ -298,6 +300,12 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 
 		await go(page, "#/cockpit");
 		assert.match(await page.locator("table").innerText(), /暂无数据/);
+		const gaps = await page.locator(".notice.warn").allInnerTexts();
+		assert.match(gaps[0]!, /账户体系 开着自动验收，但定期校准被关掉了：/, "授权页要醒目写明");
+		assert.match(gaps[1]!, /开放平台 开着自动验收，但定期校准 120 天才一次，定期校准不包括审阅的人：/);
+		assert.match(await page.locator(".grant", { hasText: "doc-fix" }).innerText(), /依据不足 看过之后原样接受的只有 7 次，不到 20 次/);
+		assert.equal(await page.locator(".grant", { hasText: "依据不足" }).count(), 1);
+		assert.match(await page.locator(".cockpit").innerText(), /另有 2 件抽中了但没人真的看成/);
 		assert.match(await page.locator('[data-id="pr-1"] .payload').innerText(), /npm run test:flags -- --strict/);
 		await page.locator('[data-id="pr-1"]').getByRole("button", { name: "确认生效" }).click();
 		await until(() => fx.db.proposals[0].status === "confirmed", "提议确认");
@@ -306,6 +314,62 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.getByRole("button", { name: "确定回滚" }).click();
 		await until(() => fx.db.grants[0].status === "revoked", "回滚");
 
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("系统代选的决定单独成块，不和人作的混在一起；手机上 R3 的第一条具体原因在第一屏", async () => {
+		const s = await open({ hash: "#/review/t-auth", viewport: { width: 390, height: 844 } });
+		const { page } = s;
+		const block = page.locator(".stood-in");
+		await block.waitFor();
+		assert.match(await block.innerText(), /没人答，系统按 agent 的推荐继续；不代表人批准[\s\S]*失败提示放在哪 → 放在按钮下面/);
+		await page.locator(`[data-block="risk"] .block-head`).click();
+		await page.locator(`[data-block="risk"] .block-body`).waitFor();
+		const people = await page.locator('[data-block="risk"]').innerText();
+		assert.match(people, /指纹缺失时怎么办 → 拒绝登录（lin）/);
+		assert.doesNotMatch(people, /失败提示放在哪/);
+		assert.equal(await page.locator(".verdict", { hasText: "R3：" }).count(), 0, "不是 R3 的不写");
+		await go(page, "#/review/t-purge");
+		const why = page.locator(".verdict .phone-only");
+		const box = await placed(why);
+		assert.match(box.text, /^R3：接受后会在生产库删除约 120 万行记录/);
+		assert.ok(box.y + box.height < 844 && box.x + box.width <= 390, JSON.stringify(box));
+		await page.setViewportSize({ width: 1280, height: 800 });
+		assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll(".verdict .phone-only")].map((el) => el.getClientRects().length)), [0], "宽屏右边就有风险块，不重复写");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("审阅页先后：结论、契约、变更、风险与未验证、自陈、操作；未验证项数在第一屏，和对勾一样大", async () => {
+		const s = await open({ hash: "#/review/t-auth", viewport: { width: 390, height: 844 } });
+		const { page, fx } = s;
+		await page.locator('[data-block="notes"]').waitFor();
+		const seen: { name: string; top: number; fixed: boolean }[] = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("#view .verdict, #view [data-block], #view .action-bar")].map((el) => ({ name: el.dataset.block ?? el.classList[0]!, top: el.getBoundingClientRect().top, fixed: el.classList.contains("action-bar") })));
+		assert.deepEqual(seen.map((b) => b.name), ["verdict", "criteria", "changes", "risk", "unverified", "verifier", "notes", "action-bar"]);
+		const flow = seen.filter((b) => !b.fixed).map((b) => b.top);
+		assert.deepEqual(flow, [...flow].sort((a, b) => a - b), "窄屏看到的先后和文档一致");
+		const chips = await page.locator(".verdict .fact").evaluateAll((els: HTMLElement[]) => els.map((el) => {
+			const { fontSize, fontWeight } = getComputedStyle(el);
+			const box = el.getBoundingClientRect();
+			return { text: el.textContent, size: `${fontSize}/${fontWeight}/${Math.round(box.height)}`, bottom: box.bottom, ok: el.classList.contains("fact-ok") };
+		}));
+		const gap = chips.find((c: any) => /2 项未验证/.test(c.text))!;
+		assert.ok(gap.bottom < 844 / 2, "不用滚动就看得到");
+		assert.equal(gap.size, chips.find((c: any) => c.ok)!.size);
+		// 已经不等人审了，也要看得见还有几项没验证过
+		fx.touch("t-auth", (t: any) => { t.state = "running"; t.ball = "agent"; });
+		await page.locator(".verdict .fact").first().waitFor();
+		await until(async () => (await page.locator(".verdict .fact").allInnerTexts()).join().endsWith("2 项未验证"), "只剩未验证项数");
+		await s.close();
+	});
+
+	test("到了打断上限：只有 R3 留在上面，其余进摘要并写明有几件在等", async () => {
+		const s = await open();
+		const { page, fx } = s;
+		fx.db.interruptsToday = 8;
+		await s.reload();
+		assert.match(await page.locator("details.digest summary").innerText(), /有 8 件在等你\s*其中 1 件有别的任务在等/);
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});
@@ -330,14 +394,15 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		let lost = false;
 		fx.hooks.fail = (e: any) => (!lost && e.path.endsWith("/accept") ? ((lost = true), "after") : undefined);
 		await until(async () => !(await acceptButton(page).isDisabled()), "可接受");
-		// 服务端已执行但没发事件给本页之前就重试
-		fx.hooks.delay = async (e: any) => {
-			if (e.path.endsWith("/card")) await new Promise((r) => setTimeout(r, 600));
-		};
+		// 服务端已执行，本页还没读到新内容就重试：新内容扣到重试发出为止
+		let read = () => {};
+		const unread = new Promise<void>((r) => (read = r));
+		fx.hooks.delay = (e: any) => (e.path.endsWith("/card") ? unread : undefined);
 		await acceptButton(page).click();
 		await page.locator(".flash.bad").waitFor();
-		// 点之前事件可能已经到了，按钮随之换掉：那就不用重试
-		if ((await acceptButton(page).count()) > 0 && !(await acceptButton(page).isDisabled())) await acceptButton(page).click({ timeout: 1500 }).catch(() => {});
+		await acceptButton(page).click();
+		await until(() => writes(fx, "t-purge/accept").length === 2, "重试发出");
+		read();
 		await page.locator(".second-step").waitFor();
 		assert.equal(fx.db.tasks.get("t-purge").reviewConfirmations.length, 1);
 		assert.equal(state(fx, "t-purge"), "in_review");
@@ -352,6 +417,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		// 掐断事件流时 Chromium 自己会记一条网络错误
 		const s = await open({ hash: "#/review/t-auth", allowNetwork: "ERR_INCOMPLETE_CHUNKED_ENCODING" });
 		const { page, fx } = s;
+		const net = traffic(page);
 		await page.locator('#conn[data-status="live"]').waitFor();
 		await expand(page, "unverified");
 		fx.touch("t-auth", (t: any) => t.risk.unverified.push("后台新增的缺口"));
@@ -372,8 +438,9 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.evaluate(() => (location.hash = "#/review/t-purge"));
 		await until(() => release, "慢请求发出");
 		await go(page, "#/review/t-bug1");
+		const late = net.response(/\/t-purge\/card$/);
 		release!();
-		await page.waitForTimeout(150);
+		await late;
 		assert.match(await page.locator("#view h1").innerText(), /商城站重复提交/);
 
 		assert.deepEqual(s.problems, []);
@@ -410,9 +477,58 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("留过话的提问：写明不会自动处理，可以让它按留言重新来；侧栏读收件箱不算看过", async () => {
+		const s = await open();
+		const { page, fx } = s;
+		const net = traffic(page);
+		const reads: string[] = [];
+		page.on("request", (r: any) => { if (new URL(r.url()).pathname.endsWith("/api/v1/inbox")) reads.push(new URL(r.url()).search); });
+		fx.touch("t-decide", (t: any) => Object.assign(t.decisionRequests[0], { id: "decision_1", replied: { by: "lin", at: Date.now() } }));
+		const row = page.locator('li[data-id="decision:t-decide:decision_1"]');
+		await row.waitFor();
+		assert.match(await row.innerText(), /你留了话，请点一个选项，或让它按你的话重新来/);
+		assert.match(await row.innerText(), /有人留了话，不会自动处理/);
+		assert.doesNotMatch(await row.innerText(), /不回应，按/);
+		// 打开时那次读的结果里可能已经有它了；改动引起的重读一定会来
+		await until(() => reads.length > 0, "改动之后重读");
+		assert.ok(reads.every((q) => q === "?viewing=1"), JSON.stringify(reads));
+		await go(page, "#/task/t-auth");
+		reads.length = 0;
+		fx.touch("t-login", () => {});
+		await until(() => reads.length > 0, "侧栏重读");
+		assert.deepEqual([...new Set(reads)], [""], "侧栏的角标不算看过");
+		await go(page, "#/inbox");
+		await row.waitFor();
+		reads.length = 0;
+		await page.evaluate(() => { Object.defineProperty(document, "hasFocus", { value: () => false, configurable: true }); });
+		fx.touch("t-login", () => {});
+		await until(() => reads.length > 0, "后台重读");
+		assert.deepEqual([...new Set(reads)], [""], "人不在看，自己重读的不算");
+		await page.evaluate(() => { delete (document as any).hasFocus; window.dispatchEvent(new Event("focus")); });
+		await until(() => reads.some((q) => q === "?viewing=1"), "回到眼前再读一次");
+		// 不在眼前时发出的那次还没读完，人就回来了
+		await net.quiet();
+		let free = () => {};
+		const gate = new Promise<void>((r) => (free = r));
+		await page.route(/\/inbox$/, async (route: any) => { await gate; await route.continue(); });
+		await page.evaluate(() => { Object.defineProperty(document, "hasFocus", { value: () => false, configurable: true }); });
+		reads.length = 0;
+		fx.touch("t-login", () => {});
+		await until(() => reads.length > 0, "后台又读一次");
+		await page.evaluate(() => { delete (document as any).hasFocus; window.dispatchEvent(new Event("focus")); });
+		free();
+		await until(() => reads.some((q) => q === "?viewing=1"), "读到一半回来的也补读");
+		await row.getByText("按留言重新来", { exact: true }).click();
+		await until(() => state(fx, "t-decide") === "running", "按留言重来");
+		assert.deepEqual(writes(fx, "/follow").map((e: any) => e.path), ["/decisions/t-decide/decision_1/follow"]);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("数字键只选中决策选项，回车才生效；过程步骤点开才看", async () => {
 		const s = await open({ hash: "#/task/t-decide" });
 		const { page, fx } = s;
+		const net = traffic(page);
 		const options = page.locator(".ask-dock .btn.option");
 		await options.first().waitFor();
 		const steps = page.locator(".steps-head").first();
@@ -423,7 +539,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator("#view").focus();
 		await page.keyboard.press("2");
 		assert.equal(await options.nth(1).evaluate((el: Element) => el === document.activeElement), true);
-		await page.waitForTimeout(100);
+		await net.quiet();
 		assert.equal(writes(fx, "/decide").length + writes(fx, "/decisions").length, 0);
 		assert.equal(state(fx, "t-decide"), "waiting", "只按数字不算决定");
 		await page.keyboard.press("Enter");
@@ -474,9 +590,47 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("失败报告、取消后逐条处理、关注、交还给 agent", async () => {
+		const s = await open({ hash: "#/task/t-failed" });
+		const { page, fx } = s;
+		const view = page.locator("#view");
+		await view.getByText("跑了 2 次，花了 $0.42").waitFor();
+		await view.getByText("看过原因再重试").waitFor();
+		await view.getByText("之前试过、没通过的").click();
+		await view.getByText("@corp/sign 404").waitFor();
+
+		await go(page, "#/task/t-stopped");
+		await view.getByText("先确认定时任务里没有引用").waitFor();
+		await view.getByText("说不清做没做成").waitFor();
+		await view.getByRole("button", { name: "已经收拾了：git push origin tna/t-stopped" }).click();
+		await until(() => writes(fx, "/leftovers/lo1").length === 1, "处理一条");
+		assert.deepEqual(writes(fx, "/leftovers/lo1")[0].body, { outcome: "undone" });
+		await view.getByText(/已经收拾了（lin/).waitFor();
+
+		await go(page, "#/task/t-running");
+		await view.getByRole("button", { name: "请人关注" }).click();
+		await view.locator('[data-key="task:t-running:watch:who"]').fill("mei");
+		await view.getByRole("button", { name: "确定请人关注" }).click();
+		await until(() => writes(fx, "/watch").length === 1, "请人关注");
+		await view.getByRole("button", { name: "mei 不再关注" }).click();
+		await until(() => writes(fx, "/unwatch").length === 1, "不再关注");
+		assert.deepEqual([writes(fx, "/watch")[0].body, writes(fx, "/unwatch")[0].body], [{ who: "mei" }, { who: "mei" }]);
+
+		await view.getByRole("button", { name: "接管", exact: true }).click();
+		await view.locator('[data-key="task:t-running:handback"]').click();
+		await view.locator('[data-key="task:t-running:handback:note"]').fill("还差示例");
+		await view.getByRole("button", { name: "确定交还给 Agent" }).click();
+		await until(() => writes(fx, "/handback").length === 1, "交还");
+		assert.deepEqual(writes(fx, "/handback")[0].body, { note: "还差示例" });
+		await view.getByRole("button", { name: "接管", exact: true }).waitFor();
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("手机：无横向滚动、点按区域足够大、决策与 R3 审阅可完成", async () => {
 		const s = await open({ viewport: { width: 390, height: 844 } });
 		const { page, fx } = s;
+		const net = traffic(page);
 		await page.locator(".item-row").first().waitFor();
 		assert.equal(await overflow(page), 0);
 		assert.deepEqual(await smallTargets(page), []);
@@ -485,33 +639,46 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.deepEqual(await smallTargets(page), [], "抽屉里的点按区域");
 		await page.locator(".scrim").tap({ position: { x: 370, y: 400 } });
 		await until(async () => !(await page.locator("#side").isVisible()), "点外面收起抽屉");
-		// 事件流接通后会重读一次并重绘；点按落在重绘当中会丢，等它过去
+		// 事件流接通后会重读一次并重绘，等它过去
 		await until(() => fx.log.filter((e: any) => e.path === "/inbox").length >= 2, "接通后的重读");
-		await page.waitForTimeout(100);
+		await net.quiet();
+		assert.equal(await page.locator('li[data-id="decision:t-decide:d-1"] .keys').isVisible(), false, "没有键盘就不提按数字键");
 		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().tap();
 		await until(() => state(fx, "t-decide") === "running", "手机决策");
 
 		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-login", "#/trace/t-auth", "#/observe", "#/metrics", "#/admin/members", "#/admin/tokens", "#/admin/baselines", "#/admin/billing", "#/admin/webhooks", "#/admin/audit", "#/integrations", "#/task/t-ship", "#/task/t-ci", "#/review/t-login", "#/review/t-auth"]) {
 			await go(page, hash);
 			assert.equal(await overflow(page), 0, hash);
+			if (hash === "#/cockpit") {
+				const cells = await page.locator("#view .table-wrap td").evaluateAll((all: HTMLElement[]) => all.map((c) => {
+					const range = document.createRange();
+					range.selectNodeContents(c);
+					return { text: c.innerText, lines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size };
+				}));
+				assert.ok(cells.length > 0);
+				assert.deepEqual(cells.filter((c: any) => c.lines > 1), [], "指标表的列被挤成一字一行");
+			}
 			if (/trace|observe|integrations|metrics|admin/.test(hash)) assert.deepEqual(await smallTargets(page), [], hash);
 		}
 		assert.deepEqual(await smallTargets(page), []);
 
+		// R3 看得全、能要求修改，就是不能在手机上接受；电脑上做过第一次确认的也一样
 		await go(page, "#/review/t-purge");
-		assert.equal(await acceptButton(page).isDisabled(), true);
+		await page.locator(".on-computer", { hasText: "风险较高，请到电脑上看过再接受" }).waitFor();
 		assert.equal(await page.locator(".block-changes .line").count(), 0);
 		await expand(page, "risk");
 		await expand(page, "changes");
-		await until(async () => !(await acceptButton(page).isDisabled()), "手机第一步");
 		assert.deepEqual(await smallTargets(page), []);
-		await acceptButton(page).tap();
-		await page.locator(".second-step input").check();
-		const final = page.getByRole("button", { name: "确认并验收" });
-		await until(async () => !(await final.isDisabled()), "手机第二步");
+		assert.equal(await acceptButton(page).count(), 0);
+		fx.touch("t-purge", (t: any) => (t.reviewConfirmations = ["zhao"]));
+		await page.locator(".on-computer", { hasText: "已确认过一次" }).waitFor();
+		assert.equal(await page.locator(".second-step").count(), 0);
 		assert.equal(await overflow(page), 0);
-		await final.tap();
-		await until(() => state(fx, "t-purge") === "accepted", "手机 R3");
+		await page.locator('[data-key="do-changes"]').tap();
+		await page.locator(".panel textarea").fill("先备份再删");
+		await page.getByRole("button", { name: "提交修改要求" }).tap();
+		await until(() => writes(fx, "t-purge/request-changes").length === 1, "手机上要求修改");
+		assert.equal(writes(fx, "/accept").length, 0);
 
 		assert.deepEqual(s.problems, []);
 		await s.close();
@@ -521,7 +688,8 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		const s = await open({ fixture: { mode: "production", token: "corp-jwt" }, login: false, allow: [401] });
 		const { page, fx } = s;
 		const signIn = async () => {
-			await page.locator("#login details").evaluate((el: HTMLDetailsElement) => (el.open = true));
+			// 企业登录的站点：共享令牌那一组不出现，凭证的输入框直接可用
+			await page.locator("#login-form").waitFor({ state: "hidden" });
 			await page.fill("#credential", "corp-jwt");
 			await page.click("#credential-form button");
 			await page.locator(".item-row").first().waitFor();
@@ -549,6 +717,40 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});
+
+	for (const old of [false, true]) for (const late of [false, true]) {
+		test(`登录失效、页面还没重载时地址又变了（${late ? "重载已经开始" : "重载之前"}${old ? "，没有 Navigation API 的浏览器" : ""}）：原因照样说`, async () => {
+			const s = await open({ allow: [401] });
+			const { page } = s;
+			await page.evaluate(([old, late]: readonly [boolean, boolean]) => {
+				if (old) Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
+				const real = history.replaceState;
+				history.replaceState = function (state: any, title: string, url?: any) {
+					real.call(this, state, title, url);
+					if (!state?.lang) return;
+					history.replaceState = real;
+					// 重载是异步的，点链接、按后退正好落在这中间
+					const click = () => {
+						location.hash = "#/memory";
+						// 页面马上要没了，只有这里记得住：证明地址确实在这中间变过
+						sessionStorage.setItem("test-moved", location.hash);
+					};
+					if (late) queueMicrotask(click);
+					else click();
+				};
+			}, [old, late] as const);
+			// 先埋好再清：后台请求可能先一步收到 401
+			await page.context().clearCookies();
+			await page.evaluate(() => void (location.hash = "#/cockpit")).catch((err: unknown) => assert.match(String(err), /navigation/));
+			await page.locator("#login-error", { hasText: "登录已失效" }).waitFor();
+			assert.deepEqual(await page.evaluate(() => [{ ...sessionStorage }, window.name, location.hash]), [{ "test-moved": "#/memory" }, "", ""], "看过就不留，也不落在上一个人点的页上");
+			await page.reload();
+			await page.locator("#login").waitFor();
+			assert.equal(await page.locator("#login-error").textContent(), "", "再刷新就不说了");
+			assert.deepEqual(s.problems, []);
+			await s.close();
+		});
+	}
 
 	test("启动链接：直接进来，地址里不留令牌，刷新不用重登；换人的链接换成那个人", async () => {
 		const s = await open({ login: false, hash: `#login=demo-token&actor=${encodeURIComponent("王小明")}` });
@@ -581,6 +783,8 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.match(text, /3\/3 已完成/);
 		assert.match(text, /指标/);
 		assert.doesNotMatch(text, /自主授权|待确认的提议|读取失败/);
+		assert.match(text, /近 30 天自动验收 6 件，抽检 2 件：1 件通过，1 件没通过/);
+		assert.match(text, /预算消耗[\s\S]*(?:费用|时间)用掉 \d+%/);
 		await page.getByRole("button", { name: "多个站点登录页接入新验证码组件" }).click();
 		await page.locator('#view[data-view="task"] h2', { hasText: "子任务" }).waitFor();
 		assert.match(await page.locator("#view").innerText(), /3\/3 已完成/);
@@ -751,6 +955,65 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("没接发布的：任务页写明还没见到上线；登记要写怎么知道的，登记之后就是已上线", async () => {
+		const s = await open({ hash: "#/task/t-auto" });
+		const { page, fx } = s;
+		const facts = page.locator(".facts-col");
+		await facts.getByText("还没见到上线").waitFor();
+		await facts.locator("summary", { hasText: "登记上线" }).click();
+		await facts.getByRole("button", { name: "登记" }).click();
+		await page.getByText("请填写：怎么知道上线了").waitFor();
+		assert.equal(fx.db.tasks.get("t-auto").releasedAt, undefined);
+		await facts.getByLabel("怎么知道上线了").fill("发布单 42 已完成");
+		await facts.getByLabel("上线时间").fill("2026-01-02T10:30");
+		await facts.getByRole("button", { name: "登记" }).click();
+		await facts.getByText("已上线").waitFor();
+		assert.equal(fx.db.tasks.get("t-auto").releasedAt, await page.evaluate(() => new Date("2026-01-02T10:30").getTime()));
+		assert.match(await page.locator("#view").innerText(), /登记 account 已上线：发布单 42 已完成/);
+		assert.equal(await facts.locator("summary", { hasText: "登记上线" }).count(), 0);
+		// 填错了有地方改
+		await facts.locator("summary", { hasText: "改上线时间" }).click();
+		await facts.getByText("只能往后改").waitFor();
+		await facts.getByLabel("怎么知道上线了").fill("日期看错了");
+		await facts.getByLabel("上线时间").fill("2026-01-03T10:30");
+		await facts.getByRole("button", { name: "登记" }).click();
+		await page.locator("#view", { hasText: "登记 account 已上线：日期看错了" }).waitFor();
+		assert.equal(fx.db.tasks.get("t-auto").releasedAt, await page.evaluate(() => new Date("2026-01-03T10:30").getTime()));
+		// 升级前按合并记下的：不说已上线，请人登记
+		delete fx.db.tasks.get("t-auto").releasedHow;
+		await page.reload();
+		await facts.getByText("只知道合并过，合并不等于上线").waitFor();
+		assert.equal(await facts.getByText("已上线").count(), 0);
+		await facts.locator("summary", { hasText: "登记上线" }).waitFor();
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("还差哪个仓库没上线写在任务页；有 PR 关掉了没合并的，勾选确认才能登记，记进时间线", async () => {
+		const s = await open({ hash: "#/task/t-auto" });
+		const { page, fx } = s;
+		const auto = fx.db.tasks.get("t-auto");
+		auto.pullRequests = [{ repo: "web-help", number: 7, url: "https://github.example/acme/web-help/pull/7", state: "closed", head: "33" }];
+		fx.db.unreleased.set("t-auto", [{ repo: "web-help", why: "closed" }, { repo: "web-shop", why: "unset" }]);
+		await page.reload();
+		const facts = page.locator(".facts-col");
+		await facts.getByText("还差 web-help：PR 关掉了，没有合并").waitFor();
+		await facts.getByText("还差 web-shop：没配发布，也没写明合并即上线").waitFor();
+		await facts.locator("summary", { hasText: "登记上线" }).click();
+		await facts.getByText("PR #7（web-help）关掉了，没有合并。").waitFor();
+		await facts.getByLabel("怎么知道上线了").fill("手工拷过去的");
+		await facts.getByRole("button", { name: "登记" }).click();
+		await page.getByText("先勾选确认").waitFor();
+		assert.equal(auto.releasedAt, undefined);
+		await facts.getByLabel("我核对过，改动是从别的途径上线的").check();
+		await facts.getByRole("button", { name: "登记" }).click();
+		await facts.getByText("已上线").waitFor();
+		await page.locator("#view", { hasText: "确认过 PR #7 关掉了没有合并" }).waitFor();
+		assert.equal(await facts.getByText("还差").count(), 0);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("集成页：连接状态、错误与没同步成的任务；负责人能立即重试", async () => {
 		const s = await open({ hash: "#/integrations" });
 		const { page, fx } = s;
@@ -838,11 +1101,11 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		const { page, fx } = s;
 		const rows = page.locator(".criterion-edit");
 		await rows.first().waitFor();
-		for (let i = 0; i < 3; i++) assert.ok((await rows.nth(i).boundingBox()).height < 60, `第 ${i + 1} 条应是一行`);
+		for (let i = 0; i < 3; i++) assert.ok((await placed(rows.nth(i))).height < 60, `第 ${i + 1} 条应是一行`);
 		const box = rows.first().locator("textarea");
-		const before = (await box.boundingBox()).height;
+		const before = (await placed(box)).height;
 		await box.fill("很长的验收标准".repeat(30));
-		assert.ok((await box.boundingBox()).height > before, "写长了就长高");
+		assert.ok((await placed(box)).height > before, "写长了就长高");
 
 		const scope = page.locator(".scope");
 		await page.locator('.subtasks-edit li', { has: page.getByLabel("子任务 api 的目标") }).getByRole("button", { name: "不做" }).click();
@@ -899,6 +1162,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 	test("聚合卡：相同改动只看一次，文件头写明仓库和子任务；自己操作后不提示内容更新", async () => {
 		const s = await open({ hash: "#/review/t-login" });
 		const { page, fx } = s;
+		const net = traffic(page);
 		const shared = page.locator(".file", { has: page.locator(".path", { hasText: "src/captcha.js" }) });
 		await shared.first().waitFor();
 		assert.equal(await shared.count(), 1);
@@ -913,7 +1177,10 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		fx.hooks.afterChanges = (t: any) => (t.risk = { ...(t.risk ?? {}), level: "R2", reasons: ["返工中"], sensitiveSurfaces: [], irreversible: [], unverified: ["返工中"], novelty: [], engineVersion: "r" });
 		await page.getByRole("button", { name: "提交修改要求" }).click();
 		await page.locator(".action-bar", { hasText: "当前状态" }).waitFor();
-		await page.waitForTimeout(400);
+		// 自己操作完重读一次，事件流说有变化再重读一次：两次都画过才算数
+		const reads = () => fx.log.slice(fx.log.findIndex((e: any) => e.path.endsWith("/request-changes"))).filter((e: any) => e.path.endsWith("/t-login/card"));
+		await until(() => reads().length >= 2, "事件引起的重读");
+		await net.quiet();
 		assert.equal(await page.locator(".notice", { hasText: "内容刚刚更新" }).count(), 0);
 		assert.deepEqual(s.problems, []);
 		await s.close();
@@ -951,6 +1218,28 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await until(() => state(fx, "t-contract") === "ready", "确认");
 		const sent = writes(fx, "/confirm")[0].body;
 		assert.deepEqual([sent.constraints, sent.criteria, sent.budget.costUsd, typeof sent.draftHash], [undefined, undefined, 9, "string"]);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("契约算成高风险：写明是谁说的、为什么；点「不是高风险」就去掉，正在改的内容还在", async () => {
+		const s = await open();
+		const { page, fx } = s;
+		const t = fx.db.tasks.get("t-contract");
+		const ask = "目标涉及高风险操作，执行前需要人看一眼范围与计划";
+		t.draft = { ...t.draft, risky: true, risk: { words: false, model: "yes", reason: "<img src=x onerror=alert(1)>导出后原表会清掉", asks: [ask] }, openQuestions: [...t.draft.openQuestions, ask] };
+		await go(page, "#/contract/t-contract");
+		const box = page.locator(".high-risk");
+		assert.match(await box.innerText(), /算成了高风险[\s\S]*模型认为会动到收不回来的东西：<img src=x onerror=alert\(1\)>导出后原表会清掉/);
+		assert.match(await page.locator(".questions").innerText(), /目标涉及高风险操作/);
+		await page.locator(".criterion-edit textarea").first().fill("我改过的一条");
+		await box.getByRole("button", { name: "不是高风险" }).click();
+		await page.locator(".not-high-risk", { hasText: "lin 说这件事不是高风险" }).waitFor();
+		assert.equal(writes(fx, "/not-high-risk")[0].body.expectedVersion, 3);
+		assert.equal(await box.count(), 0);
+		assert.doesNotMatch(await page.locator(".questions").innerText(), /目标涉及高风险操作/);
+		assert.equal(await page.locator(".criterion-edit textarea").first().inputValue(), "我改过的一条");
+		assert.equal(await page.getByText("草案在你编辑时更新了").count(), 0, "契约没变，不算过期");
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});
@@ -1032,9 +1321,9 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 
 		await view.getByRole("button", { name: "全部" }).click();
 		const human = row("确认契约").locator(".bar");
-		const before = (await human.boundingBox())!.width;
+		const before = (await placed(human)).width;
 		await view.getByRole("button", { name: "按真实比例" }).click();
-		await until(async () => ((await human.boundingBox())?.width ?? 0) > before * 3, "真实比例下等人占大头");
+		await until(async () => (await placed(human)).width > before * 3, "真实比例下等人占大头");
 
 		await view.getByRole("button", { name: "导出" }).click();
 		const text = await view.locator(".export textarea").inputValue();
@@ -1096,6 +1385,14 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.getByRole("button", { name: "7 天" }).click();
 		await until(() => fx.log.some((e: any) => e.path === "/observability"), "重新取数");
 		await page.locator('.chip[aria-pressed="true"]', { hasText: "7 天" }).waitFor();
+		await page.route(/\/observability\?/, async (route: any) => {
+			const response = await route.fetch();
+			await route.fulfill({ response, json: { ...await response.json(), reviewer: { model: "local/haiku", failed: 3, why: "模型的回答不合格式" }, stepFilter: "none" } });
+		});
+		assert.equal(await page.getByText("没配过滤模型").count(), 0);
+		await page.getByRole("button", { name: "24 小时" }).click();
+		await page.locator(".notice", { hasText: "最近 3 次不可逆复核都没有看成（模型 local/haiku：模型的回答不合格式）" }).waitFor();
+		await page.locator(".notice", { hasText: "没配过滤模型：说不清的命令只记录、不拦" }).waitFor();
 
 		fx.trace.chains.set("t-purge", { ok: false, brokenAt: 3 });
 		await page.getByRole("button", { name: "校验一遍" }).click();

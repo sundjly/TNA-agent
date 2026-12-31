@@ -74,6 +74,8 @@ export interface AgentRunContext {
 	conversation?: Conversation;
 	/** 只读：出计划用 */
 	readOnly: boolean;
+	/** 不给抓网页和搜索的工具 */
+	noWeb?: true;
 	/** 不给任何工具的一次性问答：起草、归属、验证用 */
 	oneShot?: { system: string };
 	maxCostUsd?: number;
@@ -94,7 +96,8 @@ export interface AgentRunContext {
 	onUsage(delta: TokenTotals): void;
 	onText(text: string): void;
 	onModel(phase: "first" | "end"): void;
-	onToolEnd(callId: string, ok: boolean): void;
+	/** ran：说得清真跑过（true）还是没跑（false）；ok 为假又不给，就是分不清 */
+	onToolEnd(callId: string, ok: boolean, ran?: boolean): void;
 	/** 有任何动静就调，用于判断是否停滞 */
 	touch(): void;
 	onSpawn(pid: number): void;

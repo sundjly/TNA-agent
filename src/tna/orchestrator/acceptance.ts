@@ -16,7 +16,7 @@ export const liveChildren = (core: Core, task: Task): Task[] => childrenOf(core,
 
 /** 同一个人看卡片与点接受走的是同一个函数：mustInspect 与节奏提档不能两样 */
 export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
-	const pace = ctx.actor.kind === "human" ? core.pace.assess(ctx, ctx.actor.id) : { depthBump: 0 as const };
+	const pace = ctx.actor.kind === "human" ? core.pace.assess(ctx, ctx.actor.id, task.taskType) : { depthBump: 0 as const };
 	const card = buildCard({
 		task,
 		...(isParent(task) ? { children: liveChildren(core, task) } : {}),
@@ -26,21 +26,70 @@ export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 		sampled: task.state === "in_review" && isSampledNow(core, task),
 	});
 	const steps = stepReview(core, task);
-	return { ...card, ...(task.relations.rivals?.length ? { rivals: compareRivals(core, task) } : {}), ...(steps ? { stepReview: steps } : {}) };
+	const off = deviations(core, ctx, task);
+	return { ...card, ...(off.length ? { deviations: off } : {}), ...(task.relations.rivals?.length ? { rivals: compareRivals(core, task) } : {}), ...(steps ? { stepReview: steps } : {}) };
 }
 
-/** 自主授权的单元：任务类型 × 仓库；父任务按子任务计 */
+/** 最近这次运行没照着做的规矩：委派人纠正过或说过期、负责人还没定的，和在任务里剔除了的（技术方案 §5.3.2） */
+export function deviations(core: Core, ctx: Ctx, task: Task): NonNullable<ReviewCard["deviations"]> {
+	const found = new Map<string, NonNullable<ReviewCard["deviations"]>[number]>();
+	for (const t of isParent(task) ? liveChildren(core, task) : [task]) {
+		const id = t.manifests.at(-1);
+		if (id === undefined) continue;
+		for (const { rule, instead, ...d } of core.memory.departures(ctx, id)) found.set(`${d.memoryId} ${d.how ?? d.by}`, { ...d, rule: clip(rule || d.memoryId, 200), ...(instead ? { instead: clip(instead, 200) } : {}) });
+	}
+	return [...found.values()];
+}
+
+/** 自主授权的单元：任务类型 × 仓库。父任务涉及哪些看子任务，但同一个单元只算一次，记在父任务名下：人只接受了一次 */
 export function unitsOf(core: Core, task: Task): { taskType: string; repo: string; taskId: string }[] {
-	return (isParent(task) ? liveChildren(core, task) : [task]).flatMap((t) => {
+	const live = liveChildren(core, task);
+	const units = new Map<string, { taskType: string; repo: string; taskId: string }>();
+	for (const t of !isParent(task) ? [task] : live.length ? live : childrenOf(core, task)) {
 		const repos = writableRepos(t.scope);
-		return (repos.length ? repos : [repoOf(core, t)]).map((repo) => ({ taskType: t.taskType, repo, taskId: t.id }));
-	});
+		for (const repo of repos.length ? repos : [repoOf(core, t)]) units.set(`${t.taskType}\0${repo}`, { taskType: t.taskType, repo, taskId: task.id });
+	}
+	return [...units.values()];
 }
 
-export function recordOutcome(core: Core, ctx: Ctx, task: Task, outcome: Outcome): void {
-	for (const unit of unitsOf(core, task)) {
-		core.autonomy.recordOutcome(ctx, { ...unit, outcome, by: ctx.actor.id });
-		core.settings.db.run("INSERT OR IGNORE INTO tna_orch_outcomes (tenant_id, task_type, repo, task_id, outcome) VALUES (?,?,?,?,?)", ctx.tenantId, unit.taskType, unit.repo, unit.taskId, outcome);
+/** 接受的人看得够不够认真：不够的不计入连续次数；节奏报警期间不提议放宽授权 */
+export interface AcceptQuality { counted: boolean; hold: boolean }
+
+export function recordOutcome(core: Core, ctx: Ctx, task: Task, outcome: Outcome, quality?: AcceptQuality): void {
+	for (const unit of unitsOf(core, task)) core.autonomy.recordOutcome(ctx, { ...unit, outcome, by: ctx.actor.id, ...quality });
+}
+
+/** 抽中了却没人看成就离开了审阅：留一条记录，不当作通过 */
+export function recordUnseenSample(core: Core, ctx: Ctx, task: Task): void {
+	if (isSampledNow(core, task) && !core.autonomy.recorded(ctx, task.id, "spot_check_pass", "spot_check_fail")) recordOutcome(core, ctx, task, "spot_check_none");
+}
+
+/** 取消也是一种结论：要求修改或接管之后取消的、打开看过结果就取消的，算没通过。子任务并在父任务上算，拒绝的已经记过 */
+export function recordCancelled(core: Core, task: Task): void {
+	const ctx = core.sys(task.tenantId);
+	if (task.relations.parent) return;
+	recordUnseenSample(core, ctx, task);
+	const seen = core.pace.viewedMs(task.tenantId, task.id, task.submissions) !== undefined;
+	if ((seen || core.state(task.tenantId, task.id).reworked) && !core.autonomy.recorded(ctx, task.id, "rejected")) recordOutcome(core, ctx, task, "abandoned");
+}
+
+/**
+ * 把人写的修改意见记到单元上。界面自动填的不算；先按关键词归并，归不出来又配了模型时再问一次。
+ * 模型不可用、答不合格式都只是少一条提议，不影响退回。
+ */
+export function recordChanges(core: Core, ctx: Ctx, task: Task, said: readonly string[], theme?: string): void {
+	const mine = [...new Set(said.map((t) => clip(t, 500)))].filter(Boolean);
+	if (mine.length === 0 && theme === undefined) return;
+	const { db, sameTheme } = core.settings;
+	for (const { taskType, repo, taskId } of unitsOf(core, task)) {
+		const unit = { taskType, repo };
+		const proposed = (mine.length ? mine : [theme!]).map((text, i) => core.autonomy.recordChangeTheme(ctx, { ...unit, taskId, text, ...(theme !== undefined && i === 0 ? { theme } : {}) }));
+		const run = proposed.some(Boolean) || !sameTheme ? undefined : core.autonomy.changeRun(ctx, unit);
+		if (!run) continue;
+		db.afterCommit(() => void core.job(`theme\0${ctx.tenantId}\0${JSON.stringify([taskType, repo, taskId])}`, async () => {
+			const seqs = await core.withTimeout(sameTheme!({ tasks: run.map((t) => ({ said: t.said.map((s) => ({ id: s.seq, text: s.text })) })) }, core.meter(ctx.tenantId, task.id))).catch(() => []);
+			if (!core.stopped && seqs.length > 0) core.autonomy.proposeTheme(core.sys(ctx.tenantId), unit, seqs);
+		}));
 	}
 }
 
@@ -72,9 +121,9 @@ export function autoDecide(core: Core, tenantId: string, taskId: string): void {
 }
 
 /** 验收事务内：记结果、记见过的文件类型、登记待交付 */
-export function finishAccepted(core: Core, ctx: Ctx, taskId: string, outcome: Outcome): void {
+export function finishAccepted(core: Core, ctx: Ctx, taskId: string, outcome: Outcome, quality?: AcceptQuality): void {
 	const task = core.store.get(ctx, taskId);
-	recordOutcome(core, ctx, task, outcome);
+	recordOutcome(core, ctx, task, outcome, quality);
 	const { db } = core.settings;
 	for (const t of [task, ...childrenOf(core, task).filter((c) => c.state === "accepted")]) {
 		const submission = core.state(t.tenantId, t.id).submission;

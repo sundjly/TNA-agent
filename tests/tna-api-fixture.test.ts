@@ -69,10 +69,16 @@ export function makeApp(db: TnaDb) {
 
 	const app: TnaAppPort = {
 		tasks, store, memory, autonomy, pace, trace: new TraceStore(db), focus: new FocusStore(db), interruptLimit: 10,
+		restoreMemory: (ctx, id) => ({ memory: memory.restore(ctx, id) }),
+		pinMemory: (ctx, id, taskType, on) => ({ memory: on ? memory.pin(ctx, id, taskType) : memory.unpin(ctx, id, taskType) }),
+		answerAsk: (ctx, id, accept) => ({ memory: memory.get(ctx, memory.answer(ctx, id, accept).memoryId), rerun: false }),
+		eraseMyMemories: (ctx) => { const { erased, left } = memory.eraseMine(ctx); return { memories: erased, proposals: 0, themes: 0, left }; },
+		rejectMemory: (ctx, id) => ({ memory: memory.reject(ctx, id), rerun: false }),
 		confirmMemory: (ctx, id) => ({ memory: memory.confirm(ctx, id).entry, rerun: false }),
 		writeMemory: (ctx, input) => ({ memory: memory.write(ctx, input).entry, rerun: false }),
 		async start() {}, async stop() {}, async idle() {},
 		slots: () => ({ used: 1, total: 8 }),
+		stepsUnfiltered: () => false,
 		sessionMemory: () => ({}),
 		reportSession: () => ({}),
 		// 这份假的编排器里一条会话记录都没有
@@ -115,15 +121,21 @@ export function makeApp(db: TnaDb) {
 		},
 		redraft: async (ctx, id, input) => onTask("redraft")(ctx, id, input),
 		confirmContract: (ctx, id, input) => onTask("confirmContract")(ctx, id, input),
+		notHighRisk: (ctx, id, input) => onTask("notHighRisk")(ctx, id, input),
 		cancel: (ctx, id, reason) => onTask("cancel")(ctx, id, reason),
 		retry: (ctx, id, reason) => onTask("retry")(ctx, id, reason),
 		takeOver: (ctx, id) => onTask("takeOver")(ctx, id),
 		submitManual: (ctx, id, summary) => onTask("submitManual")(ctx, id, summary),
+		setWatcher: (ctx, id, who, on) => onTask("setWatcher")(ctx, id, who, on),
+		settleLeftover: (ctx, id, item, outcome) => onTask("settleLeftover")(ctx, id, item, outcome),
+		handBack: (ctx, id, note) => onTask("handBack")(ctx, id, note),
 		handoff: (ctx, id, to, note) => onTask("handoff")(ctx, id, to, note),
 		setExecutor: (ctx, id, executor, reason) => onTask("setExecutor")(ctx, id, executor, reason),
 		agents: () => [],
 		setAutonomy: (ctx, id, level, reason) => onTask("setAutonomy")(ctx, id, level, reason),
 		reportDefect: (ctx, id, d) => onTask("reportDefect")(ctx, id, d),
+		unreleased: (ctx, id) => (readableTask(ctx, id), []),
+		recordRelease: (ctx, id, input) => onTask("recordRelease")(ctx, id, input),
 		inbox: (ctx) => {
 			// 故意不按项目过滤：API 层必须自己再过一遍
 			const items = store.list(ctx).map((t) => ({
@@ -131,6 +143,7 @@ export function makeApp(db: TnaDb) {
 			}));
 			return { items, digest: [], groups: [{ taskType: "bug-fix", project: "alpha", taskIds: items.map((i) => i.taskId) }], interruptsToday: 0, interruptLimit: 5 };
 		},
+		followReply: (ctx, id, requestId) => onTask("followReply")(ctx, id, requestId),
 		resolveDecision: (ctx, id, requestId, option, note) => onTask("resolveDecision")(ctx, id, requestId, option, note),
 		card: (ctx, id) => {
 			const task = readableTask(ctx, id);

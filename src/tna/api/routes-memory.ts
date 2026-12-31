@@ -6,7 +6,7 @@ import { MEMORY_LAYERS, recordedActor, type ContextManifest, type MemoryEntry } 
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound } from "./http.ts";
 import { route, type ApiRequest, type Idempotent, type Route } from "./router.ts";
-import { ID } from "./routes-common.ts";
+import { ID, intText } from "./routes-common.ts";
 import { readableChildren } from "./routes-tasks.ts";
 import { SESSION_OUTCOMES } from "../orchestrator/session-notes.ts";
 import { arr, bool, int, invalid, obj, oneOf, opt, str } from "./schema.ts";
@@ -45,12 +45,17 @@ function manifestOf(app: TnaAppPort, view: View, id: string): ContextManifest {
 		...m,
 		items: m.items.map((item) => {
 			// 运行期工作记忆属于本任务自己的这次运行，任务可读即可读
-			if (item.namespace.startsWith("working:") || view.memoryVisible({ namespace: item.namespace } as MemoryEntry)) return item;
-			const { usage: _usage, ...rest } = item;
+			if (item.namespace.startsWith("working:") || view.memoryVisible({ namespace: item.namespace } as MemoryEntry)) {
+				const to = item.pendingSupersededBy && m.items.find((i) => i.memoryId === item.pendingSupersededBy!.memoryId);
+				if (!to || view.memoryVisible({ namespace: to.namespace } as MemoryEntry)) return item;
+				const { pendingSupersededBy: _to, ...plain } = item;
+				return plain;
+			}
+			const { usage: _usage, pendingSupersededBy: _by, ...rest } = item;
 			return { ...rest, content: HIDDEN, source: { kind: item.source.kind, ref: HIDDEN }, reason: HIDDEN };
 		}),
 		...(m.conflicts ? { conflicts: m.conflicts.filter((pair) => pair.every((id) => view.memoryVisible({ namespace: m.items.find((i) => i.memoryId === id)!.namespace } as MemoryEntry))) } : {}),
-		// 看不见的条目连 id 都不给；总数仍在 excludedCounts 里
+		// 看不见的条目连 id 都不给，有几条也不说
 		excludedSample: m.excludedSample.filter((e) => orHidden(() => view.memory(e.memoryId)) !== undefined),
 	};
 }
@@ -116,7 +121,30 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			const entries = out.entries.filter((e) => r.view.memoryVisible(e));
 			return { owner: out.owner, entries, history: Object.fromEntries(entries.map((e) => [e.id, out.history[e.id]!.filter((v) => r.view.memoryVisible(v))])) };
 		}),
-		route("GET", "/memories/notices", {}, (r) => ({ notices: app.memory.notices(r.ctx).filter((n) => orHidden(() => r.view.memory(n.memoryId)) !== undefined) })),
+		route("GET", "/memories/notices", {}, (r) => ({ notices: app.memory.notices(r.ctx).filter((n) => (n.kind === "erased" && r.ctx.actor.only === undefined) || orHidden(() => r.view.memory(n.memoryId)) !== undefined) })),
+		// 不能拍板的人提的意见：decide 归我答复，mine 是我自己提的
+		route("GET", "/memories/asks", {}, (r) => {
+			const seen = (decide: boolean) => app.memory.asks(r.ctx, decide).filter((a) => r.view.memoryVisible(a.entry)).map((a) => ({ ...a, entry: r.view.memoryView(a.entry) }));
+			return { decide: seen(true), mine: seen(false) };
+		}),
+		route("POST", "/memories/asks/:id", { body: obj({ accept: bool }) }, (r) => {
+			const ask = app.memory.store.asks.get(r.ctx.tenantId, r.params.id!);
+			if (!ask) throw notFound();
+			r.view.memory(ask.memoryId);
+			const out = app.answerAsk(r.ctx, ask.id, r.body.accept);
+			return { ...out, memory: r.view.memoryView(out.memory) };
+		}),
+		route("POST", "/memories/erase-mine", { body: obj({ confirm: str(256) }) }, (r) => app.eraseMyMemories(r.ctx, r.body.confirm)),
+		route("GET", "/memories/supersessions", { query: { status: opt(oneOf(["proposed", "applied", "both", "undone"])), limit: opt(intText(1, 200)), before: opt(ID) } }, (r) => {
+			const { limit = 100, ...rest } = r.query;
+			const { items, next } = app.memory.supersessionPage(r.ctx, { ...rest, limit }, (s) => [s.winner, s.loser].every((id) => orHidden(() => r.view.memory(id)) !== undefined));
+			return {
+				supersessions: items, ...(next === undefined ? {} : { next }),
+				uncompared: app.memory.uncompared(r.ctx),
+				judge: app.memory.judgedByModel ? "model" : "literal",
+				...(app.memory.judgedByModel ? {} : { note: "没有配模型，只认得出字面上的矛盾（工具、数值、必须与不许）；换了说法、跨语言的认不出，没报不等于没有" }),
+			};
+		}),
 		route("GET", "/memories/review-queue", { query: { project: opt(ID) } }, (r) => {
 			const { project } = r.query;
 			if (project !== undefined && !r.view.projectIds.has(project)) throw notFound();
@@ -135,7 +163,10 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			return { versions: app.memory.history(r.ctx, id).filter((v) => r.view.memoryVisible(v)) };
 		}),
 		route("POST", "/memories/:id/confirm", {}, (r) => ({ memory: r.view.memoryView(app.confirmMemory(r.ctx, r.view.memory(r.params.id!).id).memory) })),
-		route("POST", "/memories/:id/reject", {}, (r) => ({ memory: r.view.memoryView(app.memory.reject(r.ctx, r.view.memory(r.params.id!).id)) })),
+		route("POST", "/memories/:id/reject", {}, (r) => {
+			const out = app.rejectMemory(r.ctx, r.view.memory(r.params.id!).id);
+			return { ...out, memory: r.view.memoryView(out.memory) };
+		}),
 		route("POST", "/memories/:id/correct", { body: obj({ content: CONTENT, manifestId: opt(ID), was: opt(WAS) }) }, (r) => {
 			const { content, ...at } = r.body;
 			const out = app.correctMemory(r.ctx, r.view.memory(r.params.id!).id, content, at);
@@ -148,6 +179,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			const out = app.staleMemory(r.ctx, id, replacementId, at);
 			return { ...out, memory: r.view.memoryView(out.memory) };
 		}),
+		route("POST", "/memories/:id/restore", {}, (r) => ({ memory: r.view.memoryView(app.restoreMemory(r.ctx, r.view.memory(r.params.id!).id).memory) })),
 		route("POST", "/memories/:id/recall", {}, (r) => app.recallMemory(r.ctx, r.view.memory(r.params.id!).id)),
 		route("GET", "/recalls/:id", {}, (r) => app.recall(r.ctx, r.params.id!)),
 		route("POST", "/recalls/:id", { body: obj({ taskId: ID, action: oneOf(["fine", "fix"]) }) }, (r) => app.actRecall(r.ctx, r.params.id!, r.body)),
@@ -160,7 +192,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 
 		route("GET", "/manifests/:id", {}, (r) => {
 			const manifest = manifestOf(app, r.view, r.params.id!);
-			const removed = app.memory.store.removals(r.ctx.tenantId, manifest.taskId).filter((id) => orHidden(() => r.view.memory(id)) !== undefined);
+			const removed = [...app.memory.removals(r.ctx, manifest.taskId).keys()].filter((id) => orHidden(() => r.view.memory(id)) !== undefined);
 			return { manifest, removed, citedBy: isOwnSession(manifest.taskId) ? {} : citedByChildren(app, r.view, manifest) };
 		}),
 		route("POST", "/manifests/:id/remove", { body: obj({ memoryId: ID }) }, (r) => {
@@ -173,8 +205,8 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			if (!manifest.items.some((i) => i.memoryId === r.body.memoryId)) throw notFound();
 			const { id } = r.view.memory(r.body.memoryId);
 			const taskType = isOwnSession(manifest.taskId) ? "session" : r.view.task(manifest.taskId).taskType;
-			const entry = r.body.on ? app.memory.pin(r.ctx, id, taskType) : app.memory.unpin(r.ctx, id, taskType);
-			return { memory: r.view.memoryView(entry) };
+			const out = app.pinMemory(r.ctx, id, taskType, r.body.on);
+			return { ...out, memory: r.view.memoryView(out.memory) };
 		}),
 		route("GET", "/manifests/:id/open/:cite", {}, (r) => {
 			manifestOf(app, r.view, r.params.id!);

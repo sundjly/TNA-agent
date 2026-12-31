@@ -1,6 +1,8 @@
+import { liveAt } from "../task/machine.ts";
 import { TnaError } from "../db.ts";
 import { hasAuthority } from "../memory/gate.ts";
-import type { AutonomyLevel, Ctx, MemoryEntry, RiskLevel, Task, TaskEvent, TaskEventBody } from "../types.ts";
+import { publicReason } from "../review/autonomy.ts";
+import type { AutonomyLevel, Ctx, InboxItem, MemoryEntry, RiskLevel, Task, TaskEvent, TaskEventBody } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 
 export const HIDDEN_ID = "[无权查看]";
@@ -90,11 +92,13 @@ export class View {
 			...(t.risk ? { risk: t.risk.level } : {}), ...(t.relations.parent === undefined ? {} : { parent: t.relations.parent }),
 			children: t.relations.children.filter((id) => this.canRead(id)).length, blocking: this.blocking(t.id),
 			...(t.contract ? { autonomy: t.contract.autonomy } : {}), costUsd: t.usage.costUsd, delegator: t.ownership.delegator, executor: t.ownership.executor,
-			...(t.pullRequests ? { pullRequests: t.pullRequests } : {}), ...(t.releasedAt === undefined ? {} : { releasedAt: t.releasedAt }),
+			...(t.pullRequests ? { pullRequests: t.pullRequests } : {}), ...(liveAt(t) === undefined ? {} : { releasedAt: liveAt(t)! }),
 		};
 	}
 
-	publicEvents(events: TaskEvent[]): TaskEvent[] {
+	publicEvents(raw: TaskEvent[]): TaskEvent[] {
+		// 早先的降级原因带着漏掉的缺陷类别，事件又不能改：给人看之前抹掉
+		const events = raw.map((e) => (e.body.type === "autonomy.changed" ? { ...e, body: { ...e.body, reason: publicReason(e.body.reason) } } : e));
 		const hidden = this.#hidden(events.flatMap(({ body: b }) => {
 			switch (b.type) {
 				case "task.created": return [b.parent, ...(b.dependsOn ?? [])];
@@ -120,6 +124,12 @@ export class View {
 	scrubFor<T>(task: Task, value: T): T {
 		const r = task.relations;
 		return this.#scrub(value, this.#hidden([r.parent, ...r.children, ...r.dependsOn, ...r.related, r.duplicateOf, ...(task.waitingOn?.taskIds ?? [])]));
+	}
+
+	/** 收件箱里不属于任何任务的条目：带着项目的看项目；个人与组织范围的，限定了项目的令牌看不到。人自己开的会话只有本人有 */
+	untaskedVisible(i: InboxItem): boolean {
+		if (i.session) return true;
+		return i.project === "" ? this.ctx.actor.only === undefined : this.projectIds.has(i.project);
 	}
 
 	/**

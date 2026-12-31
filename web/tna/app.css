@@ -448,6 +448,9 @@ details[open] > summary::after { transform: rotate(45deg); }
 /* ── 契约 ── */
 .contract-page { max-width: 860px; }
 .goal { max-width: var(--measure); }
+.leftovers > li { margin-bottom: var(--s4); }
+.leftovers code { overflow-wrap: anywhere; white-space: pre-wrap; text-autospace: no-autospace; }
+.advice { max-width: var(--measure); margin: var(--s2) 0; font-size: var(--fs-read); line-height: var(--lh-read); white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
 /* 操作条下面的那一窄条同样化开 */
 #view:has(> * > .action-bar, > .action-bar)::after { content: ""; position: sticky; bottom: 0; z-index: 7; display: block; height: 80px; margin: -80px calc(-1 * var(--s3)) calc(-1 * var(--s5)); pointer-events: none; background: var(--edge); backdrop-filter: var(--edge-blur); -webkit-backdrop-filter: var(--edge-blur); mask-image: linear-gradient(transparent, #000 60%), var(--fade-x); mask-composite: intersect; }
 .questions { border: 1px solid var(--line-strong); border-radius: var(--radius-lg); padding: var(--s3) 18px; background: var(--card); box-shadow: var(--shadow); }
@@ -481,6 +484,8 @@ details[open] > summary::after { transform: rotate(45deg); }
 .panel-wrap { flex-basis: 100%; }
 .second-step { flex-basis: 100%; border: 1px solid var(--r3); border-radius: var(--radius); padding: var(--s3) var(--s4); }
 .second-step h3 { color: var(--r3); }
+.on-computer { flex-basis: 100%; }
+.on-computer p { margin: 0 0 var(--s1); }
 .second-step .irreversible { font-weight: var(--fw-strong); }
 .withdrawn { color: var(--muted); }
 .add-panel { max-width: 860px; }
@@ -493,9 +498,8 @@ details[open] > summary::after { transform: rotate(45deg); }
 .verdict::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--needs); }
 .verdict.ok { color: var(--pass); }
 .verdict.ok::before { background: var(--pass); }
-.review-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-template-areas: "main risk"; gap: var(--s3); align-items: start; }
+.review-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--s3); align-items: start; }
 .col-main { grid-area: main; }
-.col-risk { grid-area: risk; }
 .col { display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
 .block { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); min-width: 0; scroll-margin: 56px 0 140px; }
 .block-head { position: relative; display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; width: 100%; min-height: 42px; padding: var(--s2) 44px var(--s2) var(--s4); background: none; border: 0; border-radius: var(--radius-lg); font: inherit; color: inherit; text-align: left; cursor: pointer; }
@@ -816,7 +820,7 @@ td .goal-state { display: flex; }
 	.when-closed { display: inline-flex; }
 	[data-side="open"] #side { display: flex; }
 	[data-side="open"] .scrim { position: fixed; inset: 0; z-index: 35; background: light-dark(rgb(20 20 30 / .16), rgb(0 0 0 / .42)); }
-	.review-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "risk" "main"; }
+	.review-grid { grid-template-columns: minmax(0, 1fr); }
 	.wf { --name: minmax(150px, 44%); }
 	.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

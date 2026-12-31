@@ -1,9 +1,11 @@
 import { hashOf, TnaDb, TnaError } from "../db.ts";
 import type {
-	ArtifactRef, BallHolder, Budget, Criterion, Ctx, Decision, RiskLevel, Task, TaskEventBody, TaskState, VerifierReport,
+	DecisionRequest,
+	ArtifactRef, BallHolder, Budget, Criterion, Ctx, Decision, FailureReport, Leftover, RiskLevel, Task, TaskEventBody, TaskState, VerifierReport,
 } from "../types.ts";
-import { recordedActor } from "../types.ts";
+import { NOBODY_ANSWERED, recordedActor } from "../types.ts";
 import { EffectLedger } from "./effects.ts";
+import { standsIn } from "./machine.ts";
 import type { TaskStore } from "./store.ts";
 
 /** 任务命令层：把「人 / 调度器想做什么」翻译成一批原子事件，规则本身在 machine.ts */
@@ -40,10 +42,17 @@ export interface TaskBrief {
 	changes: { intent: string; summary: string; files: number }[];
 	/** 返工与失败，最近的在前 */
 	setbacks: string[];
+	/** 失败了才有：试过什么、花了多少、接下来怎么办 */
+	failure?: { reason: string; report?: FailureReport };
 	/** 成果在哪：仓库、分支、合并请求 */
 	where: string[];
 	criteria: { text: string; status: Criterion["status"] }[];
 	checkpoint?: string;
+	/** 自主等级 L0 时 agent 给的建议 */
+	advice?: string;
+	/** 取消前已经做了的对外动作 */
+	leftovers?: Leftover[];
+	unpriced?: true;
 	artifacts: Pick<ArtifactRef, "kind" | "title" | "uri">[];
 }
 
@@ -69,21 +78,26 @@ function nextStep(t: Task, pending: string[]): string {
 		case "clarifying": return `${delegator}：确认或修改契约（tna confirm ${id}）`;
 		case "waiting":
 			if (open) return `${[...new Set([delegator, ...reviewers])].join("、")}：回答「${open.question}」（推荐：${open.options[open.recommended]!.label}）`;
-			if (t.waitingOn?.kind === "dependency") return `系统：等依赖完成（${pending.join("、")}）`;
+			if (t.waitingOn?.kind === "dependency") return pending.length ? `外部：等依赖完成（${pending.join("、")}），好了自动接着做` : "外部：等约定的事发生，好了自动接着做";
+			if (t.advice && t.contract?.autonomy === "L0") return `${delegator}：看 agent 给的建议，再接管（tna task takeover ${id}）或调高等级让它做`;
 			return t.contract?.autonomy === "L0" ? manualOnly : `${delegator}：处理「${t.waitingOn?.reason}」`;
 		case "ready": case "running": case "changes_requested":
 			if (person) return `${person}：做完后提交（tna task submit ${id} …）`;
+			if (t.contract?.autonomy === "L0" && t.state === "running" && t.adviceRunId === t.currentRunId) return `${executor}：只看不改，正在写建议，暂时不用人做什么`;
 			if (t.contract?.autonomy === "L0") return manualOnly;
 			if (t.state === "ready") return pending.length ? `系统：等依赖完成（${pending.join("、")}）` : "系统：排队等执行，暂时不用人做什么";
 			return `${executor}：${t.state === "running" ? "执行中" : "按意见返工"}${step ? `（${step}）` : ""}，暂时不用人做什么`;
-		case "verifying": return "系统：自检与独立验证中，暂时不用人做什么";
+		case "verifying": return "agent：自检与独立验证中，暂时不用人做什么";
 		case "in_review":
 			if (t.relations.parent !== undefined) return `${owners}：在父任务 ${t.relations.parent} 上一起审阅`;
 			if (t.risk?.level !== "R3") return `${owners}：审阅，接受或要求修改（tna review ${id}）`;
 			return t.reviewConfirmations?.length ? `${owners}：第二次确认并接受（${t.reviewConfirmations.join("、")} 已确认，tna review ${id}）` : `${owners}：审阅并确认，R3 需要两次确认（tna review ${id}）`;
 		case "failed": return `${delegator}：决定重试（tna task retry ${id} 原因）或取消`;
 		case "accepted": return "无：已验收";
-		case "cancelled": return "无：已取消";
+		case "cancelled": {
+			const left = t.leftovers?.filter((l) => !l.outcome).length ?? 0;
+			return left ? `${delegator}：取消前已经做了 ${left} 件碰到外面的事，逐条处理（tna show ${id}）` : "无：已取消";
+		}
 	}
 }
 
@@ -109,9 +123,11 @@ function whereabouts(t: Task): string[] {
 	});
 }
 
-/** 回到哪：执行过（或已由人接管）就接着做，否则重新排队 */
-const leaveWaiting = (t: Task, reason: string): TaskEventBody => ({
-	type: "waiting.left", to: t.currentRunId || t.ownership.executor.startsWith("human:") ? "running" : "ready", reason,
+export const budgetLabel = (exceeded: readonly BudgetDimension[]): string => exceeded.map((d) => LABELS[d]).join("、");
+
+/** 回到哪：验证途中停下的回去接着验；执行过（或已由人接管）就接着做，否则重新排队 */
+const leaveWaiting = (t: Task, reason: string): Extract<TaskEventBody, { type: "waiting.left" }> => ({
+	type: "waiting.left", to: t.resumeTo ?? (t.currentRunId || t.ownership.executor.startsWith("human:") ? "running" : "ready"), reason,
 });
 
 export class TaskService {
@@ -123,6 +139,11 @@ export class TaskService {
 		this.store = store;
 		this.effects = new EffectLedger(store, db);
 		this.#db = db;
+	}
+
+	/** 离开等待时回到哪 */
+	leaveWaiting(task: Task, reason: string): Extract<TaskEventBody, { type: "waiting.left" }> {
+		return leaveWaiting(task, reason);
 	}
 
 	/** interrupts：已用满即视为超限，因为再打断一次就会超出 */
@@ -145,8 +166,9 @@ export class TaskService {
 		return this.#children(ctx, parent).reduce((n, t) => n + t.interruptsUsed, this.store.get(ctx, parent).interruptsUsed);
 	}
 
-	enterBudgetWait(ctx: Ctx, id: string, exceeded: BudgetDimension[]): Task {
-		const requestHash = hashOf({ command: "enterBudgetWait", actor: ctx.actor, exceeded });
+	/** pending：停在了什么上面，写进问题里 */
+	enterBudgetWait(ctx: Ctx, id: string, exceeded: BudgetDimension[], pending = ""): Task {
+		const requestHash = hashOf({ command: "enterBudgetWait", actor: ctx.actor, exceeded, ...(pending ? { pending } : {}) });
 		return this.#db.tx(() => {
 			const replayed = this.store.replay(ctx, id, requestHash);
 			if (replayed) return replayed;
@@ -156,7 +178,7 @@ export class TaskService {
 				type: "decision.requested",
 				request: {
 					id: this.#db.newId("dec"), taskId: id, kind: "budget",
-					question: `预算超限（${exceeded.map((d) => LABELS[d]).join("、")}），是否追加？`,
+					question: `预算超限（${budgetLabel(exceeded)}），是否追加？${pending}`,
 					options: [
 						{ label: "追加 50%", consequence: "超限维度上调原额度的一半，任务继续" },
 						{ label: "停止任务", consequence: "任务取消，已产出的内容保留" },
@@ -200,20 +222,41 @@ export class TaskService {
 		});
 	}
 
-	/** 按默认项结算超时决策（§4.4）；返回发生变化的任务 */
-	sweepDecisions(now: number): Task[] {
+	/** 人用留言回答了 agent 的提问：撤下它，让 agent 带着留言接着跑 */
+	followReply(ctx: Ctx, taskId: string, requestId: string): Task {
+		if (ctx.actor.kind !== "human") throw new TnaError("forbidden", "只有人能批复决策");
+		const requestHash = hashOf({ command: "followReply", actor: ctx.actor, requestId });
+		return this.#db.tx(() => {
+			const replayed = this.store.replay(ctx, taskId, requestHash);
+			if (replayed) return replayed;
+			const task = this.store.get(ctx, taskId);
+			const request = task.decisionRequests.find((r) => r.id === requestId);
+			if (!request) throw new TnaError("not_found", "没有这个决策请求");
+			if (request.status !== "open") throw new TnaError("conflict", "决策请求已经结束");
+			if (request.kind !== "choice" || !request.replied) throw new TnaError("invalid_transition", "先在任务上留言，才能让它按留言来");
+			const bodies: TaskEventBody[] = [{ type: "decision.resolved", requestId, option: request.recommended, by: recordedActor(ctx.actor), status: "withdrawn", note: "没有点选项，让 agent 按留言重新来" }];
+			if (!task.decisionRequests.some((r) => r.status === "open" && r.id !== requestId)) bodies.push(leaveWaiting(task, "按留言重新来"));
+			return this.store.append(ctx, taskId, bodies, { requestHash });
+		});
+	}
+
+	/** 按默认项结算超时决策（§4.4）；返回发生变化的任务。allowed：此刻的单元授权还许不许替这个任务选 */
+	sweepDecisions(now: number, allowed: (task: Task, request: DecisionRequest) => boolean = () => true): Task[] {
 		const changed: Task[] = [];
 		for (const tenantId of this.store.tenants()) {
 			const ctx: Ctx = { tenantId, actor: { kind: "system", id: "decision-sweeper" } };
 			for (const task of this.store.list(ctx, { states: ["waiting"] })) {
 				const open = task.decisionRequests.filter((r) => r.status === "open");
 				const bodies: TaskEventBody[] = [];
+				// 要不要追加在前：钱或时间用完了就不替人选
+				const stands = standsIn(task) && !this.checkBudget(task).exceeded.some((d) => d !== "interrupts");
 				for (const r of open) {
 					const option = r.timeout.defaultOption;
-					// 问的时候可以替人选，之后授权降了：等人答
-					if (r.kind === "choice" && !["L3", "L4"].includes(task.contract?.autonomy ?? "L0")) continue;
-					if (option === "keep_waiting" || now < r.createdAt + r.timeout.afterMin * 60_000) continue;
-					bodies.push({ type: "decision.resolved", requestId: r.id, option, by: ctx.actor, status: "expired", note: "超时，按默认项处理" });
+					// 替人选要判过可逆、真的送到过人面前，而且此刻的授权还允许；步骤审批到点是拒绝，从提出时算
+					const asked = r.kind === "choice";
+					const from = !asked ? r.createdAt : r.clearedBy !== undefined && r.replied === undefined && stands && allowed(task, r) ? r.shownAt : undefined;
+					if (option === "keep_waiting" || from === undefined || now < from + r.timeout.afterMin * 60_000) continue;
+					bodies.push({ type: "decision.resolved", requestId: r.id, option, by: ctx.actor, status: "expired", note: asked ? NOBODY_ANSWERED : "超时，按默认项处理" });
 				}
 				if (bodies.length === 0) continue;
 				if (bodies.length === open.length) bodies.push(leaveWaiting(task, "决策超时"));
@@ -306,10 +349,14 @@ export class TaskService {
 			// 没说明的改动最该先看，其余按涉及文件多少
 			changes: from((x) => x.changeGroups.map((g) => ({ intent: g.intent, summary: g.summary, files: g.files.length })), (x, g) => ({ ...g, intent: `${x.title}：${g.intent}` }))
 				.sort((a, b) => Number(b.intent.endsWith("未说明的改动")) - Number(a.intent.endsWith("未说明的改动")) || b.files - a.files),
+			...(t.failure ? { failure: { reason: t.failure.reason, ...(t.failure.report ? { report: t.failure.report } : {}) } } : {}),
 			setbacks: [...new Set(events.sort((a, b) => b.gseq - a.gseq).map((e) => e.text))],
 			where: lines(whereabouts),
 			criteria: (t.contract?.criteria ?? []).map((c) => ({ text: c.text, status: c.status })),
 			...(checkpoint === undefined ? {} : { checkpoint }),
+			...(t.advice ? { advice: t.advice.text } : {}),
+			...(t.leftovers ? { leftovers: t.leftovers } : {}),
+			...(all.some((x) => x.unpriced) ? { unpriced: true as const } : {}),
 			artifacts: all.flatMap((x) => x.artifacts.filter((a) => a.kind !== "diff" || a.runId === x.submissionRunId)).map((a) => ({ kind: a.kind, title: a.title, ...(a.uri === undefined ? {} : { uri: a.uri }) })),
 		};
 	}
@@ -385,6 +432,16 @@ const BRIEF_CHARS = 3600;
 const STATUS_ORDER: Record<Criterion["status"], number> = { fail: 0, needs_judgment: 1, pending: 2, pass: 3 };
 
 /** 大约一页的 markdown：按重要性排，超出的项只报数量 */
+function failureLines({ reason, report }: NonNullable<TaskBrief["failure"]>): string[] {
+	if (!report) return [`原因：${reason}`];
+	return [
+		`原因：${reason}`,
+		...report.next.map((n) => `建议：${n}`),
+		`跑了 ${report.runs} 次，花了 $${report.costUsd.toFixed(2)}，用时 ${Math.round(report.activeMs / 60_000)} 分钟`,
+		...report.tried.map((t) => `之前没通过：${t.text}${t.times > 1 ? `（${t.times} 次）` : ""}`),
+	];
+}
+
 export function renderBrief(b: TaskBrief): string {
 	let room = BRIEF_CHARS;
 	const section = (title: string, items: string[], max: number, keep: "head" | "tail" = "head"): string[] => {
@@ -410,8 +467,12 @@ export function renderBrief(b: TaskBrief): string {
 		`下一步：${clip(b.nextStep, 300)}`,
 		`状态：${b.state}，球在 ${b.ball}${b.waiting === undefined ? "" : `（${clip(b.waiting)}）`}`,
 		`目标：${clip(b.goal, 400)}`,
+		...(b.unpriced ? ["注意：有的模型没配价格，花费记成 0，费用预算对它不起作用，只有时长预算管用"] : []),
 		...(b.stale ? ["注意：下面的改动与结论来自上一次提交"] : []),
 		...section("待回答", b.openQuestions, 5),
+		...(b.advice === undefined ? [] : section("agent 的建议", b.advice.split("\n").map((l) => l.replace(/^[-*]\s+/, "")).filter((l) => l.trim()), 12)),
+		...section("取消前已经做了的（没有自动撤销）", (b.leftovers ?? []).map((l) => `[${l.outcome === "undone" ? "已收拾" : l.outcome === "kept" ? "留着" : "待处理"}] ${l.what}${l.certain ? "" : "（说不清做没做成）"}`), 20),
+		...section("失败报告", b.failure ? failureLines(b.failure) : [], 12),
 		...section("风险与验证", judged, 6),
 		...section("没验证到的", b.unverified, 5),
 		...section("在哪", b.where, 4),

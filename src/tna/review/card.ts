@@ -2,7 +2,7 @@
 import { parseConstraint } from "../../../web/tna/constraints.js";
 import { TnaError } from "../db.ts";
 import type { CardChangeGroup, CardOrigin, CommonGroup, ConstraintResult, Criterion, EvidenceRef, ReviewAction, ReviewCard, RiskAssessment, Task, TaskState, VerifierReport } from "../types.ts";
-import { aggregateRisk, ENGINE_VERSION, RISK_ORDER } from "./risk.ts";
+import { aggregateRisk, ENGINE_VERSION, RISK_ORDER, stoodIn } from "./risk.ts";
 
 export const BLOCKS = ["criteria", "unverified", "risk", "notes", "changes", "verifier"] as const;
 export type BlockId = (typeof BLOCKS)[number];
@@ -51,6 +51,13 @@ function mergeVerifier(task: Task, children: Task[]): VerifierReport | undefined
 	if (task.verifier) reports.push(task.verifier);
 	const worst = reports.reduce((w, r) => (CONCLUSION_RANK[r.conclusion] > CONCLUSION_RANK[w.conclusion] ? r : w));
 	return { ...worst, independentModel: reports.every((r) => r.independentModel), findings: reports.flatMap((r) => r.findings) };
+}
+
+/** 有没有模型看过不可逆动作：子任务里最差的那份说了算；旧任务没有记录就不提 */
+function mergeReview(tasks: Task[]): ReviewCard["irreversibleReview"] {
+	const rank = { nothing: 0, complete: 1, off: 2, partial: 3, failed: 4 };
+	const worst = tasks.flatMap((t) => t.irreversibleReview ?? []).sort((a, b) => rank[b.status] - rank[a.status])[0];
+	return worst && { model: worst.model, status: worst.status, ...(worst.sameModel ? { sameModel: true } : {}), ...(worst.why ? { why: worst.why } : {}) };
 }
 
 /** 结论里已经由标准、约束与独立验证说清的话，不在风险与未验证项里再说一遍 */
@@ -180,9 +187,16 @@ function mergeReasons(entries: { text: string; repo: string | undefined }[]): st
 	});
 }
 
+/** 超时代选的决定没人批准过。旧规则评过的风险里没写，出卡时补上 */
+function owning(task: Task): Task {
+	const missing = task.risk ? stoodIn(task).filter((u) => !task.risk!.unverified.includes(u)) : [];
+	if (missing.length === 0) return task;
+	return { ...task, risk: { ...task.risk!, level: task.risk!.level === "R0" ? "R1" : task.risk!.level, unverified: [...task.risk!.unverified, ...missing] } };
+}
+
 export function buildCard(input: CardInput): ReviewCard {
-	const { task } = input;
-	const children = input.children ?? [];
+	const task = owning(input.task);
+	const children = (input.children ?? []).map(owning);
 	const all = [task, ...children];
 	let risk = task.risk ?? unassessed;
 	if (children.length > 0) {
@@ -209,19 +223,22 @@ export function buildCard(input: CardInput): ReviewCard {
 		`依赖的「${title}」已重新提交，${t === task ? "本结果" : `「${t.title}」的结果`}基于旧版`));
 	const unchecked = [...new Set([...own, ...[...affected].map(([u, repos]) => `${u}（仓库：${[...repos].join("、")}）`), ...stale])];
 	const unverified = unchecked.filter((u) => !SAID_ELSEWHERE.test(u));
-	let riskReasons = risk.reasons;
-	if (children.length > 0) {
-		const childReasons = new Set(children.flatMap((c) => (c.risk ?? unassessed).reasons));
-		riskReasons = mergeReasons([
-			...(task.risk?.reasons.filter((r) => !childReasons.has(r)) ?? []).map((text) => ({ text, repo: undefined })),
-			...children.flatMap((c) => (c.risk ?? unassessed).reasons.map((text) => ({ text, repo: repoName(c) }))),
-		]);
-	}
-	riskReasons = riskReasons.filter((r) => !SAID_ELSEWHERE.test(r));
 	// 子任务在前：父任务抄来的同一条证据以子任务的原件为准
 	const outputs = [...children, task].map(currentOutput);
 	const seen = new Set<string>();
 	const evidence = outputs.flatMap((o) => o.evidence).filter((e) => !seen.has(e.id) && seen.add(e.id));
+	// 模型认为不可逆的逐条在证据里、能一条条说它错了：原因里不再说一遍
+	const raised = new Set(evidence.filter((e) => e.kind === "irreversible").map((e) => e.title));
+	const reasonsOf = (r: RiskAssessment): string[] => r.reasons.filter((x) => !raised.has(x));
+	let riskReasons = reasonsOf(risk);
+	if (children.length > 0) {
+		const childReasons = new Set(children.flatMap((c) => reasonsOf(c.risk ?? unassessed)));
+		riskReasons = mergeReasons([
+			...(task.risk ? reasonsOf(task.risk).filter((r) => !childReasons.has(r)) : []).map((text) => ({ text, repo: undefined })),
+			...children.flatMap((c) => reasonsOf(c.risk ?? unassessed).map((text) => ({ text, repo: repoName(c) }))),
+		]);
+	}
+	riskReasons = riskReasons.filter((r) => !SAID_ELSEWHERE.test(r));
 	const agentNotes = {
 		tradeoffs: all.flatMap((t) => t.agentNotes.tradeoffs),
 		rejectedOptions: all.flatMap((t) => t.agentNotes.rejectedOptions),
@@ -286,6 +303,8 @@ export function buildCard(input: CardInput): ReviewCard {
 	};
 	if (input.sampled) card.sampled = true;
 	if (verifier) card.verifier = verifier;
+	const reviewed = mergeReview(all);
+	if (reviewed) card.irreversibleReview = reviewed;
 	const manifest = task.manifests.at(-1);
 	if (manifest !== undefined) card.manifestRef = manifest;
 	if (children.length > 0) card.batch = groupBatch(children);

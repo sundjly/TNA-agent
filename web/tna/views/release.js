@@ -1,8 +1,8 @@
 /** 任务页上与外部系统有关的几块：来源、PR 与 CI、发布审批。 */
 import { h } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
-import { formatTime, toneOf } from "../model.js";
-import { button, checkbox, field, input, section, tag } from "../ui.js";
+import { formatTime, liveAt, toneOf } from "../model.js";
+import { button, checkbox, field, fold, input, section, tag } from "../ui.js";
 
 export const PROVIDERS = { github: "GitHub", linear: "Linear", alertmanager: "Alertmanager", sentry: "Sentry", generic: "Webhook" };
 const ORIGIN = labels({ issue: "需求", ci: "CI 失败", alert: "告警" });
@@ -10,6 +10,9 @@ const PULL = labels({ open: "等待合并", merged: "已合并", closed: "已关
 const CHECKS = labels({ pending: "检查进行中", passed: "检查通过", failed: "检查没有通过" });
 const RELEASE = labels({
 	proposed: "正在跑发布前检查", ready: "等你批准", blocked: "检查没有通过", releasing: "正在发布", released: "已上线", failed: "发布失败", unknown: "不确定有没有上线", abandoned: "已放弃",
+});
+const WHY = labels({
+	pending: "代码还没合到位", closed: "PR 关掉了，没有合并", releasing: "发布还没走完", abandoned: "交付或发布被放弃了", unset: "没配发布，也没写明合并即上线",
 });
 /** 第二次确认出现后停一下才能点：确认是两次独立的决定 */
 const ARM_MS = 1500;
@@ -37,12 +40,54 @@ function pullLine(task, pull) {
 		delivered && delivered.commit !== pull.head && h("div", { className: "error-text" }, tr`审阅之后分支上又有新提交，那部分没有经过 TNA 审阅。`));
 }
 
+/** 没接发布的，由委派人或项目负责人说一声上线了；观察期和交付周期从这里起算 */
+function recordForm(ctx, task, children) {
+	const mine = task.ownership.delegator === ctx.me.actor || Boolean(ctx.project(task.project)?.isOwner);
+	const live = liveAt(task);
+	const running = (task.releases ?? []).some((r) => r.status !== "abandoned" && (r.status !== "released" || live));
+	// 登记错了只能往后改；不是人登记的不在这里改
+	if (task.state !== "accepted" || task.relations.parent || running || (live && !(mine && task.releasedHow === "manual"))) return null;
+	const hint = h("p", { className: "hint" }, live ? tr`登记错了可以改，只能往后改，观察期从改的那一刻重新算。` : task.releasedAt ? tr`只知道合并过，合并不等于上线，不计入 VOAH。委派人或项目负责人可以登记上线。` : !mine ? tr`还没见到上线。委派人或项目负责人可以登记。` : task.kind === "requirement" ? tr`还没见到上线。不登记就不计入 VOAH。` : tr`还没见到上线。`);
+	if (!mine) return hint;
+	const key = `live:${task.id}`;
+	const busyKey = `release:${task.id}:record`;
+	const closed = [task, ...children].flatMap((t) => t.pullRequests ?? []).filter((p) => p.state === "closed");
+	const ack = closed.length > 0 && ctx.draft(`${key}:ack`, false);
+	const send = () => {
+		const note = ctx.draft(`${key}:note`, "").trim();
+		if (!note) return ctx.say(tr`请填写：${tr`怎么知道上线了`}`, "bad");
+		if (closed.length > 0 && !ack) return ctx.say(tr`有 PR 关掉了没有合并，先勾选确认。`, "bad");
+		const at = ctx.draft(`${key}:at`, "");
+		return ctx.act(busyKey, async () => {
+			await ctx.api.write(`/tasks/${encodeURIComponent(task.id)}/release/record`, { note, ...(at ? { at: new Date(at).toISOString() } : {}), ...(ack ? { ackClosed: true } : {}) });
+			ctx.clearDraft(`${key}:note`);
+			ctx.clearDraft(`${key}:at`);
+			ctx.clearDraft(`${key}:ack`);
+			ctx.say(tr`已登记上线，14 天观察期从现在算起。`);
+			await ctx.reload();
+		});
+	};
+	const body = () => h("div", { className: "panel" },
+		live && hint,
+		field(tr`怎么知道上线了`, input(ctx, `${key}:note`, { placeholder: tr`例如：周三的发布单已完成` })),
+		field(tr`上线时间`, input(ctx, `${key}:at`, { type: "datetime-local" }), tr`空着就是现在`),
+		closed.length > 0 && [
+			h("p", { className: "error-text" }, closed.map((p) => tr`PR #${p.number}（${p.repo}）关掉了，没有合并。`)),
+			checkbox(ctx, `${key}:ack`, tr`我核对过，改动是从别的途径上线的`)],
+		button(ctx, tr`登记`, send, { kind: "primary", busyKey, key: `${key}:send` }));
+	return live ? fold(ctx, `${key}:edit`, tr`改上线时间`, body) : [hint, fold(ctx, key, tr`登记上线`, body)];
+}
+
 /** 需求页连同子任务的一起列 */
-export function pullsSection(task, children = []) {
+export function pullsSection(ctx, task, children = [], unreleased = []) {
 	const rows = [task, ...children].flatMap((t) => (t.pullRequests ?? []).map((p) => pullLine(t, p)));
-	return (rows.length > 0 || task.releasedAt) && section(tr`交付`,
+	const record = recordForm(ctx, task, children);
+	const live = liveAt(task);
+	return (rows.length > 0 || live || record || unreleased.length > 0) && section(tr`交付`,
 		rows.length > 0 && h("ul", { className: "plain" }, rows),
-		task.releasedAt && h("p", null, tag(tr`已上线`, "ok"), " ", h("span", { className: "hint" }, formatTime(task.releasedAt))));
+		live && h("p", null, tag(tr`已上线`, "ok"), " ", h("span", { className: "hint" }, formatTime(live))),
+		unreleased.length > 0 && h("ul", { className: "plain hint" }, unreleased.map((u) => h("li", null, tr`还差 ${u.repo}：${WHY[u.why] ?? u.why}`))),
+		record);
 }
 
 function confirmStep(ctx, task, r, post) {
@@ -113,7 +158,7 @@ export const releasePanel = (ctx, task) => (task.releases ?? []).length > 0
 export function shippedLine(ctx, task) {
 	const parts = (task.pullRequests ?? []).map((p) => h("span", null, external(p.url, `PR #${p.number}`), ` ${PULL[p.state] ?? p.state}${p.checks?.total ? ` · ${checksText(p.checks)}` : ""}`));
 	const waiting = (task.releases ?? []).find((r) => ["ready", "blocked", "failed", "unknown"].includes(r.status));
-	if (task.releasedAt) parts.push(tag(tr`已上线`, "ok"));
+	if (liveAt(task)) parts.push(tag(tr`已上线`, "ok"));
 	else if (waiting) parts.push(button(ctx, tr`发布：${RELEASE[waiting.status]}`, () => ctx.go({ view: "task", id: task.id }), { kind: "link" }));
 	return parts.length > 0 && h("div", { className: "shipped" }, parts);
 }

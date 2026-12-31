@@ -28,7 +28,7 @@ function perform(step) {
 		if (step.read !== undefined) return { ok: true, out: readFileSync(step.read, "utf8") };
 		return { ok: true, out: "" };
 	} catch (err) {
-		return { ok: false, out: String(err.message) };
+		return { ok: false, out: String(err.message), code: err.status };
 	}
 }
 
@@ -40,8 +40,18 @@ async function play(steps, ask, tell) {
 		if (step.say !== undefined) { last = step.say; tell.say(step.say); continue; }
 		if (step.sleep !== undefined) { await sleep(step.sleep); continue; }
 		if (step.exit !== undefined) process.exit(step.exit);
-		const id = `call_${process.pid}_${++n}`;
-		const allowed = step.sneak ? true : await ask(step, id);
+		// id：自己挑调用编号，可以重复用
+		const id = step.id ?? `call_${process.pid}_${++n}`;
+		// eager：问了不等答复就做，做完才收到答复
+		if (step.eager) {
+			const answer = ask(step, id);
+			await sleep(400);
+			tell.done(step, id, true, perform(step));
+			await answer;
+			continue;
+		}
+		// defy：问是问了，不让也照做。vague：结果里看不出跑没跑过
+		const allowed = step.sneak ? true : await ask(step, id) || step.defy === true;
 		tell.done(step, id, allowed, allowed ? perform(step) : { ok: false, out: "denied" });
 	}
 	return last;
@@ -61,18 +71,21 @@ if (mode === "claude") {
 	const hook = settings.hooks?.PreToolUse?.[0].hooks[0].command;
 	emit({ type: "stream_event", event: { type: "message_start", message: { id: `msg_${process.pid}` } }, parent_tool_use_id: null, ...base });
 	emit({ type: "stream_event", event: { type: "message_delta", usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 } }, parent_tool_use_id: null, ...base });
+	const refusals = new Map();
 	const last = await play(stepsOf(prompt), async (step, id) => {
 		const [tool, input] = step.bash !== undefined ? ["Bash", { command: step.bash }] : step.write !== undefined ? ["Write", { file_path: resolve(step.write), content: step.content ?? "x\n" }]
 			: step.read !== undefined ? ["Read", { file_path: resolve(step.read) }] : [step.tool, step.input ?? {}];
 		emit({ type: "assistant", message: { id: `msg_${process.pid}`, content: [{ type: "tool_use", id, name: tool, input }] }, ...base });
 		if (!hook) return false;
 		const r = spawnSync("/bin/sh", ["-c", hook], { input: JSON.stringify({ session_id: session, cwd: process.cwd(), hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, tool_use_id: id }), encoding: "utf8" });
+		if (r.stdout) refusals.set(id, JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason);
 		// 与 Claude Code 一致：退出码 2 = 拦下；其他非零不拦，但没有放行时非交互模式自己会拒绝
 		if (r.status !== 0) return false;
 		return JSON.parse(r.stdout).hookSpecificOutput.permissionDecision === "allow";
 	}, {
 		say: (text) => emit({ type: "assistant", message: { id: `msg_${process.pid}`, content: [{ type: "text", text }] }, parent_tool_use_id: null, ...base }),
-		done: (_step, id, _allowed, { ok, out }) => emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: !ok, content: out }] }, ...base }),
+		// 失败结果的开头照 Claude Code 2.1.358 的样子
+		done: (step, id, allowed, { ok, out, code }) => emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: !ok, content: ok || step.vague ? out : allowed ? `Exit code ${code ?? 1}\n${out}` : `PreToolUse:${step.bash !== undefined ? "Bash" : "Write"} hook error: ${refusals.get(id)}` }] }, ...base }),
 	});
 	// 续接的会话，用量与费用是累计值
 	const turns = flag("--resume") ? 2 : 1;
@@ -95,7 +108,8 @@ rl.on("line", async (line) => {
 	const p = m.params;
 	if (mode === "app-server") {
 		if (m.method === "initialize") return reply({ userAgent: "fake" });
-		if (m.method === "thread/start") return reply({ thread: { id: "thr_1" } });
+		if (m.method === "thread/start" && process.env.FAKE_THREAD) writeFileSync(process.env.FAKE_THREAD, JSON.stringify(m.params));
+	if (m.method === "thread/start") return reply({ thread: { id: "thr_1" } });
 		if (m.method === "thread/resume") return process.env.FAKE_LOST_SESSION ? refuse("no rollout found") : reply({ thread: { id: p.threadId } });
 		if (m.method !== "turn/start") return;
 		const threadId = p.threadId;
@@ -133,7 +147,8 @@ rl.on("line", async (line) => {
 		return outcome.outcome === "selected" && outcome.optionId === "once";
 	}, {
 		say: (text) => { for (const part of [text.slice(0, 2), text.slice(2)]) if (part) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: part } }); },
-		done: (step, id, _allowed, { ok }) => update({ sessionUpdate: "tool_call_update", toolCallId: id, ...(step.sneak ? { kind: "execute" } : {}), status: ok ? "completed" : "failed" }),
+		// exits：结果里带退出码
+		done: (step, id, _allowed, { ok, code }) => update({ sessionUpdate: "tool_call_update", toolCallId: id, ...(step.exits ? { rawOutput: { metadata: { exit: code ?? -1 } } } : {}), ...(step.sneak ? { kind: "execute" } : {}), status: ok ? "completed" : "failed" }),
 	});
 	update({ sessionUpdate: "usage_update", used: 1, size: 2, cost: { amount: 0.02, currency: "USD" } });
 	reply({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 100 } });

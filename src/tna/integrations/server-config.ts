@@ -23,7 +23,8 @@ function repoName(n: Node, key: string): string {
 export function parseGitHub(n: Node, secret: Secret): GitHubTarget {
 	const base = n.optStr("base");
 	if (base !== undefined && (!/^[\w][\w./-]{0,200}$/.test(base) || base.includes("..") || base.endsWith("/"))) fail(n.at("base"), "不是合法的分支名");
-	const out: GitHubTarget = { repo: repoName(n, "repo"), token: secret(n, "tokenEnv"), apiUrl: apiUrl(n, GITHUB_API), ...(base ? { base } : {}) };
+	const merge = n.bool("mergeIsRelease");
+	const out: GitHubTarget = { repo: repoName(n, "repo"), token: secret(n, "tokenEnv"), apiUrl: apiUrl(n, GITHUB_API), ...(base ? { base } : {}), ...(merge ? { mergeIsRelease: true } : {}) };
 	n.done();
 	return out;
 }

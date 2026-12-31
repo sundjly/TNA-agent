@@ -317,12 +317,15 @@ test("createTna 带模型：起草、归属裁决、独立验证都走到，用�
 		assert.equal(task.state, "in_review", "验证器超了预算也不挡本次审阅");
 		assert.equal(task.verifier!.conclusion, "mixed");
 		assert.ok(Math.abs(task.usage.costUsd - 100.13) < 1e-9, String(task.usage.costUsd));
+		assert.ok(task.risk!.reasons.some((r) => r.startsWith("预算已经用超（费用）")), "用超了要写在卡上");
 
 		tie = first;
+		const asked = calls.filter((c) => c === "attr-model").length;
+		assert.ok(asked > 0);
 		const more = await h.app.postMessage(alice, { text: "结算页那个报错还有", project: "web" });
-		assert.equal(more.action, "attached");
-		assert.ok(calls.includes("attr-model"));
-		assert.ok(Math.abs(h.task(first).usage.costUsd - 100.15) < 1e-9);
+		assert.equal(more.action, "ask", "这个任务没有余额了：不再花钱让模型判断，直接问人");
+		assert.equal(calls.filter((c) => c === "attr-model").length, asked);
+		assert.ok(Math.abs(h.task(first).usage.costUsd - 100.13) < 1e-9);
 
 		const spent = h.task(first).usage.costUsd;
 		await h.app.stop();
@@ -360,9 +363,9 @@ it("饿久了的任务先于阻塞更多的新任务", async (h) => {
 it("父任务满足条件时策略自动验收，三个仓库各交付一次", async (h) => {
 	h.executor.proven();
 	for (const repo of ["a", "b", "c"]) {
-		for (let i = 0; i < 20; i++) h.db.run("INSERT INTO tna_orch_outcomes (tenant_id,task_type,repo,task_id,outcome) VALUES ('t1','bug-fix',?,?,'accepted_as_is')", repo, `old${i}`);
+		h.accepted(repo, 20);
 		h.db.run("INSERT INTO tna_orch_extensions (tenant_id,repo,ext) VALUES ('t1',?,'ts')", repo);
-		h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo, level: "L4", sampleRate: 0 });
+		h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo, level: "L4", sampleRate: 0.05 });
 	}
 	const parent = await h.run("暗色模式", { project: "multi", kind: "requirement" }, { autonomy: "L4" });
 	assert.equal(h.task(parent).state, "accepted", JSON.stringify(h.task(parent).risk));
@@ -481,9 +484,9 @@ it("撤回评论：作者或可操作者；父任务上可撤子任务的评论�
 /** 造出让单元得到 R0 的历史与 L4 授权 */
 function trust(h: Harness) {
 	h.executor.proven();
-	for (let i = 0; i < 20; i++) h.db.run("INSERT INTO tna_orch_outcomes (tenant_id,task_type,repo,task_id,outcome) VALUES ('t1','bug-fix','site',?,'accepted_as_is')", `old${i}`);
+	h.accepted("site", 20);
 	h.db.run("INSERT INTO tna_orch_extensions (tenant_id,repo,ext) VALUES ('t1','site','ts')");
-	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0 });
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0.05 });
 }
 
 it("撤回的评论不挡策略自动验收", async (h) => {

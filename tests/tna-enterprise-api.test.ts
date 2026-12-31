@@ -276,15 +276,51 @@ describe("基线、规模复核、账单、打断设置的接口", () => {
 		const bad = await h.call("alice", "POST", "/baselines", { project: "alpha", format: "csv", content: `${content}\nA,x,y,Z,0,1` });
 		assert.deepEqual([bad.status, /第 2 条/.test(bad.body.error.message)], [400, true]);
 		assert.equal((await h.call("alice", "POST", "/baselines", { project: "alpha", format: "csv", content })).body.baseline.sufficient, false);
+		const many = [content.split("\n")[0], ...Array.from({ length: 200 }, (_, i) => `H${i},2025-01-01,2025-01-11,M,0,30`)].join("\n");
+		assert.equal((await h.call("alice", "POST", "/baselines", { project: "alpha", format: "csv", content: many })).body.baseline.sufficient, true);
 		// 凑够 5 个有查看记录的需求，才给 VOAH 和倍数
-		for (let i = 0; i < 5; i++) h.app.store.append(HUMAN("alice"), requirement(`老需求 ${i}`), [{ type: "attention.recorded", actor: "alice", surface: "review", ms: 3_600_000 }]);
+		const old = Array.from({ length: 5 }, (_, i) => requirement(`老需求 ${i}`));
+		for (const id of old) h.app.store.append(HUMAN("alice"), id, [{ type: "attention.recorded", actor: "alice", surface: "review", ms: 3_600_000 }, { type: "release.recorded", repo: "web", at: clock.at, ref: "manual", by: "alice", how: "manual", note: "发布单" }]);
 		clock.at += 15 * DAY;
 		const row = async () => (await h.call("alice", "GET", "/metrics?project=alpha")).body.groups.voah.find((g: { size: string | null }) => g.size === null);
 		assert.deepEqual([(await row()).value, (await row()).baseline], [null, null]);
 		assert.equal((await h.call("root", "POST", "/baselines/alpha/1/lock")).status, 200);
-		assert.deepEqual([Math.round((await row()).multiple), (await row()).baseline.version], [30, 1]);
+		// 只有 1 条样本：锁得上，但不给倍数
+		assert.deepEqual([(await row()).multiple, (await row()).pending, (await row()).baseline.version], [null, "基线样本全租户合计 1 条，不足 200 条", 1]);
+		assert.equal((await h.call("root", "POST", "/baselines/alpha/2/lock")).body.baseline.rework.attributed, 0);
+		assert.deepEqual([(await row()).multiple, (await row()).pending], [null, "线上时间不含会议"]);
+
+		// 系统外时间：成员登记；看不见的项目当不存在；登记人或负责人作废
+		const add = (who: string, body: object) => h.call(who, "POST", "/outside-time", { project: "alpha", role: "pm", hours: 5, source: "calendar", ...body });
+		assert.equal((await add("bob", { project: "vaultproj", from: "2025-01-06" })).status, 404);
+		assert.equal((await add("alice", { taskId: old[0], from: "2025-01-06" })).status, 400);
+		assert.equal((await add("alice", { taskId: old[0], hours: -1 })).status, 400);
+		const added = await add("alice", { taskId: old[0] });
+		assert.deepEqual([added.status, added.body.item.by, added.body.item.hours], [200, "alice", 5]);
+		assert.equal((await add("alice", { taskId: old[0] })).status, 409);
+		for (const hours of [0, 0.01]) assert.equal((await add("alice", { taskId: old[1], hours })).status, 400, "0 小时等于没登记");
+		assert.deepEqual([(await row()).multiple, (await row()).pending], [null, "系统外时间只登记了 1/5 个需求"]);
+		for (const id of old.slice(1)) assert.equal((await add("alice", { taskId: id, hours: 1.25 })).status, 200);
+		// 15 点 ÷（线上 5 + 登记的 5 + 4×1.25 小时）= 1，基线 0.1
+		assert.deepEqual([Math.round((await row()).multiple), (await row()).denominator, (await row()).baseline.version], [10, 15, 2]);
+		const seen = (await h.call("bob", "GET", "/outside-time?project=alpha")).body.items;
+		assert.deepEqual(seen.map((o: { voidable: boolean }) => o.voidable), Array(5).fill(false));
+		const path = `/outside-time/${added.body.item.id}/void`;
+		assert.equal((await h.call("bob", "POST", path, { reason: "x" })).status, 403);
+		assert.equal((await h.call("carol", "GET", "/outside-time?project=alpha")).status, (await h.call("carol", "GET", "/projects")).body.projects.some((p: { id: string }) => p.id === "alpha") ? 200 : 404);
+		assert.equal((await h.call("alice", "POST", path, { reason: "单位填错" })).status, 200);
+		assert.deepEqual([(await row()).multiple, (await row()).pending], [null, "系统外时间只登记了 4/5 个需求"], "作废了就不算登记过");
 		const listed = (await h.call("alice", "GET", "/baselines")).body.projects;
-		assert.deepEqual([listed.length, listed[0].current, listed[0].versions[0].lockedBy], [1, 1, "root"]);
+		assert.deepEqual([listed.length, listed[0].current, listed[0].versions[0].lockedBy], [1, 2, "root"]);
+	});
+
+	test("埋点检出率：带后缀的验证器也不是人，不能拿来凑满 3 位", async () => {
+		const plant = (reviewer: string, detected: number) => h.db.run("INSERT INTO review_plants (tenant_id, task_id, reviewer, detected, at) VALUES (?,?,?,?,?)", "t1", `plant_${reviewer}`, reviewer, detected, clock.at);
+		for (const who of ["alice", "bob", "verifier", "verifier:claude"]) plant(who, who.startsWith("verifier") ? 0 : 1);
+		const rate = async () => (await h.call("alice", "GET", "/metrics")).body.items.find((i: { id: string }) => i.id === "human_detection_rate");
+		assert.deepEqual([(await rate()).value, (await rate()).denominator], [null, 0], "真人只有两位");
+		plant("carol", 1);
+		assert.deepEqual([(await rate()).value, (await rate()).denominator], [1, 3]);
 	});
 
 	test("趋势按周给点，带目标", async () => {

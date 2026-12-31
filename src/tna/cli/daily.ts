@@ -1,14 +1,16 @@
 /** 每天都用的命令：把接口的数据排成人能直接读、直接决定的样子。其余命令走通用输出。 */
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { ts } from "../../../web/tna/i18n.js";
 import {
-	addSubtask, AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent,
-	type ContractForm, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
+	addSubtask, AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent, canFollow, repliedHint,
+	type ContractForm, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, MEMORY_STATUS_LABELS, progressText, riskInfo, stateLabel, VERIFIER_LABELS, riskNotes,
 } from "../../../web/tna/model.js";
 import { parseConstraint } from "../../../web/tna/constraints.js";
 import { qrText } from "../../../web/tna/qr.js";
 import { connectStream } from "../../../web/tna/sse.js";
-import type { ContractDraft, DecisionRequest, InboxItem, ReviewCard, Task } from "../types.ts";
+import type { ContractDraft, DecisionRequest, InboxItem, MemoryEntry, ReviewCard, Task } from "../types.ts";
 import type { TaskSummary } from "../api/views.ts";
 import type { Call, Globals } from "./args.ts";
 import { UsageError } from "./args.ts";
@@ -42,10 +44,22 @@ async function ask(question: string): Promise<string> {
 }
 export const yes = async (question: string): Promise<boolean> => /^(?:y|yes|是|好)$/i.test(await ask(`${ts(question)} [y/N]`));
 
+function save(file: string, content: string | Buffer): true {
+	const path = resolve(file);
+	// 里面有全部数据：只给自己读
+	writeFileSync(path, content, { mode: 0o600 });
+	say(`已写入 ${path}`);
+	return true;
+}
+/** 要原样输出的：--out 写进文件，--json 打到标准输出 */
 const raw = ({ call }: Context, value: unknown): boolean => {
+	if (call.globals.out !== undefined) return save(call.globals.out, `${JSON.stringify(value, null, 2)}\n`);
 	if (call.globals.json) console.log(JSON.stringify(value, null, 2));
 	return call.globals.json;
 };
+
+/** 等待的原因就是下面要列的那个问题：不说两遍 */
+const asked = (task: Task): boolean => openDecisions(task).some((r) => r.question === task.waitingOn?.reason);
 
 type TaskView = Task & { draft?: ContractDraft };
 interface TaskReply { task: TaskView; draftHash?: string; progress?: Parameters<typeof progressText>[0]; children: TaskSummary[] }
@@ -71,6 +85,8 @@ function contractText(task: TaskView, steps: ContractForm["subtasks"] = contract
 	}
 	lines.push(heading("预算与自主等级"), ts(`  ${c.budget.timeMin} 分钟，${formatUsd(c.budget.costUsd)}，最多打断 ${c.budget.interrupts} 次；${label(AUTONOMY_LABELS, c.autonomy)}`));
 	if (draft.suggestedSize) lines.push(ts(`  建议规模 ${draft.suggestedSize}`));
+	const risk = riskNotes(task);
+	if (risk.length) lines.push(heading(task.notHighRisk ? "不算高风险" : "算成了高风险"), ...risk.map((l) => `  ${yellow("!")} ${text(l)}`), ...(task.notHighRisk ? [] : [dim(ts(`  其实不是：tna task not-high-risk ${shortId(task.id)}`))]));
 	if (draft.openQuestions.length) lines.push(heading("起草时拿不准的地方"), list(draft.openQuestions, "?"), dim(ts(`  补充说明：tna task redraft ${shortId(task.id)} --background "…"`)));
 	return lines.join("\n");
 }
@@ -80,7 +96,9 @@ function decisionText(task: Task, request: DecisionRequest): string {
 		`${bold(yellow("?"))} ${bold(text(request.question))}`,
 		...request.options.map((o, i) => `  ${cyan(String(i + 1))}. ${text(o.label)}${i === request.recommended ? dim(ts("（推荐）")) : ""}${o.consequence ? `\n     ${dim(text(o.consequence))}` : ""}`),
 		dim(`  ${decisionTiming(request, Date.now())}`),
+		...(request.replied ? [yellow(`  ${repliedHint(request, "")}`)] : []),
 		dim(`  tna decide ${shortId(task.id)} <1-${request.options.length}>`),
+		...(canFollow(request) ? [dim(`  tna task follow ${shortId(task.id)} ${request.id}`)] : []),
 	].join("\n");
 }
 
@@ -89,16 +107,39 @@ function next(task: Task): string | undefined {
 	if (task.state === "clarifying") return `tna confirm ${id}`;
 	if (task.state === "in_review") return `tna review ${id}`;
 	if (task.state === "failed") return `tna task retry ${id} "…"`;
+	if (["ready", "running", "verifying", "changes_requested"].includes(task.state)) return `tna wait ${id}`;
 	return undefined;
 }
+
+/** 对任务做了一件事之后的回话：是哪个任务、现在到哪、下一步。整个任务对象用 --json 看 */
+export function taskChanged(task: Task): string {
+	const step = next(task);
+	return [`${bold(clean(task.title))}  ${dim(task.id)}`, `${stateLabel(task.state)} · ${clean(task.project)}`, ...(step ? [`→ ${cyan(step)}`] : [])].join("\n");
+}
+
+type MemoryBrief = Pick<MemoryEntry, "id" | "status" | "namespace" | "content">;
+/** 记忆动过之后的回话：一行，编号留着接着用 */
+export const memoryChanged = (m: MemoryBrief): string => table([[cyan(m.id), label(MEMORY_STATUS_LABELS, m.status), m.namespace, m.content]]);
 
 function taskText({ task, progress, children }: TaskReply): string {
 	const lines = [`${bold(clean(task.title))}  ${dim(task.id)}`, `${stateLabel(task.state)} · ${clean(task.project)} · ${formatUsd(task.usage.costUsd)}`];
 	if (task.intent.goal !== task.title) lines.push("", clean(task.intent.goal));
-	if (task.waitingOn) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
+	if (task.unpriced) lines.push(yellow(ts("! 有的模型没配价格，花费记成 0：费用预算对它不起作用，只有时长预算管用")));
+	if (task.waitingOn && !asked(task)) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
 	if (task.state === "failed" && task.failure) lines.push("", `${red("✗")} ${text(task.failure.reason)}`);
+	const report = task.state === "failed" ? task.failure?.report : undefined;
+	if (report) {
+		lines.push(...report.tried.map((t) => `  ${ts("之前没通过")}  ${text(t.text)}${t.times > 1 ? ` ×${t.times}` : ""}`));
+		lines.push(`  ${ts(`跑了 ${report.runs} 次，花了 ${formatUsd(report.costUsd)}，用时 ${Math.round(report.activeMs / 60_000)} 分钟`)}`, ...report.next.map((n) => `→ ${ts(n)}`));
+	}
 	for (const r of openDecisions(task)) lines.push("", decisionText(task, r));
 	if (task.state === "clarifying" && task.draft) lines.push(contractText(task));
+	if (task.leftovers) {
+		const todo = task.leftovers.find((l) => !l.outcome);
+		lines.push(heading("取消前已经做了的（没有自动撤销）"), table(task.leftovers.map((l) => [`  ${l.outcome ? green("✓") : yellow("!")} ${l.id}`, text(l.what), dim(ts(l.outcome === "undone" ? "已经收拾了" : l.outcome === "kept" ? "留着" : l.certain ? "" : "说不清做没做成"))])));
+		if (todo) lines.push("", `→ ${cyan(`tna task leftover ${shortId(task.id)} ${todo.id} undone|kept`)}`);
+	}
+	if (task.advice) lines.push(heading("agent 的建议"), clean(task.advice.text).split("\n").map((l) => `  ${ts(l)}`).join("\n"));
 	if (task.plan.length && task.state !== "clarifying") lines.push(heading("计划"), ...task.plan.map((s) => `  ${s.status === "done" ? green("✓") : s.status === "active" ? cyan("▸") : " "} ${text(s.text)}`));
 	if (progress) lines.push(heading("子任务"), `  ${progressText(progress)}`);
 	if (children.length) lines.push(table(children.map((c) => [`  ${shortId(c.id)}`, stateLabel(c.state), c.title, dim(clean(executorName([], c.executor)))])));
@@ -116,7 +157,7 @@ function pastText({ task, history }: { task: TaskView; history: { seq: number; t
 	];
 	if (task.intent.goal !== task.title) lines.push("", clean(task.intent.goal));
 	if (task.contract) lines.push("", ts(`自主等级：${label(AUTONOMY_LABELS, task.contract.autonomy)}`), ...task.contract.criteria.map((x) => `  ${text(x.text)}  ${dim(criterionLabel(x.status))}`));
-	if (task.waitingOn) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
+	if (task.waitingOn && !asked(task)) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
 	for (const r of openDecisions(task)) lines.push("", `${yellow("?")} ${text(r.question)}`, list(r.options.map((o) => o.label)));
 	return lines.join("\n");
 }
@@ -146,10 +187,18 @@ function criterionLines(card: ReviewCard, x: ReviewCard["criteria"][number]): st
 const constraintLine = (x: ReviewCard["constraints"][number]): string =>
 	`  ${x.status === "met" ? green("✓") : x.status === "violated" ? red("✗") : yellow("○")} ${text(x.text)}  ${dim(ts(CONSTRAINT_WORDS[x.status]))}${x.detail ? `\n      ${dim(text(x.detail))}` : ""}`;
 
+/** 模型认为不可逆的：每条一行，说错了怎么标跟在后面 */
+const raisedLines = (card: ReviewCard): string[] => card.evidence.filter((e) => e.kind === "irreversible").map((e) => {
+	const line = `  - ${text(e.title)}${card.batch && e.repo ? dim(`  ${clean(e.repo)}`) : ""}`;
+	return `${line}\n      ${dim(e.dismissed ? `${ts("已标为误报")}：${clean(e.dismissed.reason)}` : ts(`说错了？tna task dismiss-finding ${shortId(card.taskId)} ${e.id} "为什么"`))}`;
+});
+
 const SECTIONS: Record<string, (card: ReviewCard) => string[]> = {
 	criteria: (c) => [...c.criteria.map((x) => criterionLines(c, x)), ...c.constraints.map(constraintLine)],
 	unverified: (c) => (c.unverified.length ? [list(c.unverified, yellow("!"))] : []),
-	risk: (c) => [`  ${riskInfo(c.risk).label}`, ...(c.riskReasons.length ? [list(c.riskReasons)] : []), ...(c.sensitiveSurfaces.length ? [ts(`  敏感位置：${c.sensitiveSurfaces.join("、")}`)] : []),
+	risk: (c) => [`  ${riskInfo(c.risk).label}`, ...(c.riskReasons.length ? [list(c.riskReasons)] : []),
+		...raisedLines(c),
+		...(c.irreversibleReview?.status === "off" ? [dim(`  ${ts("没有配复核模型，不可逆动作只靠规则认")}`)] : c.irreversibleReview?.status === "nothing" ? [dim(`  ${ts("只改了文档和测试代码，没有要让模型看的")}`)] : []), ...(c.sensitiveSurfaces.length ? [ts(`  敏感位置：${c.sensitiveSurfaces.join("、")}`)] : []),
 		...(c.irreversible.length ? [red(ts(`  不可逆：${c.irreversible.map((e) => label(EFFECT_LABELS, e)).join("、")}`))] : [])],
 	notes: (c) => (["tradeoffs", "rejectedOptions", "uncertainties"] as const).flatMap((k) => (c.agentNotes[k].length ? [dim(`  ${ts({ tradeoffs: "权衡", rejectedOptions: "放弃的做法", uncertainties: "没把握的地方" }[k])}`), list(c.agentNotes[k])] : [])),
 	changes: (c) => [...c.changeGroups.flatMap((g) => [`  ${bold(text(g.intent))}`, ...(g.summary ? [`    ${text(g.summary)}`] : []), ...g.files.map((f) => `    ${clean(f)}`)]), dim(`  tna diff ${shortId(c.taskId)}`)],
@@ -189,13 +238,24 @@ const section = (card: ReviewCard, id: string): string => {
 	return [heading(id === "steps" ? "没打扰你就放行的" : label(BLOCK_LABELS, id)), ...(lines.length ? lines : [ts("  没有")])].join("\n");
 };
 
+/** 这次没照着做的规矩：谁弄的、现在按什么 */
+function departure(d: NonNullable<ReviewCard["deviations"]>[number]): string {
+	const [rule, by, instead] = [clean(d.rule), clean(d.by), clean(d.instead ?? "")];
+	if (d.how === "removed") return `本任务没有用规矩「${rule}」：${by} 在这个任务里剔除了它`;
+	if (d.how !== "expired") return `本任务按未确认的说法偏离了项目规矩：「${rule}」，${by} 改成「${instead}」，负责人还没确认`;
+	return instead ? `本任务没有用项目规矩「${rule}」：${by} 说它过期了，要换成「${instead}」，负责人还没确认` : `本任务没有用项目规矩「${rule}」：${by} 说它过期了，负责人还没确认`;
+}
+
 function cardHead(card: ReviewCard): string {
 	const [first = "", ...rest] = card.verdictParts;
+	const stood = card.decisions.filter((d) => d.by.kind === "system");
 	const bad = card.criteria.some((x) => x.status === "fail") || card.constraints.some((x) => x.status === "violated") || card.verifier?.conclusion === "fail";
 	return [
 		`${bold(clean(card.title))}  ${dim(card.taskId)}`,
 		`${stateLabel(card.state)} · ${riskInfo(card.risk).label}`,
 		(bad ? red : bold)(text(first)), ...rest.map(text),
+		...(card.deviations ?? []).map((d) => yellow(text(departure(d)))),
+		...(stood.length ? [yellow(ts("没人答，系统按 agent 的推荐继续；不代表人批准")), ...stood.map((d) => `  ${text(d.question)} → ${text(d.choice)}`)] : []),
 		...(card.paceWarning ? [yellow(text(card.paceWarning))] : []),
 	].join("\n");
 }
@@ -215,10 +275,11 @@ const review: Handler = async (c) => {
 		const said = section(card, id);
 		if (said) console.log(said);
 	}
-	if (card.evidence.length) console.log(`${heading("证据")}\n${table(card.evidence.map((e) => [`  ${e.ok === false ? "✗" : "✓"} ${e.id}`, e.kind, ts(e.title)]))}`);
+	const proofs = card.evidence.filter((e) => e.kind !== "irreversible");
+	if (proofs.length) console.log(`${heading("证据")}\n${table(proofs.map((e) => [`  ${e.ok === false ? "✗" : "✓"} ${e.id}`, e.kind, ts(e.title)]))}`);
 	const open = card.comments.filter((x) => x.status === "open");
 	if (open.length) console.log(`${heading("留言")}\n${table(open.map((x) => [`  ${x.id}`, x.text]))}`);
-	if (!card.actions.length) return;
+	if (!card.actions.includes("accept")) return;
 	const id = shortId(card.taskId);
 	console.log(`\n→ ${cyan(`tna accept ${id}`)}  ${cyan(`tna changes ${id} "…"`)}`);
 };
@@ -228,7 +289,7 @@ function mustSee(card: ReviewCard, id: string): string[] {
 	const items: Partial<Record<string, string[]>> = {
 		criteria: [...card.criteria.filter((x) => x.status !== "pass").map((x) => criterionLines(card, x)), ...card.constraints.filter((x) => x.status === "violated" || x.status === "unknown").map(constraintLine)],
 		unverified: card.unverified.map((u) => `  ${yellow("!")} ${text(u)}`),
-		risk: [...card.irreversible.map((e) => `  ${red(ts(`不可逆：${label(EFFECT_LABELS, e)}`))}`), ...card.riskReasons.map((r) => `  - ${text(r)}`), ...card.sensitiveSurfaces.map((s) => `  ${ts(`敏感位置：${s}`)}`)],
+		risk: [...card.irreversible.map((e) => `  ${red(ts(`不可逆：${label(EFFECT_LABELS, e)}`))}`), ...card.riskReasons.map((r) => `  - ${text(r)}`), ...raisedLines(card), ...card.sensitiveSurfaces.map((s) => `  ${ts(`敏感位置：${s}`)}`)],
 		notes: card.agentNotes.uncertainties.map((u) => `  ? ${text(u)}`),
 		verifier: card.verifier?.findings.filter((f) => !f.dismissed && !f.evidenceId).map((f) => `  ${finding(f)}`),
 		changes: card.changeGroups.map((g) => [`  ${bold(text(g.intent))} ${text(g.summary)}`, ...g.files.map((f) => `    ${clean(f)}`)].join("\n")),
@@ -242,6 +303,7 @@ const accept: Handler = async (c) => {
 	const { globals, body, params } = c.call;
 	const started = Date.now();
 	const { card, version } = await cardOf(c);
+	if (!card.actions.includes("accept")) throw new UsageError(`现在还不能验收（${stateLabel(card.state)}）：tna show ${shortId(card.taskId)} 看现在到哪了`);
 	const must = card.mustInspect;
 	let inspected = ((body.inspected as string[] | undefined) ?? []).flatMap((x) => x.split(","));
 	const terminal = interactive() && !globals.json;
@@ -287,20 +349,37 @@ function divide(task: TaskView, form: ContractForm, globals: Globals): void {
 	}
 }
 
+const BUDGET = ["timeMin", "costUsd", "interrupts"] as const;
+/** 旗标里改的几条先放进草案再打印：让人点头的得是真正要开工的那一份。写得不对的留给服务端说 */
+function amended(task: TaskView, body: Record<string, unknown>): TaskView {
+	const contract = { ...task.draft!.contract };
+	if (typeof body.autonomy === "string") contract.autonomy = body.autonomy as typeof contract.autonomy;
+	if (Array.isArray(body.constraints)) contract.constraints = body.constraints.map(String);
+	const budget = body.budget as Partial<typeof contract.budget> | undefined;
+	if (budget && BUDGET.every((k) => typeof budget[k] === "number")) contract.budget = budget as typeof contract.budget;
+	if (Array.isArray(body.criteria) && body.criteria.every((x) => typeof x?.text === "string")) contract.criteria = body.criteria as typeof contract.criteria;
+	return { ...task, draft: { ...task.draft!, contract } };
+}
+
 const confirm: Handler = async (c) => {
 	const { params, body, globals } = c.call;
 	const started = Date.now();
 	const out = (await c.client.json("GET", taskPath(params.id!))) as TaskReply;
 	const task = { ...out.task, ...(out.draftHash ? { draftHash: out.draftHash } : {}) };
 	if (task.state !== "clarifying" || !task.draft) throw new UsageError(`现在不需要确认契约（${stateLabel(task.state)}）`);
+	const missing = body.budget !== undefined && BUDGET.filter((k) => !Object.hasOwn(Object(body.budget), k));
+	if (missing && missing.length) throw new UsageError(`--budget 的三项要一起给，还缺 ${missing.join("、")}。例如 --budget '${JSON.stringify(Object.fromEntries(BUDGET.map((k) => [k, (body.budget as Record<string, number>)?.[k] ?? task.draft!.contract.budget[k]])))}'`);
+	const added = (typeof globals.add === "string" ? globals.add.split("\n") : []).map((x) => x.trim()).filter(Boolean).map((text) => ({ text, check: "human" as const }));
+	if (added.length && body.criteria) throw new UsageError("--add 和 --criteria 不能一起用：--criteria 已经是整份标准");
 	const form = contractForm(task);
+	form.criteria.push(...added.map((x, i) => ({ key: `new-${i}`, ...x })));
 	form.size = String(body.size ?? "");
 	divide(task, form, globals);
-	if (!globals.json) console.log(`${bold(clean(task.title))}\n${contractText(task, form.subtasks)}\n`);
+	if (!globals.json) console.log(`${bold(clean(task.title))}\n${contractText(amended(task, added.length ? { ...body, criteria: [...task.draft.contract.criteria, ...added] } : body), form.subtasks)}\n`);
 	if (task.kind === "requirement" && !form.size && interactive()) form.size = (await ask("需求规模（S、M、L）：")).toUpperCase();
 	const problem = contractProblem(task, form);
 	if (problem) throw new UsageError(task.kind === "requirement" && !form.size ? `${problem}：--size S|M|L` : problem);
-	if (interactive() && !globals.yes && !await yes("按这份契约开始？")) return say("没有确认；改契约用 --criteria、--constraints、--budget，或 tna task redraft"), 1;
+	if (interactive() && !globals.yes && !await yes("按这份契约开始？")) return say("没有确认；补一条标准用 --add，改契约用 --criteria、--constraints、--budget，或 tna task redraft"), 1;
 	const reply = await c.client.json("POST", taskPath(params.id!, "/confirm"), { body: { ...confirmRequest(task, form, Date.now() - started), ...body } }) as { task: Task };
 	if (raw(c, reply)) return;
 	say(`已开始：${stateLabel(reply.task.state)}`);
@@ -309,15 +388,19 @@ const confirm: Handler = async (c) => {
 
 const DONE: Record<string, string> = { attached: "归入已有任务", created: "已建任务", ask: "拿不准该归到哪里，请你选", chat: "只当作对话，没有建任务", undone: "已撤销" };
 
+interface Routed { messageId: string; action: string; reason: string; task?: { id: string; title: string; state: string }; options?: { taskId: string; title: string }[] }
+/** 一句话归到了哪里 */
+export const routed = (out: Routed): string => `${ts(DONE[out.action] ?? out.action)}${out.task ? `${ts("：")}${bold(clean(out.task.title))}  ${dim(shortId(out.task.id))}` : ""}  ${dim(text(out.reason))}`;
+
 const delegate: Handler = async (c) => {
 	const { body, globals } = c.call;
 	if (body.taskId === undefined && body.project === undefined) {
 		const project = c.project();
 		if (project) body.project = project;
 	}
-	const out = await c.client.json("POST", "/messages", { body }) as { messageId: string; action: string; reason: string; task?: { id: string; title: string; state: string }; options?: { taskId: string; title: string }[] };
+	const out = await c.client.json("POST", "/messages", { body }) as Routed;
 	if (raw(c, out)) return;
-	console.log(`${ts(DONE[out.action] ?? out.action)}${out.task ? `：${bold(clean(out.task.title))}  ${dim(shortId(out.task.id))}` : ""}  ${dim(text(out.reason))}`);
+	console.log(routed(out));
 	if (out.action === "ask") {
 		for (const o of out.options ?? []) console.log(`  ${clean(o.title)}  ${cyan(`tna message reassign ${out.messageId} --task-id ${o.taskId}`)}`);
 	}
@@ -334,23 +417,28 @@ const delegate: Handler = async (c) => {
 };
 
 const inbox: Handler = async (c) => {
-	const out = await c.client.json("GET", "/inbox") as { items: InboxItem[]; digest: InboxItem[] };
+	const out = await c.client.json("GET", "/inbox", { query: { viewing: "1" } }) as { items: InboxItem[]; digest: InboxItem[] };
 	if (raw(c, out)) return;
 	const items = [...out.items, ...out.digest];
 	if (!items.length) return say("没有等你处理的事");
 	// 为什么排在前面：停着多少需求点、多少任务在干等。谁都没有就不占这一列
 	const why = (i: InboxItem) => [i.points ? ts(`关系到 ${i.points} 个需求点`) : "", i.blocking > 0 ? ts(`阻塞 ${i.blocking} 个任务`) : ""].filter(Boolean).join(" · ");
 	const reasons = items.some((i) => why(i) !== "");
-	console.log(table(items.map((i) => [cyan(i.session ? i.session.id : shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title])));
+	const list = (rows: InboxItem[]) => table(rows.map((i) => [cyan(i.session ? i.session.id : i.conflicts || i.replaced || i.remember ? "memory" : shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title]));
+	if (out.items.length) console.log(list(out.items));
+	if (out.digest.length) console.log(`${out.items.length ? "\n" : ""}${dim(ts(`有 ${out.digest.length} 件在等你，不急，先没有打扰你：`))}\n${list(out.digest)}`);
 	for (const { decision, routes, ask } of items) {
 		if (!routes || !decision) continue;
 		console.log(`\n${ts(ask)}`);
 		for (const [i, o] of decision.options.entries()) console.log(`  ${ts(o.label)}  ${cyan(`tna message reassign ${decision.id} ${routes[i] ? `--task-id ${routes[i]}` : "--new-task"}`)}`);
 	}
-	const [first] = items;
+	for (const { replaced } of items) if (replaced) console.log(`\n${replaced.loser} → ${replaced.winner}\n→ ${cyan(`tna memory restore ${replaced.id}`)}`);
+	for (const { remember } of items) if (remember) console.log(`\n${remember.texts.join("\n")}\n→ ${cyan(remember.memories.map((id) => `tna memory confirm ${id}`).join("; "))}`);
+	const first = items.find((i) => !i.replaced && !i.remember);
+	if (!first) return;
 	// 自己开的会话：代码在那台机器上，只能去那里看；看过了从这里拿掉
 	if (first!.session) console.log(`\n→ ${first!.session.machine ? ts(`在 ${first!.session.machine} 上。到那个仓库里运行 tna check 看细节；看过了：`) : ts("到那个仓库里运行 tna check 看细节；看过了：")}${cyan(`tna session done ${first!.session.id}`)}`);
-	else console.log(`\n→ ${cyan(first!.recall ? `tna recall show ${first!.recall}` : `tna show ${shortId(first!.taskId)}`)}`);
+	else console.log(`\n→ ${cyan(first!.conflicts ? "tna memory supersessions proposed" : first!.recall ? `tna recall show ${first!.recall}` : `tna show ${shortId(first!.taskId)}`)}`);
 };
 
 // ── 记忆与追回 ──
@@ -395,9 +483,9 @@ const retire = (verb: "correct" | "stale"): Handler => async (c) => {
 	const { params, body, given, globals } = c.call;
 	let was = body.was as string | undefined;
 	if (!given.has("was") && interactive() && !globals.json) was = await yes("它原来就是错的吗？是：追查用过它的任务；否：只是从今以后不适用") ? "wrong" : "outdated";
-	const out = await c.client.json("POST", `/memories/${encodeURIComponent(params.id!)}/${verb}`, { body: { ...body, ...(was ? { was } : {}) } }) as { recall?: string };
+	const out = await c.client.json("POST", `/memories/${encodeURIComponent(params.id!)}/${verb}`, { body: { ...body, ...(was ? { was } : {}) } }) as { memory: MemoryBrief; recall?: string };
 	if (raw(c, out)) return;
-	console.log(generic(out as Parameters<typeof generic>[0]));
+	console.log(memoryChanged(out.memory));
 	if (!was) say("没有追查过去做完的任务；如果它原来就是错的，运行 tna memory recall");
 	if (out.recall) console.log(`\n→ ${cyan(`tna recall show ${out.recall}`)}`);
 };
@@ -435,15 +523,24 @@ const diff: Handler = async (c) => {
 	// 每次提交都留着自己的补丁，看最后一次的
 	const lastRun = picked.at(-1)?.runId;
 	const shown = params.artifactId === undefined ? picked.filter((a) => a.runId === lastRun) : picked;
-	if (raw(c, shown)) return;
+	const file = c.call.globals.out;
+	// --out 要的是补丁本身；--json 才是补丁的清单
+	if ((file === undefined || c.call.globals.json) && raw(c, shown)) return;
 	if (!shown.length && params.artifactId === undefined) return say("还没有改动");
+	const patch: Buffer[] = [];
 	for (const id of shown.length ? shown.map((a) => a.id) : [params.artifactId!]) {
 		const res = await c.client.send("GET", taskPath(params.id!, `/artifacts/${encodeURIComponent(id)}`));
+		if (file !== undefined) {
+			patch.push(Buffer.from(await res.arrayBuffer()));
+			if (res.headers.get("x-truncated")) console.error(yellow(ts("内容过长，只取了前面一段")));
+			continue;
+		}
 		const body = await res.text();
 		// 接管道时一个字节都不改，才能喂给 git apply
 		process.stdout.write(process.stdout.isTTY ? clean(body).replace(/^([+-])(.*)$/gm, (line, mark: string) => (mark === "+" ? green(line) : red(line))) : body);
 		if (res.headers.get("x-truncated")) console.error(yellow(ts("内容过长，只取了前面一段")));
 	}
+	if (file !== undefined) save(file, Buffer.concat(patch));
 };
 
 const releaseConfirm: Handler = async (c) => {
@@ -468,6 +565,7 @@ const events: Handler = async (c) => {
 };
 
 const watch: Handler = async (c) => {
+	if (c.call.globals.out !== undefined) throw new UsageError("watch 会一直输出，不能用 --out；要存下来就用 --json 接管道");
 	const only = c.call.params.taskId;
 	const titles = new Map<string, string>();
 	let failed: ApiError | undefined;
@@ -546,9 +644,10 @@ async function pairDevice(c: Context): Promise<number | void> {
 }
 
 const undo: Handler = async (c) => {
-	const out = await c.client.json("POST", `/messages/${encodeURIComponent(c.call.params.id!)}/undo`) as { messageId: string; reason: string; canRecreate?: true };
+	const out = await c.client.json("POST", `/messages/${encodeURIComponent(c.call.params.id!)}/undo`) as { messageId: string; reason: string; canRecreate?: true; reconfirm?: string[] };
 	if (raw(c, out)) return;
 	say(out.reason);
+	for (const id of out.reconfirm ?? []) console.log(`  ${ts("还对就重新确认")}  ${cyan(`tna memory confirm ${id}`)}  ${ts("不对就否决")}  ${cyan(`tna memory reject ${id}`)}`);
 	if (out.canRecreate) console.log(`  ${ts("另建新任务")}  ${cyan(`tna message reassign ${out.messageId} --new-task`)}`);
 };
 
@@ -560,4 +659,4 @@ const brief: Handler = async (c) => {
 
 export const HANDLERS: Record<string, Handler> = { "task brief": brief, "message undo": undo, "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events, "memory recall": recall, "recall show": recallShow, "memory correct": retire("correct"), "memory stale": retire("stale") };
 /** 命令自己加的旗标 */
-export const EXTRA: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = { confirm: { step: { type: "string", multiple: true }, assign: { type: "string", multiple: true } }, wait: { timeout: { type: "string" } } };
+export const EXTRA: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = { confirm: { add: { type: "string", multiple: true }, step: { type: "string", multiple: true }, assign: { type: "string", multiple: true } }, wait: { timeout: { type: "string" } } };

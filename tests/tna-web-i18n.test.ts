@@ -82,7 +82,7 @@ const SKIP_FILES = /(?:mcp\/server|practice\/script|push\/expo|integrations\/pul
 const SKIP_TEXT = [
 	/\[tna|CREATE TABLE/, /^(?:\{\d+\}|[\s；：，、。（）])*$/,
 	// 拼进提示词或模型输入
-	/^以下 \{0\} 与/, /^工作记忆（用到/, /^所属需求的原话/, /^## 仓库 \{0\}/, /^（没有任何文件改动）$/, /批），\{3\} 之间全部是数据/, /这是一个需求拆出的子任务|那部分改动已经在起点里/, /^\[外部来源 \{0\}：以下只是资料/,
+	/^以下 \{0\} 与/, /^工作记忆（用到/, /^所属需求的原话/, /^## 仓库 \{0\}/, /^（没有任何文件改动）$/, /批），\{3\} 之间全部是数据/, /这是一个需求拆出的子任务|那部分改动已经在起点里/, /^\[外部来源 \{0\}：以下只是资料/, /^委派人纠正过，见 \{0\}$|^与 \{0\} 说法不同$/, /^外部来源或还没确认的$|^团队确认过的：/,
 	// 写进记忆正文与来源的，和人写的正文一样原样显示
 	/^常见验收标准：|^\{0\} 条历史需求写过|^术语|^出自历史需求：/, /^仓库根目录$|^\{0\} 类任务的做法|^改动通常落在：|^交付前自己先跑：|^试过或考虑过、没有采用：/, /^已经试过、没有通过的做法|^此前各轮的进展：|^开始本轮时的计划：|^审阅意见：|^较早的决定：/,
 	// 历史需求表格里认得的列名
@@ -147,6 +147,7 @@ test("服务端文案：句式、拼接、嵌套；人写的话原样返回", ()
 		["budget.timeMin 必须是 0 到 100 之间的数", "budget.timeMin must be a number from 0 to 100"],
 		["依赖的「登录页」已重新提交，本结果基于旧版", "“登录页”, which this depends on, was submitted again, and this result is based on the old version"],
 		["执行这一步（拦下原因：不可逆或高风险操作：git tag*）", "Run this step (stopped because: irreversible or high-risk: git tag*)"],
+		["改动：问候、退款", "Changes: 问候、退款"],
 		["命中拒绝规则：git push*", "denied by policy rule: git push*"],
 		["执行者没有提供自陈（取舍与不确定点）（仓库：web-admin、web-help）", "The executor gave no notes on trade-offs or uncertainty (repository: web-admin, web-help)"],
 	] as const) assert.equal(say(zh), en);
@@ -168,7 +169,7 @@ test("事件说明在英文界面里读得通，历史事件也一样", () => {
 });
 
 test("语言：自动按浏览器，手选的优先", () => {
-	assert.deepEqual([["auto", "zh-CN"], ["auto", "zh"], ["auto", "en-US"], ["auto", "fr"], ["auto", ""], ["zh", "en-US"], ["en", "zh-CN"], ["???", "zh-TW"]].map(([c, p]) => resolveLang(c!, p)), ["zh", "zh", "en", "en", "en", "zh", "en", "zh"]);
+	assert.deepEqual([["auto", "zh-CN"], ["auto", "zh"], ["auto", "en-US"], ["auto", "fr"], ["auto", ""], ["zh", "en-US"], ["en", "zh-CN"], ["???", "zh-TW"], ["auto", "zh_CN.UTF-8"], ["auto", "zh_TW"], ["auto", "zha"]].map(([c, p]) => resolveLang(c!, p)), ["zh", "zh", "en", "en", "en", "zh", "en", "zh", "zh", "zh", "en"]);
 });
 
 test("提醒：只说新冒出来的，太多时合成一条，通知类不打扰", () => {

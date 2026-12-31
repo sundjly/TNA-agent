@@ -7,7 +7,7 @@
  */
 import type { EvidenceConfig } from "../evidence/ports.ts";
 import type {
-	AutonomyLevel, Budget, Ctx, DecisionRequest, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task, TaskOrigin,
+	AutonomyLevel, Budget, Ctx, DecisionRequest, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task, TaskOrigin, Unreleased,
 } from "../types.ts";
 import type { TemplateConfig } from "./templates.ts";
 
@@ -74,6 +74,8 @@ export interface MessageResult {
 	reason: string;
 	/** 仅撤销：这句话可以一步另建任务（reassign newTask） */
 	canRecreate?: true;
+	/** 撤销、改归属时：由这句话记下、人确认过的记忆，退回待确认了 */
+	reconfirm?: string[];
 }
 
 export interface ConfirmInput {
@@ -138,7 +140,9 @@ export interface TnaCommands {
 	stop(): Promise<void>;
 	/** 没有可推进的工作时 resolve（测试与演示用） */
 	idle(timeoutMs?: number): Promise<void>;
-	slots(): { used: number; total: number };
+	/** used 只数这个租户的；不给租户 = 全部署 */
+	slots(tenantId?: string): { used: number; total: number };
+	stepsUnfiltered(tenantId: string): boolean;
 
 	/** 该 actor 可见的项目；看不见的与不存在的不区分 */
 	projects(ctx: Ctx): ProjectConfig[];
@@ -157,25 +161,36 @@ export interface TnaCommands {
 	redraft(ctx: Ctx, taskId: string, input: { goal?: string; background?: string }): Promise<Task>;
 	confirmContract(ctx: Ctx, taskId: string, input: ConfirmInput): Task;
 	cancel(ctx: Ctx, taskId: string, reason: string): Task;
+	/** 取消前做过的对外动作，人说这一条怎么处理了 */
+	settleLeftover(ctx: Ctx, taskId: string, id: string, outcome: "undone" | "kept", note: string): Task;
 	retry(ctx: Ctx, taskId: string, reason: string): Task;
 	takeOver(ctx: Ctx, taskId: string): Task;
 	submitManual(ctx: Ctx, taskId: string, summary: string): Task;
+	/** 关注或取消关注；不给 who 就是自己。替别人加减要能操作这个任务 */
+	setWatcher(ctx: Ctx, taskId: string, who: string | undefined, on: boolean): Task;
+	/** 接管的人不做了，交还给 agent：原来的工作区，带上简报。只有接管人或项目负责人能做 */
+	handBack(ctx: Ctx, taskId: string, note: string): Task;
 	handoff(ctx: Ctx, taskId: string, to: string, note: string): Task;
 	setAutonomy(ctx: Ctx, taskId: string, level: AutonomyLevel, reason: string): Task;
 	/** 换一个 agent 接着做：正在跑的先停下，工作区与历史决定带过去 */
 	setExecutor(ctx: Ctx, taskId: string, executor: ExecutorChoice, reason: string): Task;
 	/** 可选的执行 agent；空 = 部署只有一个固定的执行端 */
-	/** offline：接入的机器这会儿没连着，派给它的活要等它连上 */
-	agents(): { id: string; name: string; model?: string; models?: string[]; default: boolean; offline?: boolean }[];
+	/** 只列这个租户能用的。offline：接入的机器这会儿没连着，派给它的活要等它连上 */
+	agents(tenantId: string): { id: string; name: string; model?: string; models?: string[]; default: boolean; offline?: boolean }[];
 	reportDefect(ctx: Ctx, taskId: string, description: string): Task;
 
 	inbox(ctx: Ctx): InboxResult;
 	resolveDecision(ctx: Ctx, taskId: string, requestId: DecisionRequest["id"], option: number, note?: string): Task;
-	card(ctx: Ctx, taskId: string): { card: ReviewCard; version: number };
+	/** 提问之后留过话：撤下提问，让 agent 按留言重新来 */
+	followReply(ctx: Ctx, taskId: string, requestId: string): Task;
+	/** watching=false：页面在后台自己刷新，不算人打开过 */
+	card(ctx: Ctx, taskId: string, watching?: boolean): { card: ReviewCard; version: number };
 	/** R3 的第一次调用只记确认；confirmed 达到 required 才验收 */
 	accept(ctx: Ctx, taskId: string, input: AcceptInput): { task: Task; confirmed: number; required: number };
 	requestChanges(ctx: Ctx, taskId: string, input: { expectedVersion: number; summary: string; commentIds?: string[]; cause?: ReviewComment["cause"]; theme?: string; attentionMs?: number }): Task;
 	reject(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason: string; attentionMs?: number }): Task;
+	/** 人说这份草案不是高风险的事：词表和模型的结论都不再拦它，重新起草后作废 */
+	notHighRisk(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason?: string }): Task;
 	/** 人认定验证方的一条阻断意见说错了；taskId 可以是父任务 */
 	dismissFinding(ctx: Ctx, taskId: string, input: { expectedVersion: number; evidenceId: string; reason: string }): Task;
 	/** 没打扰人就放行的一步其实不该放行：记下来，并关掉这个项目的过滤 agent */
@@ -204,4 +219,8 @@ export interface TnaCommands {
 	/** 已验收任务上卡住的交付：立即再试（缺省全部仓库），从不强推 */
 	retryDelivery(ctx: Ctx, taskId: string, repo?: string): Promise<Task>;
 	abandonDelivery(ctx: Ctx, taskId: string, repo: string, reason: string): Task;
+	/** 没接发布的团队由人登记上线。at 缺省是现在 */
+	recordRelease(ctx: Ctx, taskId: string, input: { note: string; at?: number; ackClosed?: boolean }): Task;
+	/** 已验收、还没见到上线的顶层任务：还差哪个仓库、差在哪 */
+	unreleased(ctx: Ctx, taskId: string): Unreleased[];
 }

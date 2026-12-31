@@ -263,6 +263,20 @@ test("生产部署：没有开关，用公开地址配对；设备凭证在主�
 	assert.deepEqual(h.server.enterprise.audit.list("t1", { limit: 5 }).map((e) => e.action), ["device.revoked", "device.paired"]);
 });
 
+test("同一台手机换了团队配对：旧团队的推送一起撤掉", async (t) => {
+	const h = coreHarness();
+	t.after(() => h.close());
+	const devices = createDevices(h.db, { mode: "demo" });
+	const pair = (tenantId: string) => devices.redeem({ code: devices.offer({ ...alice, tenantId }).code, name: "手机", platform: "ios" }).device;
+	const [old, now] = [pair("t1"), pair("t2")];
+	const other = pair("t1");
+	devices.setPush("t1", old.id, TOKEN, "zh");
+	devices.setPush("t1", other.id, "ExponentPushToken[zyxwvutsrqponmlkjihg34]", "zh");
+	devices.setPush("t2", now.id, TOKEN, "zh");
+	const push = (tenantId: string, id: string) => devices.list(tenantId).find((d) => d.id === id)!.push;
+	assert.deepEqual([push("t1", old.id), push("t1", other.id), push("t2", now.id)], [false, true, true], "只撤这一台的，旧团队别的手机不动");
+});
+
 test("原生推送：只有类别、任务编号与待办数；卸载了的设备不再发；可以整个关掉", async (t) => {
 	const h = coreHarness();
 	await h.app.start();

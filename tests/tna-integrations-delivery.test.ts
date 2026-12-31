@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import type { IntegrationsConfig, ReleaseConfig } from "../src/tna/integrations/config.ts";
+import { liveAt } from "../src/tna/task/machine.ts";
 import { explain } from "../src/tna/integrations/git.ts";
 import { Integrations } from "../src/tna/integrations/service.ts";
 import { startDeliveries } from "../src/tna/orchestrator/acceptance.ts";
@@ -38,13 +39,13 @@ describe("GitHub 交付与发布", () => {
 		integrations = new Integrations(h.app, { config, tickMs: 5 });
 		return integrations;
 	};
-	const boot = async (over: { github?: boolean; release?: ReleaseConfig; app?: HarnessOptions } = {}) => {
+	const boot = async (over: { github?: boolean; mergeIsRelease?: boolean; release?: ReleaseConfig; app?: HarnessOptions } = {}) => {
 		h = harness({ deliverer: source, ...over.app });
 		config = {
 			publicUrl: "https://tna.test",
 			repos: ["site", "a", "b", "c"].map((repo) => ({
 				tenantId: "t1", project: repo === "site" ? "web" : "multi", repo, source: source.dir,
-				...(over.github === false ? {} : { github: { repo: "acme/web", token: TOKEN, apiUrl: gh.url } }), ...(over.release ? { release: over.release } : {}),
+				...(over.github === false ? {} : { github: { repo: "acme/web", token: TOKEN, apiUrl: gh.url, ...(over.mergeIsRelease ? { mergeIsRelease: true } : {}) } }), ...(over.release ? { release: over.release } : {}),
 			})),
 			requirements: [],
 		};
@@ -70,6 +71,11 @@ describe("GitHub 交付与发布", () => {
 		h.accept(id);
 		await h.idle();
 		return id;
+	};
+	/** 假服务自己走钟；要比时间先后的，按这边的钟合并 */
+	const mergeNow = (id: string): number => {
+		gh.merge(pull(id)!.number).merged_at = new Date(h.clock.at).toISOString();
+		return h.clock.at;
 	};
 	const pull = (id: string) => h.task(id).pullRequests?.[0];
 	const rel = (id: string) => h.task(id).releases![0]!;
@@ -254,8 +260,8 @@ describe("GitHub 交付与发布", () => {
 		assert.equal(gh.pulls.length, 0);
 	});
 
-	test("PR 状态带 ETag 轮询；检查没过进收件箱；合并后记上线，只记一次", async () => {
-		await boot();
+	test("PR 状态带 ETag 轮询；检查没过进收件箱；写明合并即上线的，合并后记上线，只记一次", async () => {
+		await boot({ mergeIsRelease: true });
 		const id = await accepted();
 		gh.checks = { total_count: 2, check_runs: [{ name: "单测", status: "completed", conclusion: "failure" }, { name: "构建", status: "completed", conclusion: "success" }] };
 		await later(5 * MIN);
@@ -278,12 +284,91 @@ describe("GitHub 交付与发布", () => {
 		assert.deepEqual(h.app.store.rebuild("t1").mismatched, [], "投影能从事件重放出来");
 	});
 
+	test("配置没写合并即上线：合并了也不算上线，由委派人或项目负责人登记", async () => {
+		await boot();
+		const early = await h.run("还没验收的");
+		assert.throws(() => h.app.recordRelease(alice, early, { note: "上线了" }), /只有已验收/);
+		const id = await accepted();
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x" }), /PR #\d+（site）还没有合并/);
+		await later(60 * MIN);
+		const mergedAt = mergeNow(id);
+		await later(30 * MIN);
+		assert.deepEqual([pull(id)!.state, h.task(id).releasedAt], ["merged", undefined]);
+
+		const acceptedAt = h.task(id).enteredAt.accepted!;
+		assert.throws(() => h.app.recordRelease(as("wendy"), id, { note: "x" }), /只有委派人或项目负责人/);
+		assert.throws(() => h.app.recordRelease({ tenantId: "t1", actor: { ...alice.actor, via: "bot" } }, id, { note: "x" }), /只有委派人或项目负责人/);
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "  " }), /说明为空/);
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x", at: h.clock.at + 60 * MIN }), /不能晚于现在/);
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x", at: mergedAt - 1 }), /不能早于最后一次合并/);
+		assert.ok(mergedAt > acceptedAt);
+		const once = { ...alice, idempotencyKey: "live-1" };
+		h.app.recordRelease(once, id, { note: "发布单 42 已完成", at: mergedAt });
+		h.app.recordRelease(once, id, { note: "发布单 42 已完成", at: mergedAt });
+		assert.throws(() => h.app.recordRelease(once, id, { note: "换了说明" }), (e: any) => e.code === "idempotency_mismatch");
+		const recorded = h.events(id).filter((e) => e.body.type === "release.recorded");
+		assert.deepEqual(recorded.map((e) => [e.actor.id, e.body]), [["alice", { type: "release.recorded", repo: "site", at: mergedAt, ref: "manual", by: "alice", how: "manual", note: "发布单 42 已完成" }]]);
+		assert.deepEqual([h.task(id).releasedAt, h.task(id).releasedHow], [mergedAt, "manual"]);
+		// 往前改会让观察期提早结束
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x", at: mergedAt }), /只能往后改/);
+		h.app.recordRelease(as("olivia"), id, { note: "回滚后重新上线" });
+		assert.equal(h.task(id).releasedAt, h.clock.at);
+		assert.deepEqual(h.app.store.rebuild("t1").mismatched, []);
+	});
+
+	test("交付还没推完不能登记上线；关掉没合并的 PR 也不行", async () => {
+		await boot({ github: false });
+		const deliver = source.deliver.bind(source);
+		source.deliver = async () => { throw new Error("推不上去"); };
+		const id = await accepted();
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x" }), /site 的交付还没有完成/);
+		source.deliver = deliver;
+		h.app.abandonDelivery(alice, id, "site", "手工拷过去的");
+		h.app.recordRelease(alice, id, { note: "手工上线了" });
+		assert.equal(h.task(id).releasedHow, "manual");
+	});
+
+	test("升级前按合并记下的上线：不算见到上线，可以补登记，更早的时间也行；写明合并即上线之后自动补上", async () => {
+		await boot();
+		const sys = { tenantId: "t1", actor: { kind: "system" as const, id: "tna" } };
+		const merged = async () => {
+			const id = await accepted();
+			const at = mergeNow(id);
+			await later(30 * MIN);
+			// 旧版写下的样子：没有 how
+			h.app.store.append(sys, id, [{ type: "release.recorded", repo: "site", at: at + MIN, ref: "abc", by: "github" }]);
+			assert.deepEqual([h.task(id).releasedAt, liveAt(h.task(id))], [at + MIN, undefined]);
+			return { id, at };
+		};
+		const one = await merged();
+		h.app.recordRelease(alice, one.id, { note: "核对过了", at: one.at });
+		assert.equal(liveAt(h.task(one.id)), one.at);
+		const two = await merged();
+		config.repos[0]!.github!.mergeIsRelease = true;
+		integrations.stop();
+		attach().start();
+		await h.idle();
+		assert.deepEqual([liveAt(h.task(two.id)), h.task(two.id).releasedHow], [two.at, "merge"]);
+		assert.equal(h.types(two.id).filter((x) => x === "release.recorded").length, 2, "只补一次");
+		assert.deepEqual(h.app.store.rebuild("t1").mismatched, []);
+	});
+
+	test("有发布审批在走的，不许绕过它手工登记；放弃发布之后可以", async () => {
+		await boot({ github: false, release: release({ command: "true" }) });
+		const id = await accepted();
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x" }), /请在发布那里处理/);
+		integrations.abandonRelease(alice, id, "site", "走别的流程发");
+		h.app.recordRelease(alice, id, { note: "手工发的" });
+		assert.ok(h.task(id).releasedAt);
+	});
+
 	test("发布：检查通过后要两次确认才执行，命令拿到提交与密钥，输出里的密钥被抹掉", async () => {
 		const out = join(tmp, "deployed");
 		await boot({ github: false, release: release({ checks: ["test -f README"], command: `echo "$TNA_COMMIT $(ls)" >> ${out}; echo token=$DEPLOY_KEY`, env: { DEPLOY_KEY: "deploy-key-123456" } }) });
 		const id = await accepted();
 		assert.deepEqual([rel(id).status, rel(id).checks], ["ready", [{ command: "test -f README", ok: true }]]);
 		assert.match(h.app.inbox(alice).items[0]!.ask, /等你批准/);
+		assert.equal(h.app.inbox(alice).items[0]!.risk, "R3", "发布撤不回：不看任务本身评成什么；R3 到了每日上限也不进摘要");
 		assert.throws(() => confirm(id, "wendy"), /只有委派人/);
 		assert.throws(() => confirm(id, "alice", { attempt: 9 }), /已经变了/);
 		const key = { ...alice, idempotencyKey: "k1" };
@@ -396,14 +481,106 @@ describe("GitHub 交付与发布", () => {
 		assert.ok(!existsSync(out));
 	});
 
-	test("需求拆到几个仓库：子任务各开各的 PR，都合并了需求才算上线", async () => {
-		await boot();
+	const split = async () => {
 		const base = h.draft;
 		h.draft = async (r) => {
 			const d = await base(r);
 			return { ...d, contract: { ...d.contract, criteria: d.contract.criteria.filter((c) => c.repo !== "c") }, subtasks: ["a", "b"].map((repo, i) => ({ key: repo, goal: `改 ${repo}`, repo, criteriaIds: [`c${i + 1}`], dependsOn: [] })) };
 		};
-		const root = await h.run("跨仓库需求", { project: "multi", kind: "requirement" });
+		return h.run("跨仓库需求", { project: "multi", kind: "requirement" });
+	};
+
+	test("有一个仓库的交付被人放弃了：别的都合并了也不自动算上线，留给人登记", async () => {
+		await boot({ mergeIsRelease: true });
+		const root = await split();
+		const deliver = source.deliver.bind(source);
+		source.deliver = async (input) => { if (input.repo === "b") throw new Error("推不上去"); return deliver(input); };
+		h.accept(root);
+		await h.idle();
+		const [a, b] = h.task(root).relations.children as [string, string];
+		gh.merge(pull(a)!.number);
+		await later(MIN);
+		h.app.abandonDelivery(alice, b, "b", "这部分不要了");
+		await later(MIN);
+		await later(MIN);
+		assert.deepEqual([h.task(a).releasedHow, h.task(root).releasedAt], ["merge", undefined]);
+		h.app.recordRelease(alice, root, { note: "b 那部分手工发的" });
+		assert.equal(h.task(root).releasedHow, "manual");
+	});
+
+	const missing = (id: string) => h.app.unreleased(alice, id).map((u) => `${u.repo}:${u.why}`);
+
+	test("几个仓库里只有一个配了发布：它发布成功不算需求上线，写明还差哪个；人登记，或另一个也见到上线才算", async () => {
+		await boot({ github: false });
+		config.repos.find((r) => r.repo === "a")!.release = release();
+		const root = await split();
+		assert.deepEqual(missing(root), [], "没验收的不列");
+		h.accept(root);
+		await h.idle();
+		const [a, b] = h.task(root).relations.children as [string, string];
+		assert.deepEqual(missing(root), ["a:releasing", "b:unset"]);
+		assert.throws(() => h.app.recordRelease(alice, root, { note: "x" }), /请在发布那里处理/);
+		const at = h.clock.at += MIN;
+		const go = () => integrations.confirmRelease(alice, root, (({ repo, attempt, commit, confirmations }) => ({ repo, attempt, commit: commit!, confirmed: confirmations.length }))(h.task(root).releases![0]!));
+		go();
+		go();
+		await h.idle();
+		assert.equal(h.task(root).releases![0]!.status, "released");
+		assert.deepEqual([h.task(a).releasedHow, h.task(b).releasedAt, h.task(root).releasedAt], ["command", undefined, undefined]);
+		assert.deepEqual([missing(root), missing(a)], [["b:unset"], []]);
+		h.clock.at += MIN;
+		assert.throws(() => h.app.recordRelease(alice, root, { note: "x", at: at - 1 }), /不能早于最后一次合并、交付或发布/);
+		h.app.recordRelease(alice, root, { note: "b 跟着整包发的" });
+		assert.deepEqual([h.task(root).releasedHow, missing(root)], ["manual", []]);
+	});
+
+	test("一个仓库发布、另一个合并即上线：两边都到了一次记齐，按晚的那个算", async () => {
+		await boot({ mergeIsRelease: true });
+		config.repos.find((r) => r.repo === "a")!.release = release();
+		const root = await split();
+		h.accept(root);
+		await h.idle();
+		const [a, b] = h.task(root).relations.children as [string, string];
+		assert.deepEqual(missing(root), ["a:pending", "b:pending"]);
+		mergeNow(b);
+		await later(30 * MIN);
+		assert.deepEqual([h.task(b).releasedHow, h.task(root).releasedAt, missing(root)], ["merge", undefined, ["a:pending"]]);
+		mergeNow(a);
+		await later(30 * MIN);
+		assert.deepEqual([h.task(a).releasedAt, missing(root)], [undefined, ["a:releasing"]]);
+		for (let i = 0; i < 2; i++) {
+			const r = h.task(root).releases![0]!;
+			integrations.confirmRelease(alice, root, { repo: r.repo, attempt: r.attempt, commit: r.commit!, confirmed: r.confirmations.length });
+		}
+		await h.idle();
+		const recorded = h.events(root).filter((e) => e.body.type === "release.recorded").map((e) => e.body as any);
+		assert.deepEqual(recorded.map((r) => [r.repo, r.how, r.at]), [["b", "merge", h.task(b).releasedAt], ["a", "command", h.task(a).releasedAt]]);
+		assert.deepEqual([h.task(root).releasedAt, h.task(root).releasedHow], [h.task(a).releasedAt, "command"]);
+	});
+
+	test("PR 关掉了没合并：不自动算上线；登记的人明确确认才行，确认过哪个 PR 记进事件", async () => {
+		await boot({ mergeIsRelease: true });
+		const root = await split();
+		h.accept(root);
+		await h.idle();
+		const [a, b] = h.task(root).relations.children as [string, string];
+		mergeNow(a);
+		await later(30 * MIN);
+		assert.throws(() => h.app.recordRelease(alice, root, { note: "x", ackClosed: true }), /PR #\d+（b）还没有合并/, "还开着的，确认也没用");
+		const { number } = pull(b)!;
+		gh.pulls.find((p) => p.number === number)!.state = "closed";
+		await later(30 * MIN);
+		assert.deepEqual([pull(b)!.state, h.task(root).releasedAt, missing(root)], ["closed", undefined, ["b:closed"]]);
+		assert.throws(() => h.app.recordRelease(alice, root, { note: "手工拷过去的" }), (e: any) => e.code === "conflict" && e.message === `PR #${number}（b） 关掉了，没有合并：确认改动是从别的途径上线的，才能登记`);
+		h.app.recordRelease(alice, root, { note: "手工拷过去的", ackClosed: true });
+		const last = h.events(root).findLast((e) => e.body.type === "release.recorded")!.body as any;
+		assert.deepEqual([last.how, last.closedPulls], ["manual", [{ repo: "b", number }]]);
+		assert.deepEqual(h.app.store.rebuild("t1").mismatched, []);
+	});
+
+	test("需求拆到几个仓库：子任务各开各的 PR，都合并了需求才算上线", async () => {
+		await boot({ mergeIsRelease: true });
+		const root = await split();
 		h.accept(root);
 		await h.idle();
 		const kids = h.task(root).relations.children;

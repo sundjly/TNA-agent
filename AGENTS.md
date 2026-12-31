@@ -7,6 +7,8 @@
 - **perimeter 网关**（`src/gateway`、`src/runtime`、`src/policy`、`src/audit`、`src/modelgw`、`src/gitproxy`）：策略、审批、审计、沙箱。背景与交接见 `docs/handoff.md`。
 - **TNA**（`src/tna`，发布成 npm 包 `tna-cli`）：任务、记忆、审阅三层的控制面，网关是它的执行端之一。实现合同是 `docs/tna/technical-design.md`。
 
+TNA 要做成什么样，以 PRD 为准：[《任务原生 Agent 系统》](https://claude.ai/artifact/MVEVDNLcrZTsM32KwPYThZ)（2026-12-22 版，仅有权限的人能打开；仓库是公开的，不要把全文提交进来）。技术方案和 PRD 冲突时以 PRD 为准，先改技术方案；有理由偏离的，写进 `docs/tna/prd-coverage.md`，说明差在哪、为什么。
+
 ## 北极星
 
 北极星是 **VOAH**：已上线、通过验收、14 天内没有逃逸缺陷的需求点，除以人投入的注意力小时。逃逸缺陷率是和它绑在一起的护栏。口径在 `docs/tna/technical-design.md` §8.1，做到哪一步在 `docs/tna/prd-coverage.md`。
@@ -86,11 +88,12 @@ npm run test:bounded
 | T9 | 不可逆的动作必须等人。发布命令要两次确认才执行，中途中断转给人 | `docs/tna/technical-design.md` | `tests/tna-integrations-delivery.test.ts` |
 | T10 | 记忆没有出处不入库；agent 推断的不直接进长期层；外来内容只当数据，不当指令 | `docs/tna/technical-design.md` | `tests/tna-memory-gate.test.ts` |
 | T11 | 上下文编译是纯函数，不读时钟、不读库；权限过滤在打分之前 | `docs/tna/technical-design.md` | `tests/tna-memory-compiler.test.ts` |
-| T12 | 租户与身份只来自验签后的 principal，不接受客户端自报；别的租户的内容在任何接口都取不到 | `docs/tna/technical-design.md` | `tests/tna-memory-service.test.ts`、`tests/tna-orchestrator-loop.test.ts` |
+| T12 | 租户与身份只来自验签后的 principal，不接受客户端自报；别的租户的内容在任何接口都取不到 | `docs/tna/technical-design.md`、`docs/tna/isolation-review.md` | `tests/tna-isolation-api.test.ts`、`tests/tna-isolation-sql.test.ts`、`tests/tna-memory-service.test.ts`、`tests/tna-orchestrator-loop.test.ts` |
 | T13 | 令牌和 MCP 缺省拒绝：没列出的路由进不去，代人办事的身份不能验收、不能授权 | `docs/tna/technical-design.md` | `tests/tna-enterprise-api.test.ts` |
 | T14 | 每条 HTTP 接口都有一条命令：加接口就在 `src/tna/cli/commands.ts` 加命令 | `src/tna/cli/commands.ts` | `tests/tna-cli-commands.test.ts` |
 | T15 | 给人看的文案以中文为源，界面和服务端的每一句都要有英文 | `web/tna/i18n.js` | `tests/tna-web-i18n.test.ts` |
-| T16 | VOAH 的口径不许改松：只计上线满 14 天且期内没有逃逸缺陷的需求；倍数只和锁定的基线比，没有就写「未校准」 | `docs/tna/technical-design.md` | `tests/tna-enterprise-metrics.test.ts`、`tests/tna-api-metrics.test.ts` |
+| T16 | VOAH 的口径不许改松：只计见到上线、满 14 天且期内没有逃逸缺陷的需求，不拿验收或合并顶替上线；倍数只和锁定的基线比，全租户样本不足 200 条、或计入的需求没登记齐系统外时间，就写「未校准」 | `docs/tna/technical-design.md` | `tests/tna-enterprise-metrics.test.ts`、`tests/tna-api-metrics.test.ts` |
+| T17 | 改起草提示词或起草逻辑，先过起草的回放评测；提示词变了要用 `--model` 真起草一遍，看过报告再更新 `promptHash`；真模型一时跑不了的，在旁边的 `promptRun` 如实写「未用真模型跑过」，报告会一直显示，不许装作跑过。高风险识别的 holdout 只看数，不许看漏了哪些、不许照着改 | `docs/tna/technical-design.md` | `tests/tna-draft-eval.test.ts` |
 
 ### 界面排版
 

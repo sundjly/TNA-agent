@@ -39,13 +39,16 @@ export function orderOptions(form: any, subtask: any): [string, string][];
 export function executorValue(choice?: { agent: string; model?: string }): string;
 export function createLatest(): (key: string) => () => boolean;
 export function isStale(current: number | undefined, next: number | undefined): boolean;
-export function decisionTiming(request: { timeout: { afterMin: number; defaultOption: number | "keep_waiting" }; options: { label: string }[]; createdAt: number }, now: number): string;
+export function repliedHint(request: { replied?: { by: string } }, me: string): string;
+export function canFollow(request: { id: string; replied?: { by: string } }): boolean;
+export function decisionTiming(request: { kind?: string; replied?: { by: string }; timeout: { afterMin: number; defaultOption: number | "keep_waiting" }; options: { label: string }[]; shownAt?: number }, now: number): string;
 export function blockSignature(card: object, block: string): string;
 export function createInspection(): { record(card: object, block: string): void; has(card: object, block: string): boolean; list(card: object): string[] };
 export function missingBlocks(card: { mustInspect: string[] }, inspected: string[]): string[];
 export function verdictView(card: object): { text: string; tone: Tone };
 export function acceptState(card: object, inspected: string[], actor: string): { offered: boolean; missing: string[]; step: 1 | 2; required: number; confirmedByMe: boolean; ready: boolean };
-export function batchEligibility(card: object): string;
+export function needsComputer(risk: string | undefined): boolean;
+export function batchEligibility(card: object, phone?: boolean): string;
 export function describeChanges(before: object | undefined, after: object | undefined): string[];
 export interface FormCriterion { key: string; id?: string; text: string; check: "machine" | "human"; checkId?: string; repo?: string; command?: string }
 export interface ContractForm {
@@ -78,3 +81,4 @@ export function inboxRoute(item: { id: string; category: string; taskId: string 
 export function sidebarGroups(tasks: object[], items: object[], project?: string): { needs: SideRow[]; working: SideRow[]; settled: SideRow[]; waiting: Set<string> };
 export function formatWhen(ts: number, now: number): string;
 export function searchEntries<T extends { title: string; hint?: string; keywords?: string }>(query: string, entries: T[]): T[];
+export function riskNotes(task: object): string[];

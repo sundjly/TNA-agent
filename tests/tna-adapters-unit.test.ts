@@ -9,7 +9,7 @@ import { draftContract, mergeSameRepo, type ProjectInfo, validateSubtasks } from
 import { ModelError, OpenAiModelClient, parseJsonObject } from "../src/tna/orchestrator/model-client.ts";
 import type { ModelClient, ModelRequest } from "../src/tna/orchestrator/ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, PROMPT_MAX_BYTES } from "../src/tna/orchestrator/prompt.ts";
-import { parseReport } from "../src/tna/orchestrator/report.ts";
+import { isPlaceholder, parseReport } from "../src/tna/orchestrator/report.ts";
 import { batchDiffs, verify, type VerifierInput, sameModel } from "../src/tna/orchestrator/verifier.ts";
 import type { Task } from "../src/tna/types.ts";
 
@@ -23,6 +23,16 @@ describe("parseReport：不可信输入", () => {
 	};
 	const bad = (text: string) => assert.equal(parseReport(text).ok, false, text.slice(0, 80));
 	const option = { label: "a", consequence: "b" };
+
+	test("占位式选项认得出，说得清的不误伤", () => {
+		const yes = ["其他", "其他（请说明）", "其它方案", "别的办法", "请说明", "请补充说明", "请具体说明你的想法", "待定", "待确认", "看情况", "看情况而定", "视情况而定", "视具体情况决定", "根据实际情况再定", "你来定", "由你决定", "都可以", "不确定", "以上都不是", "自定义", "自定义方案", "再说", "以后再说", "其他，请在备注里说明", "其他或待定", "Other", "Other (please specify)", "Others", "Something else", "None of the above", "Please specify", "TBD", "T.B.D.", "To be decided", "It depends", "Depends on the situation", "Up to you", "It's up to you", "Your call", "Not sure", "custom", "Other: please describe below", "Other option", "whatever", "N/A"];
+		const no = ["其他模块也一起改", "升级依赖", "保留现状", "说明文档一起改", "待定列表改成分页", "看情况说明页保留", "other modules too", "Otherwise keep it", "custom theme", "Depend on lodash", "any type", "specify the port in config", "确认删除", "A", "1", "甲", "随便机器人保留", "自定义主题", "由你们团队的网关处理", "Unknown fields are rejected", "定时任务", "请求重试三次", "其他仓库不动", "都可以离线用", "不确定时报错", "Let me know when tests fail"];
+		assert.deepEqual(yes.filter((x) => !isPlaceholder(x)), []);
+		assert.deepEqual(no.filter(isPlaceholder), []);
+		const ask = (label: string, consequence: string) => parseReport(fence({ status: "decision", summary: "问", decision: { question: "选哪个", options: [{ label: "甲方案", consequence: "快" }, { label, consequence }], recommended: 0 } }));
+		assert.equal(ask("乙方案", "稳").ok, true);
+		for (const nothing of ["无", "同上", "N/A", "看情况"]) assert.equal(ask("乙方案", nothing).ok, false, nothing);
+	});
 
 	test("只认最后一个围栏，且之后只能是空白", () => {
 		const text = `${fence({ status: "blocked", summary: "旧" })}\n中间\n${fence({ status: "done", summary: "新" })}\n\n`;
@@ -261,6 +271,16 @@ describe("契约起草", () => {
 		assert.deepEqual(d.contract.budget, project.defaults.budget);
 		assert.deepEqual(d.scope.resources.map((r) => r.id), ["web", "api"]);
 		assert.deepEqual(d.subtasks, []);
+	});
+
+	test("高风险目标：没有模型时写明还缺一条标准；模型写了就不提", async () => {
+		const missing = (d: Awaited<ReturnType<typeof draft>>) => d.openQuestions.some((q) => /还缺一条能判断做没做对的验收标准/.test(q));
+		const bare = await draft("删除过期的用户数据");
+		assert.ok(missing(bare));
+		assert.ok(bare.contract.criteria.every((c) => c.filler));
+		assert.equal(missing(await draft("优化首页")), false);
+		const model = fake("drafter", JSON.stringify({ criteria: [{ id: "x", text: "只剩最近 90 天的数据", check: "human" }] }));
+		assert.equal(missing(await draft("删除过期的用户数据", { model })), false);
 	});
 
 	test("模型不能引入命令、放大预算、抬高自主级别或扩大范围", async () => {

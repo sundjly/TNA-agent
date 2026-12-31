@@ -48,7 +48,9 @@ function proposal(ctx, p) {
 		memory ? [
 			editable ? field(tr`记成什么`, input(ctx, textKey, { tagName: "textarea", rows: 2, maxLength: 8192, initial: p.payload.content }), tr`可以改成以后都适用的说法，确认后进入项目记忆。`) : h("p", { className: "memory-content" }, p.payload.content),
 			h("p", { className: "hint" }, tr`${p.payload.author} 的原话：${p.payload.quote ?? p.payload.content}`),
-		] : h("pre", { className: "payload" }, JSON.stringify(p.payload, null, 2)),
+		] : [
+			Array.isArray(p.payload.wordings) && h("div", null, h("p", { className: "hint" }, tr`这几条被当成同一件事，原话是：`), h("ul", null, p.payload.wordings.map((w) => h("li", null, w)))),
+			h("pre", { className: "payload" }, JSON.stringify(p.payload, null, 2))],
 		p.status === "open" ? h("div", { className: "row" },
 			button(ctx, tr`确认生效`, () => resolve("confirm"), { kind: "primary", busyKey: key, key: `${key}:confirm` }),
 			button(ctx, tr`忽略`, () => resolve("dismiss"), { busyKey: key }))
@@ -58,12 +60,45 @@ function proposal(ctx, p) {
 const proposalSection = (ctx, proposals) => section(tr`待确认的提议（${proposals.filter((p) => p.status === "open").length}）`,
 	proposals.length === 0 ? empty(tr`暂时没有提议。`) : h("ul", { className: "plain proposals" }, proposals.map((p) => proposal(ctx, p))));
 
-function grantSection(ctx, grants) {
+const NEAR = 0.8;
+
+/** 自动验收的刹车灵不灵：抽中复核的有几件没过 */
+function spotSection(task, checks) {
+	const { autoAccepted, passed, failed, failures, days, unseen = 0 } = checks;
+	return section(tr`自动验收抽检`,
+		autoAccepted + passed + failed + unseen === 0 ? empty(tr`近 ${days} 天没有自动验收，也没有抽检。`) : [
+			h("p", null, tr`近 ${days} 天自动验收 ${autoAccepted} 件，抽检 ${passed + failed} 件：${passed} 件通过，${failed} 件没通过。`),
+			unseen > 0 && h("p", null, tr`另有 ${unseen} 件抽中了但没人真的看成：没看够就接受、被接管或取消了，不算通过。`),
+			failures.length > 0 && h("ul", { className: "plain" }, failures.map((t) => h("li", null, tag(tr`没通过`, "strong"), " ", task(t))))]);
+}
+
+function budgetSection(task, budget) {
+	return section(tr`预算消耗`,
+		budget.tasks.length === 0 ? empty(tr`进行中的任务还没有花费。`) : [
+			h("p", { className: "hint" }, tr`进行中的任务一共用了 ${formatUsd(budget.usedUsd)}，额度合计 ${formatUsd(budget.limitUsd)}（${budget.limitUsd > 0 ? Math.round((budget.usedUsd / budget.limitUsd) * 100) : 0}%）。时间和费用取用得多的那个，到 100% 会停下来问你。`),
+			h("ul", { className: "plain" }, budget.tasks.map((b) => {
+				const percent = Math.round(b.share * 100);
+				return h("li", { className: "requirement" }, task(b.task),
+					h("progress", { max: 1, value: Math.min(1, b.share), ariaLabel: tr`预算用掉 ${percent}%` }),
+					h("span", { className: "hint" }, b.by === "cost" ? tr`费用用掉 ${percent}%` : tr`时间用掉 ${percent}%`),
+					b.share >= NEAR && tag(tr`快到上限`, "strong"));
+			}))]);
+}
+
+/** 定期校准差在哪 */
+const GAPS = labels({ off: "定期校准被关掉了", no_humans: "定期校准不包括审阅的人", no_verifier: "定期校准不包括验证器" });
+
+function grantSection(ctx, grants, uncalibrated, weak) {
+	const thin = new Map(weak.map((w) => [w.id, w]));
 	const confirmers = [...new Set(grants.filter((g) => g.status === "active").map((g) => g.confirmedBy))];
 	return section(tr`自主授权`,
+		uncalibrated.map((p) => h("p", { className: "notice warn" },
+			tr`${p.name} 开着自动验收，但${(p.gaps ?? ["off"]).map((g) => (g === "rare" ? tr`定期校准 ${p.everyDays} 天才一次` : GAPS[g] ?? g)).join(tr`，`)}：漏看了什么，没有人会知道。`, " ",
+			button(ctx, tr`去调整 ${p.name} 的校准`, () => ctx.go({ view: "knowledge", id: "calibration", task: p.id }), { kind: "link", key: `calib:${p.id}` }))),
 		grants.length === 0 ? empty(tr`还没有授权，所有结果都由人审。`) : h("ul", { className: "plain" }, grants.map((g) => h("li", { className: "grant" },
 			h("span", null, tag(GRANT[g.status] ?? g.status, g.status === "active" ? "accent" : ""), ` ${g.taskType} · ${g.repo} · ${AUTONOMY_LABELS[g.level] ?? g.level}`,
-				h("span", { className: "hint" }, tr` 抽检 ${Math.round(g.sampleRate * 100)}% · ${g.confirmedBy} 于 ${formatTime(g.confirmedAt)} 确认${g.statusReason ? ` · ${ts(g.statusReason)}` : ""}`)),
+				h("span", { className: "hint" }, tr` 抽检 ${Math.round(g.sampleRate * 100)}% · ${g.confirmedBy} 于 ${formatTime(g.confirmedAt)} 确认${g.statusReason ? ` · ${ts(g.statusReason)}` : ""}`),
+				thin.has(g.id) && h("span", { className: "hint block-hint" }, tag(tr`依据不足`, "strong"), " ", tr`看过之后原样接受的只有 ${thin.get(g.id).accepted} 次，不到 ${thin.get(g.id).needed} 次。没有自动收回，由你决定要不要回滚。`)),
 			g.status === "active" && rollback(ctx, `rb:${g.id}`, tr`回滚`, { by: "unit", taskType: g.taskType, repo: g.repo })))),
 		confirmers.length > 0 && h("div", { className: "row" },
 			confirmers.map((c) => rollback(ctx, `rb:by:${c}`, tr`回滚 ${c} 确认的全部`, { by: "confirmer", confirmer: c })),
@@ -80,9 +115,9 @@ export const cockpitView = {
 			if (err.status !== 403) throw err;
 		});
 		const [cockpit, metrics, grants, proposals] = await Promise.all([ctx.api.get("/cockpit"), ctx.api.get("/metrics"), governed("/grants"), governed("/proposals")]);
-		return { cockpit, metrics, grants: grants?.grants, proposals: proposals?.proposals };
+		return { cockpit, metrics, grants: grants?.grants, uncalibrated: grants?.uncalibrated ?? [], weak: grants?.weak ?? [], proposals: proposals?.proposals };
 	},
-	render(ctx, { cockpit, metrics, grants, proposals }) {
+	render(ctx, { cockpit, metrics, grants, uncalibrated, weak, proposals }) {
 		const task = (t) => button(ctx, t.title, () => ctx.go({ view: "task", id: t.id }), { kind: "link" });
 		return h("div", { className: "cockpit" },
 			h("div", { className: "page-head" }, h("h1", null, tr`驾驶舱`)),
@@ -97,7 +132,9 @@ export const cockpitView = {
 				h("progress", { max: r.progress.total || 1, value: doneCount(r.progress), ariaLabel: tr`子任务完成进度` }),
 				h("span", { className: "hint" }, progressText(r.progress)))))),
 			section(tr`阻塞中`, cockpit.blocked.length === 0 ? empty(tr`没有阻塞。`) : h("ul", { className: "plain" }, cockpit.blocked.map((b) => h("li", null, task(b.task), h("span", { className: "hint" }, ` ${ts(b.reason)}`))))),
-			section(tr`指标`, h("div", { className: "table-wrap" }, h("table", null,
+			budgetSection(task, cockpit.budget),
+			spotSection(task, cockpit.spotChecks),
+			section(tr`指标`, h("div", { className: "table-wrap" }, h("table", { className: "metrics" },
 				h("thead", null, h("tr", null, [tr`指标`, tr`当前`, tr`目标`, tr`样本`].map((t) => h("th", null, t)))),
 				h("tbody", null, metrics.items.filter((m) => HEADLINES.includes(m.id)).map((m) => h("tr", null,
 					h("th", { scope: "row" }, ts(m.label), m.pending && h("span", { className: "hint block-hint" }, tr`尚未校准：${ts(m.pending)}`), m.note && h("span", { className: "hint block-hint" }, ts(m.note))),
@@ -105,6 +142,6 @@ export const cockpitView = {
 					h("td", null, ts(m.target) ?? "—"),
 					h("td", { className: "num" }, formatSample(m))))))), h("p", null, button(ctx, tr`看全部指标与走势`, () => ctx.go({ view: "metrics" }), { kind: "link" }))),
 			proposals && proposalSection(ctx, proposals),
-			grants && grantSection(ctx, grants));
+			grants && grantSection(ctx, grants, uncalibrated, weak));
 	},
 };

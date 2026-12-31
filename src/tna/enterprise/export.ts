@@ -11,6 +11,7 @@ import type { Actor, MemoryEntry, Task, TaskEvent } from "../types.ts";
 import type { AccessTokens } from "./tokens.ts";
 import { type AdminAudit, type AuditEntry, auditHash } from "./audit.ts";
 import type { BaselineStore } from "./baseline.ts";
+import type { OutsideTimes } from "./outside-time.ts";
 import type { SizeReviews } from "./sizing.ts";
 import type { Outbound } from "./outbound.ts";
 
@@ -22,7 +23,7 @@ const personal = (namespace: string): boolean => namespace.startsWith("user:");
 
 interface EventRow { task_id: string; seq: number; gseq: number; at: number; actor: string; body: string; prev_hash: string; hash: string }
 
-export interface ExportDeps { db: TnaDb; audit: AdminAudit; baselines: BaselineStore; sizes: SizeReviews; tokens: AccessTokens; outbound: Outbound; tenants: readonly TenantConfig[] }
+export interface ExportDeps { db: TnaDb; audit: AdminAudit; baselines: BaselineStore; sizes: SizeReviews; outside: OutsideTimes; tokens: AccessTokens; outbound: Outbound; tenants: readonly TenantConfig[] }
 
 /** 产出的每一项都是一整行（含换行）。中途有新写入也没关系：事件与审计都截到开头那一刻 */
 export function* exportTenant(deps: ExportDeps, tenantId: string, opts: { blobs?: boolean; by: Actor }): Generator<string> {
@@ -64,12 +65,27 @@ export function* exportTenant(deps: ExportDeps, tenantId: string, opts: { blobs?
 		const memory = JSON.parse(entry) as MemoryEntry;
 		if (!personal(memory.namespace)) yield line("memory", { writtenBy: actor, entry: memory });
 	}
+	// 取代关系只存编号。有一头是个人记忆，或者已经删得认不出是谁的，就不导：编号也会说出「某人记过一条相反的」
+	const shared = new Set(db.all<{ id: string }>("SELECT id FROM memory_current WHERE tenant_id=? AND namespace NOT LIKE 'user:%'", tenantId).map((r) => r.id));
 	for (const { record } of pages<{ k: string; record: string }>("SELECT id AS k, record FROM memory_manifests WHERE tenant_id=? AND id>? ORDER BY id", "")) {
 		// 清单里抄着当时装载的原文，个人记忆在这里也要遮掉
-		yield line("manifest", JSON.parse(record, (_key, value: unknown) => {
+		yield line("manifest", JSON.parse(record, (key, value: unknown) => {
+			if (key === "pendingSupersededBy" && !shared.has((value as { memoryId: string }).memoryId)) return undefined;
+			if (key === "conflicts" && Array.isArray(value)) return (value as { older: string; newer: string }[]).filter((c) => shared.has(c.older) && shared.has(c.newer));
 			const v = value as { namespace?: unknown } | null;
 			return v !== null && typeof v === "object" && typeof v.namespace === "string" && personal(v.namespace) ? { ...v, content: WITHHELD, source: { kind: "human_stated", ref: WITHHELD }, reason: WITHHELD } : value;
 		}));
+	}
+	const pairs = db.all<{ id: string; winner: string; loser: string }>("SELECT * FROM memory_supersessions WHERE tenant_id=? ORDER BY id", tenantId).filter((s) => shared.has(s.winner) && shared.has(s.loser));
+	const listed = new Set(pairs.map((s) => s.id));
+	for (const s of pairs) yield line("memory_supersession", s);
+	for (const l of db.all<{ supersession_id: string }>("SELECT * FROM memory_supersession_log WHERE tenant_id=? ORDER BY seq", tenantId)) if (listed.has(l.supersession_id)) yield line("memory_supersession_log", l);
+	for (const q of db.all<{ supersession_id: string }>("SELECT * FROM memory_supersession_quiet WHERE tenant_id=? ORDER BY supersession_id, actor", tenantId)) if (listed.has(q.supersession_id)) yield line("memory_supersession_quiet", q);
+	for (const a of db.all<{ memory_id: string }>("SELECT * FROM memory_asks WHERE tenant_id=? ORDER BY at, id", tenantId)) if (shared.has(a.memory_id)) yield line("memory_ask", a);
+	// 没有启用这一块的部署里没有对应的表
+	const tables = new Set(db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table'").map((t) => t.name));
+	for (const [type, table, order] of [["routing_policy", "memory_policies", "seq"], ["contract_template", "tna_templates", "rowid"], ["skill", "tna_skills", "id"], ["skill_version", "tna_skill_versions", "skill_id, version"]] as const) {
+		if (tables.has(table)) for (const r of db.all(`SELECT * FROM ${table} WHERE tenant_id=? ORDER BY ${order}`, tenantId)) yield line(type, r);
 	}
 	for (const g of db.all("SELECT task_type, repo, level, confirmed_by, confirmed_at, status, status_reason, sample_rate FROM review_grants WHERE tenant_id=? ORDER BY task_type, repo", tenantId)) yield line("grant", g);
 	for (const g of db.all("SELECT * FROM review_grant_history WHERE tenant_id=? ORDER BY seq", tenantId)) yield line("grant_history", g);
@@ -78,6 +94,7 @@ export function* exportTenant(deps: ExportDeps, tenantId: string, opts: { blobs?
 		for (const b of deps.baselines.list(tenantId, project)) yield line("baseline", { ...b, records: deps.baselines.records(tenantId, project, b.version) });
 	}
 	for (const r of deps.sizes.all(tenantId)) yield line("size_review", r);
+	for (const r of deps.outside.all(tenantId)) yield line("outside_time", r);
 	for (const t of deps.tokens.list(tenantId)) yield line("access_token", t);
 	for (const s of deps.outbound.list(tenantId)) yield line("webhook", { ...s, url: new URL(s.url).origin });
 	for (let from = 0; from < auditHead;) {

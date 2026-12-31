@@ -6,7 +6,7 @@ import { createAttention, createInspection, createLatest, isStale } from "./mode
 import { createAppearance, MODES, THEMES } from "./appearance.js";
 import { createDevices } from "./devices.js";
 import { createFocus } from "./focus.js";
-import { markHost, tellHost } from "./native.js";
+import { markHost, onPhoneChange, tellHost } from "./native.js";
 import { createReminders } from "./notify.js";
 import { createPush } from "./push.js";
 import { createPalette } from "./palette.js";
@@ -56,11 +56,21 @@ function takeLogin() {
 	return link;
 }
 let linkLogin = takeLogin();
-// 上一页退出时只留下原因，记在本条历史记录上：不写浏览器存储，也不拼地址跳转
-const left = history.state?.signout;
+/**
+ * 上一页为什么退出。只有这两个代号，写在标签页的名字上：不进浏览器存储，也不拼地址跳转，读过就清。
+ * 不记在历史记录上：重载是异步的，这中间地址又变了（点了链接、按了后退）就换了一条，记的就丢了
+ */
+const LEFT = { user: "tna-left:user", expired: "tna-left:expired" };
+function takeLeft() {
+	const reason = Object.keys(LEFT).find((r) => LEFT[r] === window.name);
+	if (reason) window.name = "";
+	return reason;
+}
+const left = takeLeft();
 /** 登录前在这一页选的语言；登录后存到服务端 */
 let pickedLang = history.state?.lang;
-if (left) history.replaceState(pickedLang ? { lang: pickedLang } : null, "");
+// 路由也清掉：下一个人不该落在上一个人看的任务上，重载途中点到的也算
+if (left) history.replaceState(history.state, "", `${location.pathname}${location.search}`);
 let me;
 let projects = [];
 /** 登录前就带着动作打开的（桌面壳菜单、外部链接），登录后再执行 */
@@ -75,6 +85,11 @@ let stream;
 let composing = false;
 /** 正拖着滑杆或在截图上框选：这时换掉元素，拖动就断了 */
 let dragging = false;
+/** 按下还没松开：这时换掉元素，这一下点按就丢了。攒下的重绘松开后补上 */
+let pressing = 0;
+let missed = false;
+/** 这次重绘是数据到了引起的，不是人点的：正在看的地方不能动 */
+let holdPlace = false;
 let frame = 0;
 let reloadTimer;
 let refreshTimer;
@@ -97,6 +112,9 @@ const ctx = {
 	get route() { return route; },
 	get data() { return data; },
 	get notice() { return notice; },
+	/** 读任务用：页面不在眼前时自己重读的，告诉服务端不算人打开过 */
+	watched: (path) => (viewing() ? path : `${path}${path.includes("?") ? "&" : "?"}background=1`),
+	viewing: () => viewing(),
 	project: (id) => projects.find((p) => p.id === id),
 	/** 侧栏读到过的任务才知道标题；更早结束的退回编号 */
 	titleOf: (id) => side.titleOf(id) ?? id,
@@ -155,7 +173,7 @@ const ctx = {
 			load().then(
 				(value) => Object.assign(res, { state: "ok", value }),
 				(err) => Object.assign(res, { state: "error", error: err.message }),
-			).then(render);
+			).then(arrived);
 		}
 		return res;
 	},
@@ -198,6 +216,10 @@ const ctx = {
 	},
 };
 
+/** 人真的在看这一页 */
+const viewing = () => document.visibilityState === "visible" && document.hasFocus();
+let readInView = true;
+
 async function reload() {
 	if (!me) return;
 	const current = latest("view");
@@ -205,15 +227,19 @@ async function reload() {
 	const view = VIEWS[forRoute.view];
 	// 本人的操作还在途时发起的重读，带回来的变化是自己造成的
 	const own = busy.size > 0;
+	const looking = viewing();
 	try {
 		const next = await view.load(ctx, forRoute);
 		if (!current()) return;
+		readInView = looking;
+		// 读到一半人回来了：那时还不知道这次没算看过，在这里补
+		if (!looking && viewing()) void reload();
 		if (isStale(data?.version, next?.version)) return;
 		const changed = JSON.stringify(next) !== JSON.stringify(data) || loadError !== "";
 		if (data !== undefined && changed) view.changed?.(ctx, data, next, own);
 		data = next;
 		loadError = "";
-		if (changed) render();
+		if (changed) arrived();
 	} catch (err) {
 		if (!current() || err.status === 401) return;
 		// 已经有内容时，刷新失败不清空屏幕
@@ -231,19 +257,49 @@ function scheduleReload() {
 	reloadTimer = setTimeout(() => (composing ? scheduleReload() : void reload()), 150);
 }
 
-/** 下一帧重绘；输入法组字、拖动期间不动 DOM */
+/** 下一帧重绘；输入法组字、拖动、按着的时候不动 DOM */
 function render() {
-	if (frame || composing || dragging) return;
+	if (pressing) missed = true;
+	if (frame || composing || dragging || pressing) return;
 	frame = requestAnimationFrame(() => {
 		frame = 0;
-		if (!composing && !dragging) paint();
+		if (pressing) missed = true;
+		else if (!composing && !dragging) paint();
 	});
+}
+
+function arrived() {
+	holdPlace = true;
+	render();
+}
+
+function lifted() {
+	clearTimeout(pressing);
+	pressing = 0;
+	if (!missed) return;
+	missed = false;
+	render();
+}
+
+/** 人正看着哪：点过还在眼前的那个控件，不然是占着屏幕上部的那一块。操作条贴在屏幕底部，自己不会动，不算 */
+function readingAt() {
+	if (window.scrollY === 0) return undefined;
+	const top = document.querySelector("header").offsetHeight;
+	const at = (el) => el.getBoundingClientRect();
+	const focused = document.activeElement?.closest("#view [data-key]");
+	const seen = focused && !focused.closest(".action-bar") && at(focused).bottom > top && at(focused).top < window.innerHeight;
+	const el = seen ? focused : [...document.querySelectorAll("#view [data-block]")].find((b) => at(b).bottom > window.innerHeight / 3 && at(b).top < window.innerHeight);
+	if (!el) return undefined;
+	const [name, value] = seen ? ["key", el.dataset.key] : ["block", el.dataset.block];
+	return { selector: `#view [data-${name}="${CSS.escape(value)}"]`, top: at(el).top };
 }
 
 function paint() {
 	const active = document.activeElement;
 	const focusKey = active?.dataset?.key;
 	const caret = focusKey && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : undefined;
+	const place = holdPlace ? readingAt() : undefined;
+	holdPlace = false;
 	const scrolls = new Map([...document.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, [el.scrollLeft, el.scrollTop]]));
 
 	$("shell").hidden = !me;
@@ -294,6 +350,8 @@ function paint() {
 			if (caret && target.setSelectionRange && target.type !== "number") target.setSelectionRange(...caret);
 		}
 	}
+	const moved = place && document.querySelector(place.selector);
+	if (moved) window.scrollBy(0, moved.getBoundingClientRect().top - place.top);
 	for (const fn of after.splice(0)) fn();
 	tip.refresh();
 
@@ -446,6 +504,7 @@ const push = createPush({ api, onOpen(category) {
 } });
 bindStatic(document.documentElement);
 markHost(document.documentElement);
+onPhoneChange(() => me && render());
 const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install, push, focus: createFocus({ api, say: ctx.say }), devices: createDevices({ api, say: ctx.say, me: () => me, isOpen: () => $("appearance").open }) });
 if (pickedLang) appearance.preview(pickedLang);
 
@@ -459,6 +518,8 @@ if (loginResult) history.replaceState(history.state, "", `${location.pathname}${
 
 /** 没登录时才问：这个站点有没有接公司账号 */
 let oidc;
+/** 企业登录的站点不认共享令牌：那一组输入框收起来，只留凭证 */
+let corporate = false;
 /** 从设备通道进来的只能配对，共享令牌在这里不管用 */
 let unpaired = false;
 async function offerOidc() {
@@ -468,12 +529,16 @@ async function offerOidc() {
 		const config = await (await fetch("/auth/config", { cache: "no-store" })).json();
 		oidc = config.oidc === true;
 		unpaired = config.pairing === true;
+		corporate = config.mode === "production";
 	} catch {
 		// 问不到就只留粘贴凭证那条路
 	}
 	$("oidc-login").hidden = !oidc;
-	$("login-form").hidden = oidc || unpaired;
-	$("credential-form").closest("details").hidden = unpaired;
+	$("login-form").hidden = oidc || unpaired || corporate;
+	const credential = $("credential-form").closest("details");
+	credential.hidden = unpaired;
+	// 只剩这一种进法，不用再点开
+	if (corporate && !oidc && !unpaired) credential.open = true;
 	$("pair-link").hidden = !unpaired;
 }
 $("pair-link").addEventListener("click", () => visit("/pair"));
@@ -565,10 +630,11 @@ function signOut(reason = leaving ? "user" : "expired", away) {
 	$("shell").hidden = true;
 	// 应用里嵌的网页登录过期：由应用拿设备凭证换一个新的
 	tellHost({ type: "signed-out", reason });
-	// 路由也清掉：下一个人不该落在上一个人看的任务上
-	history.replaceState({ signout: reason, lang: currentLang() }, "", location.pathname);
+	history.replaceState({ lang: currentLang() }, "", location.pathname);
 	// 公司账号那边的会话也要退，不然下一个人点一下就又是你
-	if (!away || !visit(away)) location.reload();
+	if (away && visit(away)) return;
+	window.name = LEFT[reason];
+	location.reload();
 }
 
 $("logout").addEventListener("click", async () => {
@@ -621,6 +687,16 @@ document.addEventListener("compositionend", () => {
 	render();
 });
 document.addEventListener("pointerdown", (e) => (dragging = Boolean(e.target.closest?.(".compare-range, .region-layer"))), true);
+// 触屏上 click 比 pointerup 晚一点到。松开的消息可能丢（比如弹出了系统菜单），所以按着也有上限；
+// 用鼠标时画过之后这一下就丢了，上限要比手慢的人、忙不过来的机器更宽
+const pressFor = (ms) => {
+	clearTimeout(pressing);
+	pressing = setTimeout(lifted, ms);
+};
+window.addEventListener("pointerdown", () => pressFor(3000), true);
+window.addEventListener("pointerup", () => pressing && pressFor(80), true);
+// blur 不能在捕获阶段听：按下时别的控件失焦也会到这里
+for (const [type, early] of [["click", true], ["pointercancel", true], ["blur", false]]) window.addEventListener(type, lifted, early);
 for (const type of ["pointerup", "pointercancel", "blur"]) {
 	window.addEventListener(type, () => {
 		if (!dragging) return;
@@ -629,7 +705,11 @@ for (const type of ["pointerup", "pointercancel", "blur"]) {
 	});
 }
 
-const syncActive = () => attention.setActive(document.visibilityState === "visible" && document.hasFocus());
+const syncActive = () => {
+	attention.setActive(viewing());
+	// 不在眼前时读到的内容，现在人看到了：再读一次，服务端才知道
+	if (viewing() && !readInView && data !== undefined) void reload();
+};
 document.addEventListener("visibilitychange", () => {
 	syncActive();
 	if (document.visibilityState !== "visible") return;

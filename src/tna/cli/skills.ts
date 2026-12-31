@@ -23,6 +23,9 @@ export interface SkillResult { name: string; path: string; action: SkillAction }
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 const readOr = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
 
+/** 这个目录里有没有我们放过的 skill */
+export const hasOurs = (root: string, dir: string): boolean => bundledSkills().some(({ name }) => existsSync(join(resolve(root, dir), name, MARK)));
+
 /** 随包带了哪些 skill */
 export function bundledSkills(from = BUNDLED): Skill[] {
 	if (!existsSync(from)) return [];

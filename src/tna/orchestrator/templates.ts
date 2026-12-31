@@ -3,6 +3,7 @@
  * 来源有三种：项目配置、人保存、系统从连续几次相似的契约里提议。提议只有负责人确认后才生效。
  */
 import { TnaError } from "../db.ts";
+import { isFiller } from "../task/high-risk.ts";
 import type { AutonomyLevel, Budget, Contract, Ctx, ExecutorChoice, Task } from "../types.ts";
 import type { ProjectConfig } from "./commands.ts";
 import type { Core } from "./context.ts";
@@ -14,6 +15,8 @@ export interface TemplateCriterion {
 	/** check=machine 时引用项目配置里的检查；模板里从不存命令 */
 	checkId?: string;
 	repo?: string;
+	/** 当初是系统补的：套用时照样不算「针对这件事写的」 */
+	filler?: true;
 }
 
 export interface TemplateSubtask {
@@ -78,8 +81,6 @@ export const SIMILAR_RUN = 3;
 const SIMILARITY = 0.6;
 const MAX_CRITERIA = 12;
 
-/** 系统给每份草案都加的「符合目标」判据只对那一个任务有意义 */
-const GOAL_CRITERION = /^结果符合目标：/;
 const norm = (s: string): string => s.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
 
 interface Row extends Record<string, unknown> {
@@ -156,11 +157,11 @@ export class Templates {
 		const notes: string[] = [];
 		const criteria = t.criteria.map((c) => {
 			const repo = c.repo !== undefined && project.repos.some((r) => r.id === c.repo) ? { repo: c.repo } : {};
-			if (c.check === "human") return { text: c.text, check: c.check, ...repo };
+			if (c.check === "human") return { text: c.text, check: c.check, ...repo, ...(c.filler ? { filler: true as const } : {}) };
 			const found = this.#check(project, c);
-			if (found) return { text: c.text, check: c.check, command: found.command, repo: found.repo };
+			if (found) return { text: c.text, check: c.check, command: found.command, repo: found.repo, ...(c.filler ? { filler: true as const } : {}) };
 			notes.push(`模板判据「${c.text}」引用的检查已不在项目配置里，改为人判断`);
-			return { text: c.text, check: "human" as const, ...repo };
+			return { text: c.text, check: "human" as const, ...repo, ...(c.filler ? { filler: true as const } : {}) };
 		});
 		const subtasks = t.subtasks.map((s) => ({ key: s.key, repo: s.repo, dependsOn: s.dependsOn, goal: s.goal.replaceAll("{goal}", goal).slice(0, 500), criteriaIds: s.criteria.map(String), ...(s.executor ? { executor: s.executor } : {}) }));
 		return {
@@ -180,7 +181,7 @@ export class Templates {
 
 	// ───────────── 修改 ─────────────
 
-	#validate(project: ProjectConfig, taskType: string, body: TemplateBody): TemplateBody {
+	#validate(tenantId: string, project: ProjectConfig, taskType: string, body: TemplateBody): TemplateBody {
 		const bad = (why: string): never => { throw new TnaError("invalid_input", why); };
 		if (!project.taskTypes.includes(taskType)) bad("项目没有这个任务类型");
 		if (!body.name.trim()) bad("模板需要名字");
@@ -196,11 +197,11 @@ export class Templates {
 			if (!project.repos.some((r) => r.id === s.repo)) bad("模板引用了不存在的仓库");
 			if (s.criteria.length === 0 || s.criteria.some((i) => !body.criteria[i])) bad("每个子任务至少要引用一条现有判据");
 			if (s.dependsOn.some((d) => !keys.has(d) || d === s.key)) bad("子任务依赖了不存在的子任务");
-			if (s.executor && !this.#core.settings.agents?.list.some((a) => a.id === s.executor!.agent)) bad(`没有配置这个 agent：${s.executor.agent}`);
+			if (s.executor && !this.#core.agents(tenantId).some((a) => a.id === s.executor!.agent)) bad(`没有配置这个 agent：${s.executor.agent}`);
 		}
 		return {
 			name: body.name.trim(), constraints: body.constraints, subtasks: body.subtasks,
-			criteria: body.criteria.map(({ text, check, checkId, repo }) => ({ text, check, ...(check === "machine" && checkId ? { checkId } : {}), ...(repo ? { repo } : {}) })),
+			criteria: body.criteria.map(({ text, check, checkId, repo, filler }) => ({ text, check, ...(check === "machine" && checkId ? { checkId } : {}), ...(repo ? { repo } : {}), ...(filler ? { filler } : {}) })),
 			...(body.budget ? { budget: body.budget } : {}), ...(body.autonomy ? { autonomy: body.autonomy } : {}),
 			...(body.autoConfirm ? { autoConfirm: this.#rule(body.autoConfirm) } : {}),
 		};
@@ -230,7 +231,7 @@ export class Templates {
 	save(ctx: Ctx, projectId: string, taskType: string, body: TemplateBody): TemplateView {
 		return this.#core.once(ctx, "saveTemplate", { projectId, taskType, body }, (plain) => {
 			const project = this.#owned(plain, projectId);
-			this.#append(plain, projectId, taskType, "active", "human", this.#validate(project, taskType, body));
+			this.#append(plain, projectId, taskType, "active", "human", this.#validate(plain.tenantId, project, taskType, body));
 			return this.#one(plain, projectId, taskType);
 		});
 	}
@@ -276,12 +277,13 @@ export class Templates {
 		const index = new Map<string, number>();
 		const criteria: TemplateCriterion[] = [];
 		for (const c of contract.criteria) {
-			if (GOAL_CRITERION.test(c.text)) continue;
+			if (c.check === "human" && isFiller(c, task.intent.goal)) continue;
 			const owner = c.command === undefined ? undefined : project.repos.filter((r) => c.repo === undefined || r.id === c.repo).find((r) => r.checks.some((k) => k.command === c.command));
 			const check = owner?.checks.find((k) => k.command === c.command);
 			index.set(c.id, criteria.length);
-			criteria.push(check ? { text: c.text, check: "machine", checkId: check.id, ...(project.repos.length > 1 ? { repo: owner!.id } : {}) }
-				: { text: c.text, check: "human", ...(c.repo && project.repos.length > 1 ? { repo: c.repo } : {}) });
+			const filler = c.filler ? { filler: true as const } : {};
+			criteria.push(check ? { text: c.text, check: "machine", checkId: check.id, ...(project.repos.length > 1 ? { repo: owner!.id } : {}), ...filler }
+				: { text: c.text, check: "human", ...(c.repo && project.repos.length > 1 ? { repo: c.repo } : {}), ...filler });
 		}
 		const children = task.relations.children.map((id) => this.#core.store.get(this.#core.sys(task.tenantId), id));
 		const subtasks = children.length < 2 ? [] : children.map((c): TemplateSubtask => ({
@@ -304,7 +306,7 @@ export class Templates {
 			const task = this.#core.actable(plain, taskId);
 			if (!task.contract || !task.contractConfirmed || task.relations.parent) throw new TnaError("invalid_transition", "只有确认过的契约可以存为模板");
 			const project = this.#member(plain, task.project);
-			const body = this.#validate(project, task.taskType, this.fromContract(task, name));
+			const body = this.#validate(task.tenantId, project, task.taskType, this.fromContract(task, name));
 			if (!project.owners.includes(plain.actor.id)) return { proposal: this.#propose(plain, project.id, task.taskType, body, [task.id]) };
 			this.#append(plain, project.id, task.taskType, "active", "human", body);
 			return { template: this.#one(plain, project.id, task.taskType) };
@@ -330,7 +332,7 @@ export class Templates {
 			if (row.status !== "open") throw new TnaError("conflict", "提议已经处理过");
 			db.run("UPDATE tna_template_proposals SET status=?, resolved_by=?, resolved_at=? WHERE tenant_id=? AND id=?", accept ? "confirmed" : "dismissed", plain.actor.id, this.#core.now(), plain.tenantId, id);
 			if (!accept) return null;
-			this.#append(plain, row.project, row.task_type, "active", edited || row.by_actor !== "orchestrator" ? "human" : "system", this.#validate(project, row.task_type, edited ?? (JSON.parse(row.body) as TemplateBody)));
+			this.#append(plain, row.project, row.task_type, "active", edited || row.by_actor !== "orchestrator" ? "human" : "system", this.#validate(plain.tenantId, project, row.task_type, edited ?? (JSON.parse(row.body) as TemplateBody)));
 			return this.#one(plain, row.project, row.task_type);
 		});
 	}
@@ -369,7 +371,9 @@ export class Templates {
 		const bodies = tasks.map((t) => this.fromContract(t));
 		const keyOf = (c: TemplateCriterion) => `${c.repo ?? ""}\0${c.checkId ?? norm(c.text)}`;
 		const sets = bodies.map((b) => new Set(b.criteria.map(keyOf)));
-		const criteria = bodies[0]!.criteria.filter((c) => sets.every((s) => s.has(keyOf(c))));
+		// 有一份里是系统补的，就不能当成人写过的
+		const padded = new Set(bodies.flatMap((b) => b.criteria.filter((c) => c.filler).map(keyOf)));
+		const criteria = bodies[0]!.criteria.filter((c) => sets.every((s) => s.has(keyOf(c)))).map((c): TemplateCriterion => (padded.has(keyOf(c)) ? { ...c, filler: true } : c));
 		if (criteria.length === 0 || criteria.length / Math.max(...sets.map((s) => s.size)) < SIMILARITY) return undefined;
 		const rules = bodies.map((b) => new Set(b.constraints.map(norm)));
 		// 起草器自己会按仓库补上的约束不算

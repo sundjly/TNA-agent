@@ -1,6 +1,7 @@
 /**
  * 回环 HTTP：钩子脚本来问裁决，agent 经 MCP 用 TNA 提供的工具（记忆）。
  * 每次运行一个随机令牌，运行结束即失效；令牌只换得来裁决与只读记忆，拿到它也放宽不了策略。
+ * agent 读得到这个令牌，能冒充任何调用编号来问一次：换来的拒绝也抹不掉已经记下的执行（orchestrator/command-log.ts）。
  */
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";

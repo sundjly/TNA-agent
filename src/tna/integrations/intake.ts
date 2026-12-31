@@ -10,7 +10,7 @@ import type { IntegrationStore, LinkRow } from "./store.ts";
 
 const terminal = (task: Task): boolean => task.state === "accepted" || task.state === "cancelled";
 const unconfirmed = (task: Task): boolean => task.state === "draft" || task.state === "clarifying";
-const notStarted = (task: Task): boolean => unconfirmed(task) || (task.state === "ready" && task.runs === 0 && !isParent(task));
+const notStarted = (task: Task): boolean => unconfirmed(task) || (task.runs === 0 && !isParent(task) && (task.state === "ready" || (task.state === "waiting" && task.waitingOn?.kind === "dependency")));
 
 const note = (core: Core, tenantId: string, taskId: string, text: string, url?: string) =>
 	core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "origin.noted", text, ...(url ? { url } : {}) });
@@ -59,21 +59,22 @@ export function applyIssue(core: Core, store: IntegrationStore, cfg: Requirement
 	const redraft = core.tx((): string | undefined => {
 		const link = store.link(tenantId, cfg.id, s.key);
 		const save = (taskId: string, renew = false) => store.saveLink({ tenantId, source: cfg.id, key: s.key, ref: s.ref, taskId, title, body: s.body, closed, updatedAt: s.updatedAt }, renew);
-		const create = (): string => {
+		// 关了又重开的，说不清该从哪天算起，不带提出时间
+		const create = (first: boolean): string => {
 			const task = createTriggered(core, tenantId, {
 				source: cfg.id, deliveryId: hashOf([s.key, s.updatedAt]), project: cfg.project, title, body: s.body, kind: "requirement", ...(s.url ? { url: s.url } : {}),
-				origin: { provider: cfg.provider, kind: "issue", key: s.key, label: s.label, ...(s.url ? { url: s.url } : {}) },
+				origin: { provider: cfg.provider, kind: "issue", key: s.key, label: s.label, ...(s.url ? { url: s.url } : {}), ...(first && s.createdAt !== undefined ? { proposedAt: s.createdAt } : {}) },
 			});
 			save(task.id, true);
 			return task.id;
 		};
-		if (!link) return closed ? undefined : create();
+		if (!link) return closed ? undefined : create(true);
 		// 投递不保证顺序：比已知的旧就不看
 		if (s.updatedAt < link.updated_at) return undefined;
 		const task = core.store.find(core.sys(tenantId), link.task_id);
 		// 了结之后只有「关了又重开」才算新的一次；自己回写的评论、标签、状态都不会走到这里
 		if (!task || terminal(task)) {
-			if (link.closed && !closed) return create();
+			if (link.closed && !closed) return create(false);
 			save(link.task_id);
 			return undefined;
 		}

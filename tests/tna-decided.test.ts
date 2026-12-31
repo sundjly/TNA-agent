@@ -112,6 +112,8 @@ describe("tna decided", { concurrency: 4 }, () => {
 		const waiting = await decided(dir, m);
 		assert.deepEqual(waiting.decisions.map((d) => [d.again, d.before, d.after]), [["wanted", "fee: 8", "fee: 8"]], "还没改");
 		assert.match(forAgent(waiting), /接着改/);
+		assert.match(render(waiting), /上次看过之后没有新的改动/);
+		assert.doesNotMatch(render(waiting), /0 个文件有改动/, "和起点比是有改动的，只是都看过了");
 		put({ "src/fee.js": MEMBER.replace("paid >= 100", "n >= 100") });
 		const done = await decided(dir, m);
 		assert.deepEqual([done.decisions.length, done.done.map((d) => [d.before, d.after])], [0, [["fee: 8", "fee: 0"]]]);

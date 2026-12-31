@@ -6,14 +6,19 @@ import { parseDiff } from "../review/diff.ts";
 import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, readScripts, RISK_ORDER, type RiskInput, touchesUi } from "../review/risk.ts";
 import type { Span } from "../trace/store.ts";
 import { counterFeedback } from "./prompt.ts";
-import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
-import { autoDecide } from "./acceptance.ts";
-import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
+import type { Criterion, EvidenceRef, IrreversibleReview, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
+import { autoDecide, deviations } from "./acceptance.ts";
+import { clip, type Core, type Driver, errorText, humanExecuted, type Submission, type Verified } from "./context.ts";
+import { commandsOf, refusedNotes } from "./command-log.ts";
 import { evidenceConfig, type Gathered, gatherEvidence } from "./evidence.ts";
 import type { WorkspaceDiff } from "./ports.ts";
-import { diffArtifact, repoOf, sameMessages } from "./run-loop.ts";
+import { diffArtifact, repoOf, sameMessages, spendExceeded } from "./run-loop.ts";
 import { baseFor, outdated, restack, workBase } from "./stack.ts";
+import { describeFinding, reviewedCommands } from "../review/irreversible.ts";
+import { noReviewer, type ReviewedBatch, wellFormed } from "./irreversible.ts";
+import type { Purse } from "./purse.ts";
 import type { Meter, VerifyRequest } from "./settings.ts";
+import { type BudgetDimension, budgetLabel } from "../task/service.ts";
 import { DEFAULT_MAX_BATCHES, inconsistentDiff } from "./verifier.ts";
 
 const OUTPUT_LIMIT = 64 * 1024;
@@ -45,6 +50,11 @@ export function criteriaCommandFiles(commands: string[]): string[] {
 export function launchVerification(core: Core, tenantId: string, taskId: string): void {
 	const submission = core.state(tenantId, taskId).submission;
 	if (!submission) {
+		// 停在验证半路上等追加的时候上下文变了：那份提交作废，带着新的重跑
+		if (core.state(tenantId, taskId).nextReason !== undefined) {
+			core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "self_check.failed", reason: "等待期间上下文变了，重新执行" });
+			return;
+		}
 		core.fail(tenantId, taskId, "待验证的提交记录缺失");
 		return;
 	}
@@ -62,7 +72,7 @@ function current(core: Core, driver: Driver): Task | undefined {
 	return task?.state === "verifying" && core.state(driver.tenantId, driver.taskId).submission?.seq === driver.seq ? task : undefined;
 }
 
-interface Check {
+export interface Check {
 	criterion: Criterion;
 	status: "pass" | "fail" | "needs_judgment";
 	exitCode?: number;
@@ -110,8 +120,26 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	if (humanExecuted(task) && !await follow(core, driver, task)) return;
 	const machine = (task.contract?.criteria ?? []).filter((c) => c.check === "machine" && (c.repo === undefined || c.repo === submission.repo));
 
-	const checks: Check[] = [];
-	for (const criterion of machine) {
+	const capture = async (): Promise<WorkspaceDiff | undefined> => {
+		driver.busy = true;
+		const diff = await span.child({ kind: "diff", name: "采集改动" })
+			.run(() => core.settings.executor.diff(core.sessionOf(tenantId, taskId, submission.repo)), (d) => ({ attrs: { files: d.files.length, bytes: d.text.length, ...(d.truncated ? { truncated: true } : {}) } }))
+			.catch(() => undefined);
+		driver.busy = false;
+		return diff;
+	};
+	// 上次停在半路：内容一个字节没变，做完的部分才作数
+	let saved = core.state(tenantId, taskId).verified;
+	let kept: WorkspaceDiff | undefined;
+	if (saved?.seq === submission.seq) {
+		kept = await capture();
+		if (!current(core, driver)) return;
+		// 两次都没取到改动也不算没变：说不准就重来
+		if (kept?.tree === undefined || kept.tree !== saved.tree) saved = undefined;
+	} else saved = undefined;
+
+	const checks: Check[] = saved?.checks ?? [];
+	for (const criterion of saved ? [] : machine) {
 		const check = await span.child({ kind: "check", name: criterion.text, attrs: { command: criterion.command!, criterion: criterion.id } })
 			.run(() => runCheck(core, driver, submission, criterion), (c) => ({
 				status: c.status === "pass" ? "ok" : c.status === "fail" ? "error" : "cancelled",
@@ -125,11 +153,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		checks.push(check);
 	}
 	// 在检查跑完之后取：审阅的、交付的必须是同一份工作区内容
-	driver.busy = true;
-	const diff = await span.child({ kind: "diff", name: "采集改动" })
-		.run(() => core.settings.executor.diff(core.sessionOf(tenantId, taskId, submission.repo)), (d) => ({ attrs: { files: d.files.length, bytes: d.text.length, ...(d.truncated ? { truncated: true } : {}) } }))
-		.catch(() => undefined);
-	driver.busy = false;
+	const diff = saved ? kept : await capture();
 	task = current(core, driver);
 	if (!task) return;
 
@@ -141,7 +165,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		return;
 	}
 
-	const counter = diff && worthCounter(core, diff, checks) && await span.child({ kind: "check", name: "反证：检查管不管用" })
+	const counter = saved ? saved.counter : diff && worthCounter(core, diff, checks) && await span.child({ kind: "check", name: "反证：检查管不管用" })
 		.run(() => counterReport(core, driver, submission, diff, checks), (c) => ({ status: c ? "ok" : "cancelled", ...(c ? { attrs: { tried: c.tried, caught: c.caught, ...(c.skipped ? { reason: c.skipped } : {}) } } : {}) }));
 	task = current(core, driver);
 	if (!task) return;
@@ -163,8 +187,8 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		unverified.push(`判据命令运行后工作区内容发生了变化${added.length ? `，新增：${added.slice(0, 10).join(", ")}` : ""}`);
 	}
 
-	let gathered: Gathered = { evidence: [], documents: [], unverified: [], failures: [] };
-	if (diff) {
+	let gathered: Gathered = saved?.gathered ?? { evidence: [], documents: [], unverified: [], failures: [] };
+	if (diff && !saved) {
 		driver.busy = true;
 		// 只有真去采的时候才在链路里占一行
 		const collect = () => gatherEvidence(core, task, submission, diff, core.sessionOf(tenantId, taskId, submission.repo), driver.cancel.signal);
@@ -183,8 +207,13 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		evidence: [...task.evidence.filter((e) => e.runId === undefined || e.runId === submission.runId), ...evidence],
 		contract: task.contract && { ...task.contract, criteria: task.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) },
 	};
-	const input = { ...riskInput(core, assessed, submission.repo, diff), ...(counter ? { counter } : {}) };
-	input.scripts = await commandScripts(core, driver, submission.repo, input.commands);
+	const { ran, refused } = commandsOf(core, tenantId, taskId);
+	const input: RiskInput = { ...riskInput(core, assessed, submission.repo, diff, ran), ...(counter ? { counter } : diff && noCounter(core, submission.repo, diff, checks)) };
+	input.unclear = refused.flatMap((r) => (r.unclear ? [r.command] : []));
+	input.scripts = await commandScripts(core, driver, submission.repo, ran);
+	if (!current(core, driver)) return;
+	// 分开读：没执行的脚本不占执行过的那些的名额
+	const attempts = refused.length ? refusedNotes(refused, await commandScripts(core, driver, submission.repo, refused.map((r) => r.command))) : undefined;
 	if (!current(core, driver)) return;
 	// 大 diff 的分析是同步计算，前后各让一次事件循环
 	await new Promise<void>((r) => setImmediate(r));
@@ -195,6 +224,11 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 
 	driver.discardable = true;
 	const base = baseFor(core, task);
+	const batches = saved?.batches ?? {};
+	const reviewed = saved?.reviewed ?? {};
+	// 两次模型调用互不依赖，同时跑，共用一份余额：每次放行都把在途的算进去
+	const purse = core.purse(tenantId, taskId);
+	const reviewing = irreversibleReview(core, assessed, input, diff, submission, purse, reviewed, core.meter(tenantId, taskId), driver.cancel.signal);
 	const report = await verifierReport(core, {
 		contract: assessed.contract!,
 		goal: task.relations.parent === undefined ? task.intent.goal : `${task.intent.goal}（这是一个需求拆出的子任务，只负责仓库 ${submission.repo}；其他仓库由别的任务交付，没有出现在这里不算缺失${base ? `；它接着同仓库的子任务「${base.task.title}」做，那部分改动已经在起点里、单独审，不在这份 diff 中` : ""}）`,
@@ -205,11 +239,21 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		})),
 		executorModel: submission.executor ?? core.executorOf(assessed).label,
 		risk: preRisk.level,
-	}, diff !== undefined, core.meter(tenantId, taskId), driver.cancel.signal);
+		batches,
+	}, diff !== undefined, purse, core.meter(tenantId, taskId), driver.cancel.signal);
+	const irreversible = await reviewing;
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
 
-	evidence.push(...contradict(core, submission, report, results));
+	if (purse.short.length > 0) {
+		pause(core, driver, purse.short, {
+			seq: submission.seq, ...(diff ? { tree: diff.tree } : {}), checks: checks.map((c) => ({ ...c, output: c.output.slice(-FEEDBACK_TAIL) })),
+			...(counter ? { counter } : {}), gathered, batches, reviewed,
+		});
+		return;
+	}
+
+	evidence.push(...contradict(core, submission, report, results), ...raised(core, submission, irreversible));
 	const constraints = checkConstraints(task.contract?.constraints ?? [], submission.repo, diff);
 	for (const c of constraints) if (c.status === "unknown") unverified.push(`约束没能核对：${c.text}`);
 	const broken = constraints.filter((c) => c.status === "violated").map((c) => `违反约束：${c.text}（${c.detail}）`);
@@ -217,7 +261,16 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	const blind = !!diff && touchesUi(diff.files) && !evidenceConfig(core, tenantId, submission.repo)?.preview && !gathered.evidence.some((e) => e.kind === "screenshot");
 	if (blind) unverified.push(NO_PREVIEW);
 	const judged = { ...assessed, contract: assessed.contract && { ...assessed.contract, criteria: assessed.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) } };
-	const risk = harden(assessRisk({ ...input, task: judged, verifier: report }), diff, unverified, [...gathered.failures, ...broken], state.commandsDropped ?? false, blind);
+	if (attempts?.irreversible) unverified.push("agent 想执行不可逆命令但没让，请确认它没有换别的办法做成");
+	if (state.commandsContradicted) unverified.push("执行端上报的命令状态前后矛盾，按执行过处理");
+	// 只写编号：审的人不一定看得见那条记忆，本人删掉原话时这里也不该留一份
+	for (const d of deviations(core, core.sys(tenantId), task)) unverified.push(d.how === "removed" ? `${d.by} 在这个任务里剔除了规矩 ${d.memoryId}，没有照它做` : `按 ${d.by} 没确认的说法做，没有照项目规矩 ${d.memoryId}`);
+	const risk = harden(assessRisk({ ...input, task: judged, verifier: report, irreversible }), diff, unverified, [...gathered.failures, ...broken], Number(state.commandsDropped ?? 0), blind);
+	// 只是告知：没发生的事不抬等级
+	risk.reasons.push(...attempts?.notes ?? []);
+	// 最后一次调用才把预算用完：没有东西可停，但不能不说
+	const over = spendExceeded(core, current(core, driver)!);
+	if (over.length > 0) risk.reasons.push(`预算已经用超（${budgetLabel(over)}）：这份结果照常送审，再要返工会先问你要不要追加`);
 	span.set({ risk: risk.level, verifier: report.conclusion });
 	core.tx(() => {
 		const fresh = current(core, driver);
@@ -229,11 +282,13 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 			...(results.length ? [{ type: "criteria.evaluated" as const, results }] : []),
 			{ type: "verifier.reported", report },
 			...(constraints.length ? [{ type: "constraints.checked" as const, results: constraints }] : []),
+			{ type: "irreversible.reviewed", review: irreversible },
 			{ type: "risk.assessed", risk },
 			{ type: "review.ready" },
 		);
 		core.update(tenantId, taskId, (s) => {
 			const sub = s.submission!;
+			delete s.verified;
 			if (artifact) sub.artifactId = artifact.artifact.id;
 			if (diff) {
 				sub.tree = diff.tree;
@@ -244,6 +299,17 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		restack(core, fresh);
 		// 子任务随父任务一起验收
 		if (!task!.relations.parent) autoDecide(core, tenantId, taskId);
+	});
+}
+
+/** 预算在验证途中用完：做完的部分留着，追加之后接着验 */
+function pause(core: Core, driver: Driver, exceeded: BudgetDimension[], done: Verified): void {
+	const { tenantId, taskId } = driver;
+	core.tx(() => {
+		const fresh = current(core, driver);
+		if (!fresh || bounce(core, fresh)) return;
+		core.update(tenantId, taskId, (s) => { s.verified = done; });
+		core.tasks.enterBudgetWait(core.sys(tenantId), taskId, exceeded, "验证停在半路，追加后接着验，做完的不重跑");
 	});
 }
 
@@ -309,12 +375,21 @@ const worthCounter = (core: Core, diff: WorkspaceDiff, checks: Check[]): boolean
 	core.settings.executor.fork !== undefined && core.settings.counterMs > 0 && !diff.truncated && checks.length > 0 && checks.every((c) => c.status === "pass")
 	&& diff.files.some((p) => classifyFile(p) !== "doc");
 
+const notRun = (repo: string, why: string): CounterInfo => ({ repo, checks: [], dropped: [], idle: [], unreached: [], tried: 0, caught: 0, missed: [], left: 0, held: [], live: false, skipped: clip(why, 300) });
+
+/** 压根没做反证的，只告诉风险引擎为什么，不当证据存。没有机器检查时不必说：那就是没有检查跑到 */
+function noCounter(core: Core, repo: string, diff: WorkspaceDiff, checks: Check[]): { counter: CounterInfo } | undefined {
+	if (checks.length === 0) return undefined;
+	const { executor, counterMs } = core.settings;
+	return { counter: notRun(repo, !executor.fork ? "执行端没有能拿来改坏的副本" : counterMs <= 0 ? "反证关掉了" : diff.truncated ? "改动太大，没有取全" : "检查没有全部通过") };
+}
+
 /** 做不成的写明原因，风险照旧按「没有证明」算 */
 async function counterReport(core: Core, driver: Driver, submission: Submission, diff: WorkspaceDiff, checks: Check[]): Promise<CounterInfo | undefined> {
 	const { executor, counterMs, checkTimeoutMs } = core.settings;
 	if (!executor.fork) return undefined;
 	const { repo } = submission;
-	const skipped = (why: string): CounterInfo => ({ repo, checks: [], dropped: [], idle: [], unreached: [], tried: 0, caught: 0, missed: [], left: 0, held: [], live: false, skipped: clip(why, 300) });
+	const skipped = (why: string) => notRun(repo, why);
 	const commands = [...new Set(checks.map((c) => c.criterion.command!))];
 	driver.busy = true;
 	try {
@@ -379,24 +454,21 @@ function strengthen(core: Core, tenantId: string, taskId: string, checks: Check[
 	});
 }
 
-function riskInput(core: Core, task: Task, repo: string, diff: WorkspaceDiff | undefined): RiskInput {
+function riskInput(core: Core, task: Task, repo: string, diff: WorkspaceDiff | undefined, commands: string[]): RiskInput {
 	const { db } = core.settings;
 	const { tenantId, id, taskType } = task;
-	const commands = db.all<{ command: string }>("SELECT command FROM tna_orch_commands WHERE tenant_id=? AND task_id=? ORDER BY seq", tenantId, id).map((r) => r.command);
-	const count = (outcomes: string[]) => db.get<{ n: number }>(
-		`SELECT COUNT(DISTINCT task_id) AS n FROM tna_orch_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN (${outcomes.map(() => "?").join(",")})`,
-		tenantId, taskType, repo, ...outcomes)!.n;
+	const recent = core.autonomy.recentRecord(core.sys(tenantId), { taskType, repo });
 	return {
 		task,
 		diffs: diff ? [{ repo, text: diff.text }] : [],
 		commands,
-		history: { accepted: count(["accepted_as_is", "accepted_after_changes", "auto_accepted"]), rejected: count(["rejected"]), escaped: count(["escaped"]) },
+		history: { ...core.autonomy.tally(core.sys(tenantId), { taskType, repo }), recent },
 		knownExtensions: db.all<{ ext: string }>("SELECT ext FROM tna_orch_extensions WHERE tenant_id=? AND repo=?", tenantId, repo).map((r) => r.ext),
 		criteriaCommandFiles: criteriaCommandFiles((task.contract?.criteria ?? []).flatMap((c) => c.command ?? [])),
 	};
 }
 
-async function verifierReport(core: Core, request: VerifyRequest, haveDiff: boolean, meter: Meter, cancel: AbortSignal): Promise<VerifierReport> {
+async function verifierReport(core: Core, request: VerifyRequest, haveDiff: boolean, purse: Purse, meter: Meter, cancel: AbortSignal): Promise<VerifierReport> {
 	const unavailable = (why: string): VerifierReport => ({
 		id: core.newId("vr"), model: "", independentModel: false, conclusion: "unavailable",
 		findings: [{ severity: "warn", text: `独立验证不可用：${why}` }], at: core.now(),
@@ -406,13 +478,56 @@ async function verifierReport(core: Core, request: VerifyRequest, haveDiff: bool
 	// 批次串行、各有单次时限：总时限要容得下全部批次；超时后中止，别继续计费
 	const expired = new AbortController();
 	const signal = AbortSignal.any([cancel, expired.signal]);
+	const take = purse.admit("verify", signal);
+	const held: (() => void)[] = [];
+	const admit = async () => {
+		const release = await take();
+		if (release) held.push(release);
+		return release;
+	};
 	try {
-		return await core.withTimeout(core.settings.verify({ ...request, signal }, meter), core.settings.modelTimeoutMs * DEFAULT_MAX_BATCHES);
+		return await core.withTimeout(core.settings.verify({ ...request, admit, signal }, purse.meter("verify", meter)), core.settings.modelTimeoutMs * DEFAULT_MAX_BATCHES);
 	} catch (err) {
 		return unavailable(clip(errorText(err), 200));
 	} finally {
 		expired.abort();
+		// 不理会中止的验证器也不能一直占着余额
+		for (const release of held) release();
 	}
+}
+
+/** 模型的不可逆复核（§6.4.2）。没取到改动、调用出错都算没看过，写明原因 */
+async function irreversibleReview(core: Core, task: Task, input: RiskInput, diff: WorkspaceDiff | undefined, submission: Submission, purse: Purse, reviewed: Record<string, ReviewedBatch>, meter: Meter, cancel: AbortSignal): Promise<IrreversibleReview> {
+	const { reviewIrreversible, modelTimeoutMs } = core.settings;
+	const { diffs } = input;
+	const commands = reviewedCommands(input);
+	const none = noReviewer({ diffs, commands, now: core.now() });
+	if (!reviewIrreversible) return none;
+	const signal = AbortSignal.any([cancel, AbortSignal.timeout(modelTimeoutMs * DEFAULT_MAX_BATCHES)]);
+	try {
+		const review: IrreversibleReview | undefined = await reviewIrreversible({
+			diffs: diffs.map((d) => ({ ...d, truncated: diff?.truncated ?? false })), commands,
+			executorModel: submission.executor ?? core.executorOf(task).label, goal: task.intent.goal, signal,
+			admit: purse.admit("irreversible", signal), reviewed,
+		}, purse.meter("irreversible", meter));
+		if (!wellFormed(review)) return { ...none, status: "failed", why: "模型的回答不合格式" };
+		if (diff) return review;
+		// 只看了命令
+		return { ...review, status: review.status === "complete" || review.status === "partial" ? "partial" : "failed", why: [review.why, "没有取到改动内容"].filter(Boolean).join("；") };
+	} catch (err) {
+		return { ...none, status: "failed", why: clip(errorText(err), 200) };
+	}
+}
+
+/** 模型认为不可逆的逐条落成证据：人标「说错了」时按它指认，误报率从这里数 */
+function raised(core: Core, submission: Submission, review: IrreversibleReview): EvidenceRef[] {
+	return review.findings.map((finding) => {
+		finding.evidenceId = core.newId("ev");
+		return {
+			id: finding.evidenceId, kind: "irreversible", title: describeFinding(finding),
+			ok: false, criterionIds: [], collectedBy: "verifier", runId: submission.runId,
+		};
+	});
 }
 
 export const NO_PREVIEW = "界面截图没有采到：没有配置预览。在仓库目录运行 tna add 按提示配好";
@@ -442,7 +557,7 @@ function contradict(core: Core, submission: Submission, report: VerifierReport, 
 }
 
 /** 编排器自己知道的缺口并进风险结论：只能抬高 */
-function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], failures: string[], commandsDropped: boolean, blind: boolean): RiskAssessment {
+function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], failures: string[], commandsDropped: number, blind: boolean): RiskAssessment {
 	const reasons = [...risk.reasons];
 	const gaps = [...unverified];
 	let level = risk.level;
@@ -469,8 +584,10 @@ function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverifie
 	}
 	if (blind) atLeast("R2");
 	if (commandsDropped) {
-		atLeast("R2");
-		gaps.push("执行过的命令超出记录上限，之后的命令没有参与风险判断");
+		atLeast("R3");
+		const gap = `命令超出记录上限，至少 ${commandsDropped} 条没有记下，分析不了它们做了什么`;
+		reasons.push(`分析失败：${gap}`);
+		gaps.push(gap);
 	}
 	if (gaps.length > 0) atLeast("R1");
 	return { ...risk, level, reasons, unverified: [...new Set([...risk.unverified.filter((u) => u !== MISSING_SHOTS || !gaps.some((g) => g.startsWith(SHOTS_GAP))), ...gaps])] };

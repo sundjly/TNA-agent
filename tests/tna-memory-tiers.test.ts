@@ -1,4 +1,4 @@
-/** 分层装载（放得下全装、放不下全文加目录）、使用证据、来源文件现状，以及冻结评测集 */
+/** 分层装载（对上任务的装全文、其余进目录）、使用证据、来源文件现状，以及冻结评测集 */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TnaDb } from "../src/tna/db.ts";
-import { compileContext, DEFAULT_POLICY, rankByWords, ROUTE_1, type CompileInput, type CompileTask } from "../src/tna/memory/compiler.ts";
+import { compileContext, DEFAULT_POLICY, rankByWords, ROUTE_1, ROUTE_2, type CompileInput, type CompileTask } from "../src/tna/memory/compiler.ts";
 import { importProject, type Checkout } from "../src/tna/memory/importer.ts";
 import { MemoryService } from "../src/tna/memory/service.ts";
 import { headFile, wantedPath, workFile } from "../src/tna/orchestrator/repo-scan.ts";
@@ -34,11 +34,32 @@ const input = (entries: MemoryEntry[], goal: string, over: Partial<CompileInput>
 
 const filler = (n: number) => Array.from({ length: n }, (_, i) => entry(`f${String(i).padStart(4, "0")}`, `仓库第 ${i} 号模块的接口超时按网关配置读取，不在代码里写死`));
 
-test("放得下就全装：和任务字面无关的也在，不再因为「不相关」排除", () => {
-	const entries = [entry("a", "日期一律按用户时区显示"), entry("b", "金额用整数分存储")];
-	const { manifest } = compileContext(input(entries, "Show the order creation moment correctly for customers abroad"));
-	assert.deepEqual(manifest.items.map((i) => [i.memoryId, i.form]), [["a", "full"], ["b", "full"]]);
-	assert.equal(manifest.excludedCounts.relevance, 0);
+test("按任务挑：对上的和规则装全文，对不上的只列标题、说明为什么，不因为「不相关」排除；上一版放得下就全装", () => {
+	const entries = [entry("a", "日期一律按用户时区显示"), entry("b", "金额用整数分存储"), entry("o", "客户数据不得出境", { namespace: "org" }), entry("u", "汇报用中文", { namespace: "user:alice" })];
+	const forms = (policy = DEFAULT_POLICY) => compileContext(input(entries, "日期按用户时区显示不对", { policy, canExpand: true })).manifest;
+	const now = forms();
+	assert.deepEqual(Object.fromEntries(now.items.map((i) => [i.memoryId, i.form])), { a: "full", b: "index", o: "full", u: "full" });
+	assert.match(now.items.find((i) => i.memoryId === "b")!.reason, /^只列了标题（和本任务对上的不多）/);
+	assert.equal(now.excludedCounts.relevance, 0);
+	assert.ok(forms(ROUTE_2).items.every((i) => i.form === "full"));
+	// 评测过的技能按任务类型装，不看措辞；别的类型的只列标题
+	const skill = (id: string, type: string) => entry(id, "先画草图再动手", { namespace: "procedural:web", tags: ["技能", type] });
+	assert.deepEqual(compileContext(input([skill("s1", "feature"), skill("s2", "bug-fix")], "日期", { canExpand: true, policy: { ...DEFAULT_POLICY, minScore: 5 } })).manifest.items.map((i) => [i.memoryId, i.form]), [["s1", "full"], ["s2", "index"]]);
+});
+
+test("没有工具能展开：标题说不全的，预算还够就装全文，而且只带一次", () => {
+	const two = entry("a", "发布前先写公告。模板在共享盘的发布目录里");
+	const at = (canExpand: boolean) => compileContext(input([two], "日期", { canExpand })).manifest.items.map((i) => [i.memoryId, i.form]);
+	assert.deepEqual([at(true), at(false)], [[["a", "index"]], [["a", "full"]]]);
+});
+
+test("置顶放不下时照实写明，不悄悄丢", () => {
+	const long = entry("p", `置顶的规矩。${"细节".repeat(300)}`, { pinnedFor: ["feature"] });
+	const at = (indexBudget: number) => compileContext(input([long, entry("a", "日期按时区")], "日期", { canExpand: true, policy: { ...DEFAULT_POLICY, tokenBudget: 20, indexBudget } })).manifest;
+	const row = at(100).items.find((i) => i.memoryId === "p")!;
+	assert.deepEqual([row.form, row.pinned], ["index", true]);
+	assert.match(row.reason, /^置顶了但全文放不下/);
+	assert.match(at(0).excludedSample.find((e) => e.memoryId === "p")!.detail, /^置顶了但全文和标题都放不下/);
 });
 
 test("放不下：规则与命中的装全文，其余每条一行目录，内容在指令段里叫 agent 展开", () => {
@@ -62,12 +83,29 @@ test("放不下：规则与命中的装全文，其余每条一行目录，内�
 	assert.match(manifest.excludedSample.find((e) => e.cause === "budget")!.detail, /memory_search/);
 });
 
-test("没有记忆工具的运行不给目录；旧版策略照旧按阈值排除、清单字段不变", () => {
+test("上一版放不下时先装分数高的：对得上的条目编号排在最后，也装全文；没有工具能展开时同样", () => {
+	// 门槛调成 0：每一条都过线，名额只能按分数给
+	const entries = [...filler(80), entry("zz", "登录相关改动必须带灰度开关。其余细节见发布手册")];
+	for (const canExpand of [true, false]) {
+		const { manifest } = compileContext(input(entries, "改一下登录页的按钮文案", { canExpand, policy: { ...ROUTE_2, version: "自定义", minScore: 0, tokenBudget: 200, indexBudget: 200 } }));
+		const full = manifest.items.filter((i) => i.form === "full");
+		assert.ok(full.length > 0 && full.length < 20, `前提：装不下全部，装了 ${full.length} 条`);
+		assert.ok(full.some((i) => i.memoryId === "zz"), `能展开=${canExpand}`);
+	}
+});
+
+test("没有记忆工具的运行也给标题，不叫它去展开；标题说不全的先装全文；旧版策略照旧", () => {
 	const entries = [...filler(200), entry("zz", "登录相关改动必须带灰度开关")];
 	const noTools = compileContext(input(entries, "改一下登录页", { canExpand: false }));
-	assert.ok(noTools.manifest.items.every((i) => i.form === "full"));
-	assert.doesNotMatch(noTools.sections.instructions, /记忆目录|memory_expand/);
-	const old = compileContext(input([entry("a", "年会订场地", { namespace: "org" })], "修复登录", { policy: ROUTE_1 }));
+	assert.equal(noTools.manifest.items.length, entries.length);
+	assert.ok(noTools.manifest.items.some((i) => i.form === "index"));
+	assert.match(noTools.sections.instructions, /记忆目录（只列了标题，这次没有工具能读全文/);
+	assert.doesNotMatch(noTools.sections.instructions, /memory_expand|memory_search/);
+	const long = [entry("s", "金额用整数分存储"), entry("l", "发布前先灰度。灰度满一天再放量，中途报警就回滚")];
+	const split = (canExpand: boolean) => Object.fromEntries(compileContext(input(long, "修登录", { canExpand })).manifest.items.map((i) => [i.memoryId, i.form]));
+	assert.deepEqual([split(false), split(true)], [{ s: "index", l: "full" }, { s: "index", l: "index" }]);
+	assert.ok(compileContext(input(entries, "改一下登录页", { canExpand: false, policy: ROUTE_2 })).manifest.items.every((i) => i.form === "full"));
+	const old = compileContext(input([entry("a", "年会订场地", { namespace: "org" })], "修复登录", { policy: ROUTE_1, legacyOrg: true }));
 	assert.equal(old.manifest.excludedCounts.relevance, 1);
 	const kept = compileContext(input(entries.slice(-1), "登录灰度开关", { policy: ROUTE_1 })).manifest.items[0]!;
 	assert.match(kept.reason, /^相关度 /);
@@ -115,37 +153,39 @@ test("agent 自己会读的不重复装；不读它的 agent 照装；别处同�
 	assert.equal(claude.sections.instructions, "");
 	assert.equal(memory.replay(sys, claude.manifest.id).identical, true);
 	const codex = run(checkout({ "CLAUDE.md": DOC }, "codex"), "r2");
-	assert.ok(codex.manifest.items.every((i) => i.form === "full"));
+	assert.ok(codex.manifest.items.every((i) => i.form !== "native"));
 	assert.match(codex.sections.instructions, /pnpm/);
 	assert.ok(run(checkout({ "CLAUDE.md": DOC, "AGENTS.md": DOC }, "codex"), "r3").manifest.items.every((i) => i.form === "native"));
 	// codex 读不全的大文件、被 override 顶掉的文件都不算
-	assert.ok(run(checkout({ "CLAUDE.md": DOC, "AGENTS.md": `${DOC}\n${"x".repeat(33 * 1024)}` }, "codex"), "r4").manifest.items.every((i) => i.form === "full"));
-	assert.ok(run(checkout({ "CLAUDE.md": DOC, "AGENTS.md": DOC, "AGENTS.override.md": "别的" }, "codex"), "r5").manifest.items.every((i) => i.form === "full"));
-	assert.ok(run(checkout({ "CLAUDE.md": DOC }), "r6").manifest.items.every((i) => i.form === "full"), "不知道是谁就照装");
+	assert.ok(run(checkout({ "CLAUDE.md": DOC, "AGENTS.md": `${DOC}\n${"x".repeat(33 * 1024)}` }, "codex"), "r4").manifest.items.every((i) => i.form !== "native"));
+	assert.ok(run(checkout({ "CLAUDE.md": DOC, "AGENTS.md": DOC, "AGENTS.override.md": "别的" }, "codex"), "r5").manifest.items.every((i) => i.form !== "native"));
+	assert.ok(run(checkout({ "CLAUDE.md": DOC }), "r6").manifest.items.every((i) => i.form !== "native"), "不知道是谁就照装");
 });
 
 test("来源文件改过：标出可能过时并进清理队列，改回去就消失", () => {
 	const { memory } = service();
 	const [pnpm] = imported(memory);
 	const changed = DOC.replace("包管理器是 pnpm，不要用 npm", "包管理器换成 bun");
-	const result = memory.compileFor(sys, task("加功能"), { runId: "r1", checkout: checkout({ "CLAUDE.md": changed }, "claude") });
+	const result = memory.compileFor(sys, task("换包管理器 pnpm npm"), { runId: "r1", checkout: checkout({ "CLAUDE.md": changed }, "claude") });
 	const item = result.manifest.items.find((i) => i.memoryId === pnpm!.id)!;
 	assert.deepEqual([item.form, item.outdated], ["full", true]);
 	assert.match(result.sections.instructions, /可能过时）约定：包管理器是 pnpm/);
 	assert.equal(result.manifest.items.find((i) => i.memoryId !== pnpm!.id)!.form, "native", "同一文件里没动的那条不受影响");
 	assert.deepEqual(memory.reviewQueue(olivia, "web").map((q) => [q.entry.id, q.reason]), [[pnpm!.id, "source_changed"]]);
 	// 只是工作区被任务改过、仓库里没变：照装，不算过时
-	const local = memory.compileFor(sys, task("加功能"), { runId: "r2", checkout: checkout({ "CLAUDE.md": changed }, "claude", { "CLAUDE.md": DOC }) });
+	const local = memory.compileFor(sys, task("换包管理器 pnpm npm"), { runId: "r2", checkout: checkout({ "CLAUDE.md": changed }, "claude", { "CLAUDE.md": DOC }) });
 	assert.ok(!local.manifest.items.find((i) => i.memoryId === pnpm!.id)!.outdated);
 	assert.equal(local.manifest.items.find((i) => i.memoryId === pnpm!.id)!.form, "full");
 	assert.deepEqual(memory.reviewQueue(olivia, "web"), []);
 });
 
-test("展开与查到是记下来的事实；装很多次没有用过的迹象只进队列，不降权", () => {
+test("展开与查到是记下来的事实；装很多次没有用过的迹象：进队列并退到标题，展开过就恢复；置顶的不退", () => {
 	const { memory } = service();
 	const add = (content: string) => memory.write(olivia, { namespace: "project:web", layer: "project", content, source: { kind: "human_stated", ref: "t", author: "olivia" } }).entry;
 	const used = add("日期按用户时区显示");
-	const idle = add("弹窗关闭时清空表单");
+	const idle = add("日期选择器关闭时清空表单");
+	const pinned = add("日期选择器按钮文案用动词");
+	memory.pin(olivia, pinned.id, "feature");
 	let last = memory.compileFor(sys, task("日期"), { runId: "r0" }).manifest;
 	const cite = last.items.find((i) => i.memoryId === used.id)!.cite;
 	memory.expand(agent, last.id, cite);
@@ -153,8 +193,15 @@ test("展开与查到是记下来的事实；装很多次没有用过的迹象�
 	assert.equal(memory.manifest(sys, last.id).items.find((i) => i.cite === cite)!.opened, true);
 	assert.equal(memory.get(olivia, used.id).stats.opened, 1);
 	for (let i = 1; i < 12; i++) last = memory.compileFor(sys, task("日期"), { runId: `r${i}` }).manifest;
-	assert.deepEqual(memory.reviewQueue(olivia, "web").map((q) => [q.entry.id, q.reason]), [[idle.id, "no_sign_of_use"]]);
-	assert.ok(last.items.some((i) => i.memoryId === idle.id && i.form === "full"), "照样装");
+	assert.deepEqual(memory.reviewQueue(olivia, "web").map((q) => [q.entry.id, q.reason]), [[idle.id, "no_sign_of_use"], [pinned.id, "no_sign_of_use"]]);
+	const form = (m: typeof last, id: string) => m.items.find((i) => i.memoryId === id)!.form;
+	assert.deepEqual([used, idle, pinned].map((e) => form(last, e.id)), ["full", "index", "full"]);
+	assert.match(last.items.find((i) => i.memoryId === idle.id)!.reason, /装过很多次都没用上/);
+	const nine = memory.manifest(sys, last.id);
+	assert.equal(memory.replay(sys, nine.id).identical, true);
+	memory.expand(agent, last.id, nine.items.find((i) => i.memoryId === idle.id)!.cite);
+	assert.equal(memory.replay(sys, nine.id).identical, true, "后来用过也不改变旧清单的回放");
+	assert.equal(form(memory.compileFor(sys, task("日期"), { runId: "r99", canExpand: true }).manifest, idle.id), "full");
 });
 
 test("memory_search 能从目录里查出全文", () => {
@@ -206,11 +253,17 @@ const frozen = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures/tna-r
 	fillerRules: string[];
 };
 
+/** full、visible 是下限（必要的 31 条里）；whole 是平均装全文条数的上限：按任务挑，装得多了就是没在挑 */
+type Lines = Record<number, { full: number; visible: number; whole?: number }>;
+const SELECTIVE: Lines = { 30: { full: 9, visible: 31, whole: 3.5 }, 180: { full: 9, visible: 31, whole: 6 }, 500: { full: 9, visible: 31, whole: 10 }, 1000: { full: 9, visible: 31, whole: 15 } };
+/** 上一版：放得下就全装，放不下先装分数高的。旧清单重放和自定义过参数的项目还在用 */
+const FIT_ALL: Lines = { 30: { full: 31, visible: 31 }, 180: { full: 31, visible: 31 }, 500: { full: 17, visible: 31 }, 1000: { full: 15, visible: 31 } };
+
 /** 目录行只算 agent 看得见，不算用上了；真模型选得对不对见技术设计 §5 */
-test("冻结评测集：30/180/500/1000 条时该看见的各在全文、目录还是看不见", (t) => {
+for (const [policy, lines] of [[DEFAULT_POLICY, SELECTIVE], [ROUTE_2, FIT_ALL]] as const) test(`冻结评测集（${policy.version}）：30/180/500/1000 条时该看见的各在全文、目录还是看不见`, (t) => {
 	const needed = frozen.tasks.reduce((n, [, wanted]) => n + wanted.length, 0);
 	assert.deepEqual([frozen.memories.length, frozen.tasks.length, needed], [30, 20, 31]);
-	const measured: Record<number, { full: number; index: number; missing: number }> = {};
+	const measured: Record<number, { full: number; index: number; missing: number; whole: number }> = {};
 	for (const size of [30, 180, 500, 1000]) {
 		const entries = [
 			...frozen.memories.map(([key, content, namespace]) => entry(key, content, namespace ? { namespace } : {})),
@@ -218,29 +271,29 @@ test("冻结评测集：30/180/500/1000 条时该看见的各在全文、目录�
 		];
 		const sum = { full: 0, index: 0, missing: 0 };
 		let tokens = 0;
+		let whole = 0;
 		let rows = 0;
 		let ms = 0;
 		for (const [goal, wanted] of frozen.tasks) {
 			const start = performance.now();
-			const { manifest } = compileContext(input(entries, goal, { canExpand: true }));
+			const { manifest } = compileContext(input(entries, goal, { canExpand: true, policy }));
 			ms += performance.now() - start;
 			tokens += manifest.tokensUsed;
+			whole += manifest.items.filter((i) => i.form !== "index").length;
 			rows += manifest.items.filter((i) => i.form === "index").length;
-			assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget + DEFAULT_POLICY.indexBudget!);
+			assert.ok(manifest.tokensUsed <= policy.tokenBudget + policy.indexBudget!);
 			for (const key of wanted) {
 				const form = manifest.items.find((i) => i.memoryId === key)?.form;
 				sum[form === undefined ? "missing" : form === "index" ? "index" : "full"]++;
 			}
 		}
-		measured[size] = sum;
-		t.diagnostic(`${size} 条：全文 ${sum.full}/31，只在目录 ${sum.index}/31，看不见 ${sum.missing}/31；平均 ${Math.round(tokens / 20)} token，目录 ${Math.round(rows / 20)} 行，编译 ${(ms / 20).toFixed(0)}ms`);
+		measured[size] = { ...sum, whole: whole / frozen.tasks.length };
+		t.diagnostic(`${size} 条：全文 ${sum.full}/31，只在目录 ${sum.index}/31，看不见 ${sum.missing}/31；平均装全文 ${(whole / 20).toFixed(1)} 条，使用率代理值 ${(100 * sum.full / whole).toFixed(1)}%；平均 ${Math.round(tokens / 20)} token，目录 ${Math.round(rows / 20)} 行，编译 ${(ms / 20).toFixed(0)}ms`);
 	}
-	assert.deepEqual(measured[30], { full: 31, index: 0, missing: 0 });
 	// 回归线：实现完成时量到的数，不是目标
-	for (const [size, floor] of Object.entries(FLOOR)) {
+	for (const [size, line] of Object.entries(lines)) {
 		const m = measured[Number(size)]!;
-		assert.ok(m.full >= floor.full && m.full + m.index >= floor.visible, `${size}: ${JSON.stringify(m)}`);
+		assert.ok(m.full >= line.full && m.full + m.index >= line.visible, `${size}: ${JSON.stringify(m)}`);
+		assert.ok(m.whole <= (line.whole ?? Infinity), `${size} 条的库平均装了 ${m.whole} 条全文，最多 ${line.whole}`);
 	}
 });
-
-const FLOOR: Record<number, { full: number; visible: number }> = { 180: { full: 31, visible: 31 }, 500: { full: 17, visible: 31 }, 1000: { full: 15, visible: 31 } };

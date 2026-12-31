@@ -23,7 +23,7 @@ test("七十多小时、几十轮运行、累计远超上下文窗口：提示�
 		if (n === RUNS) return run.complete({ summary: "全部完成" });
 		return { kind: "completed", finalText: reportText({
 			status: "decision", summary: `第 ${n} 轮：${"迁移了一批表，跑通了校验。".repeat(20)}`,
-			decision: { question: `第 ${n} 批数据表怎么处理冲突？`, recommended: 0, options: [{ label: `按方案${n}合并`, consequence: "保留两边" }, { label: "跳过", consequence: "之后再说" }] },
+			decision: { question: `第 ${n} 批数据表怎么处理冲突？`, recommended: 0, options: [{ label: `按方案${n}合并`, consequence: "保留两边" }, { label: "跳过", consequence: "这批先不动" }] },
 		}) };
 	};
 	await h.app.start();

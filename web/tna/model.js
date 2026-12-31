@@ -15,7 +15,7 @@ export const MEMORY_STATUS_LABELS = labels({ proposed: "待确认", active: "生
 export const SOURCE_LABELS = labels({ human_stated: "人说的", agent_inferred: "Agent 推断", document: "文档", external: "外部资料" });
 export const EXCLUSION_LABELS = labels({ permission: "无权限", budget: "超出预算", relevance: "不相关", stale: "已过期", user_removed: "被剔除" });
 export const CAUSE_LABELS = labels({ context_missing: "缺上下文", context_wrong: "上下文有误", execution: "做错了", contract: "契约没写清", taste: "风格偏好" });
-export const AUTONOMY_LABELS = labels({ L0: "L0 只给建议", L1: "L1 先批计划", L2: "L2 先批计划", L3: "L3 完成后审", L4: "L4 抽检即可" });
+export const AUTONOMY_LABELS = labels({ L0: "L0 只给建议", L1: "L1 每步都问", L2: "L2 先批计划", L3: "L3 完成后审", L4: "L4 抽检即可" });
 export const EFFECT_LABELS = labels({ repo_write: "改代码", branch_push: "推分支", prod_deploy: "生产发布", data_delete: "删除数据", external_send: "对外发送", payment: "付款" });
 export const VERIFIER_LABELS = labels({ pass: "通过", fail: "未通过", mixed: "有异议", unavailable: "不可用" });
 export const BLOCK_LABELS = labels({ criteria: "验收标准", unverified: "未验证项", risk: "风险", notes: "Agent 自陈", changes: "变更", verifier: "独立验证" });
@@ -41,6 +41,13 @@ export function formatDuration(ms) {
 	return tr`${Math.floor(min / 1440)} 天`;
 }
 const two = (n) => String(n).padStart(2, "0");
+/** 见到上线的时间；和服务端 task/machine.ts 的 liveAt 一致：旧记录里只按合并记下的不算 */
+export function liveAt({ releasedAt, releasedHow, releases = [], scope }) {
+	if (!releasedAt || releasedHow) return releasedAt;
+	const repos = (scope?.resources ?? []).filter((r) => r.kind === "repo");
+	return repos.length > 0 && repos.every((r) => releases.some((x) => x.repo === r.id && x.status === "released")) ? releasedAt : undefined;
+}
+
 export function formatTime(ts) {
 	const d = new Date(ts);
 	if (Number.isNaN(d.getTime())) return tr`时间未知`;
@@ -100,11 +107,22 @@ export function createLatest() {
 /** 版本只进不退：旧版本的响应不得盖掉新版本 */
 export const isStale = (current, next) => current !== undefined && next !== undefined && next < current;
 
+/** 提问之后有人留了话，却没点选项 */
+export function repliedHint(request, me) {
+	return request.replied.by === me ? tr`你留了话，请点一个选项，或让它按你的话重新来。` : tr`有人留了话。请点一个选项，或让它按留言重新来。`;
+}
+/** 只有 agent 自己提的问题能按留言重新来；受阻、有步骤没做成的要点选项收尾 */
+export const canFollow = (request) => request.replied !== undefined && request.id.startsWith("decision");
+
 export function decisionTiming(request, now) {
 	const d = request.timeout.defaultOption;
+	if (request.replied && request.kind === "choice") return tr`有人留了话，不会自动处理，等人来定。`;
 	if (d === "keep_waiting") return tr`不会自动处理，一直等你。`;
 	const name = ts(request.options[d]?.label) ?? tr`第 ${d + 1} 项`;
-	const left = request.createdAt + request.timeout.afterMin * 60_000 - now;
+	const { afterMin } = request.timeout;
+	// 时限从本人第一次看到起算；老服务端没有这个字段的，也按还没起算说
+	if (request.shownAt === undefined) return tr`你看到之后 ${formatDuration(afterMin * 60_000)}内不回应，按「${name}」处理。`;
+	const left = request.shownAt + afterMin * 60_000 - now;
 	return left > 0 ? tr`${formatDuration(left)}内不回应，按「${name}」处理。` : tr`已超时，即将按「${name}」处理。`;
 }
 
@@ -115,7 +133,7 @@ export function blockSignature(card, block) {
 	const data = {
 		criteria: [card.criteria, card.evidence, card.constraints ?? []],
 		unverified: [card.unverified],
-		risk: [card.risk, card.riskReasons, card.sensitiveSurfaces, card.irreversible],
+		risk: [card.risk, card.riskReasons, card.sensitiveSurfaces, card.irreversible, card.evidence.filter((e) => e.kind === "irreversible").map((e) => e.title)],
 		notes: [card.agentNotes],
 		changes: [card.changeGroups, card.artifacts, card.batch ?? null],
 		verifier: [card.verifier ?? null],
@@ -162,8 +180,12 @@ export function acceptState(card, inspected, actor) {
 	};
 }
 
+/** 要在电脑上接受的：手机只接受 R0、R1，认不出的风险档也不行 */
+export const needsComputer = (risk) => risk !== "R0" && risk !== "R1";
+
 /** 批量接受只收「没有必看区块且不是 R3」的；其余要逐个看 */
-export function batchEligibility(card) {
+export function batchEligibility(card, phone = false) {
+	if (phone && needsComputer(card.risk)) return tr`风险较高，请到电脑上看过再接受`;
 	if (card.risk === "R3") return tr`R3 只能单独审阅`;
 	if (card.sampled) return tr`抽中复核，要单独审阅`;
 	if (!card.actions.includes("accept")) return tr`当前状态不能接受`;
@@ -428,6 +450,20 @@ export function contractProblem(task, form) {
 	return "";
 }
 
+/** 为什么算高风险，或者谁说了不是；网页和命令行说同样的话 */
+export function riskNotes(task) {
+	const { notHighRisk: no, draft } = task;
+	if (no) return [no.reason ? tr`${no.by} 说这件事不是高风险：${no.reason}。重新起草后会再看一遍。` : tr`${no.by} 说这件事不是高风险。重新起草后会再看一遍。`];
+	if (!draft?.risky) return [];
+	const { words = true, model, reason } = draft.risk ?? {};
+	return [
+		words && tr`目标或背景里提到了删除、上线、动钱、放权这类事。`,
+		model === "yes" && (reason ? tr`模型认为会动到收不回来的东西：${reason}` : tr`模型认为会动到收不回来的东西，没有说为什么。`),
+		model === "no" && tr`模型认为不会，但提到了就照样算。`,
+		model === undefined && tr`没有模型的判断，只按提到的词算。`,
+	].filter(Boolean);
+}
+
 // ── 事件时间线 ────────────────────────────────────────
 
 const RUN_REASON = labels({ first: "首次运行", changes: "按意见返工", self_check_failed: "自检未过，重试", checks_weak: "检查有漏洞，补上测试", context_corrected: "上下文已纠正，重跑", upstream_changed: "前一个子任务变了，换到新成果上重做", recovered: "故障后恢复", resumed: "继续执行" });
@@ -437,10 +473,17 @@ const EVENTS = {
 	"contract.confirmed": (b) => (b.auto ? tr`按 ${b.auto.setBy} 的设置自动确认契约（来源 ${b.auto.source}），${b.contract.criteria.length} 条验收标准` : tr`确认契约，${b.contract.criteria.length} 条验收标准`),
 	"run.started": (b) => tr`开始运行（${pick(RUN_REASON, b.reason)}）`,
 	"plan.updated": (b) => tr`更新计划，共 ${b.plan.length} 步`,
+	"leftovers.listed": (b) => tr`取消前已经做了 ${b.items.length} 件碰到外面的事，没有自动撤销`,
+	"leftover.settled": (b) => (b.outcome === "undone" ? tr`收拾了取消前做的一件事` : tr`取消前做的一件事留着不动`),
+	"watcher.added": (b) => tr`${b.who} 开始关注`,
+	"watcher.removed": (b) => tr`${b.who} 不再关注`,
+	"advice.given": () => tr`给出建议，没有动手`,
 	"checkpoint.saved": (b) => tr`保存进度：${b.checkpoint.summary}`,
 	"decision.recorded": (b) => tr`记录取舍：${b.decision.question} → ${b.decision.choice}`,
 	"decision.requested": (b) => tr`请求决定：${b.request.question}`,
-	"decision.resolved": (b) => (b.status === "expired" ? tr`决定超时，按默认项处理` : b.status === "withdrawn" ? tr`决定请求已撤回` : tr`已决定：第 ${b.option + 1} 项${b.note ? tr`（${b.note}）` : ""}`),
+	"decision.resolved": (b) => (b.status === "expired" ? tr`决定超时，没人答，系统选了第 ${b.option + 1} 项` : b.status === "withdrawn" ? tr`决定请求已撤回` : tr`已决定：第 ${b.option + 1} 项${b.note ? tr`（${b.note}）` : ""}`),
+	"decision.cleared": (b) => tr`复核模型（${b.model}）认为推荐项撤得回：没人答时可以按推荐继续`,
+	"decision.shown": (b) => tr`提问送到了 ${b.to} 面前，从这里起算超时`,
 	"waiting.entered": (b) => tr`进入等待：${b.on.reason}`,
 	"waiting.left": (b) => tr`结束等待：${b.reason}`,
 	"usage.recorded": (b) => tr`记录用量 ${formatUsd(b.usage.costUsd)}`,
@@ -450,6 +493,8 @@ const EVENTS = {
 	"work.submitted": () => tr`提交结果`,
 	"criteria.evaluated": (b) => tr`检查验收标准：${b.results.filter((r) => r.status === "pass").length}/${b.results.length} 通过`,
 	"verifier.reported": (b) => tr`独立验证${pick(VERIFIER_LABELS, b.report.conclusion)}`,
+	"irreversible.reviewed": (b) => b.review.status === "off" ? tr`没有配复核模型，不可逆动作只靠规则认` 
+		: b.review.status === "nothing" ? tr`只改了文档和测试代码，没有要让模型看的` : b.review.status === "complete" ? tr`模型复核：认出 ${b.review.findings.length} 处不可逆` : tr`模型没有看完有没有不可逆动作`,
 	"risk.assessed": (b) => tr`风险评估为 ${riskInfo(b.risk.level).label}`,
 	"self_check.failed": (b) => tr`自检未通过：${b.reason}`,
 	"review.ready": () => tr`进入审阅`,
@@ -467,7 +512,7 @@ const EVENTS = {
 	"task.cancelled": (b) => tr`取消：${b.practiceOnly ? tr`练习里只会做示例任务` : b.reason === "rejected" ? tr`审阅时拒绝` : b.reason}`,
 	"executor.changed": (b) => tr`改由 ${[b.executor.agent, b.executor.model].filter(Boolean).join("/")} 执行：${b.reason}`,
 	"autonomy.changed": (b) => tr`自主等级改为 ${b.level}：${b.reason}`,
-	"ownership.changed": (b) => tr`移交：${b.reason}`,
+	"ownership.changed": (b) => (b.back ? (b.reason ? tr`交还给 Agent：${b.reason}` : tr`交还给 Agent`) : tr`移交：${b.reason}`),
 	"relation.added": (b) => (b.relation === "rival" ? tr`另一个 agent 按同一份契约也做一份` : tr`添加了关联任务`),
 	"relation.removed": () => tr`移除了关联任务`,
 	"utterance.attached": () => tr`归入一条新消息`,
@@ -477,7 +522,8 @@ const EVENTS = {
 	"delivery.recorded": (b) => tr`已交付到 ${b.delivery.repo} 的 ${b.delivery.branch}`,
 	"attention.recorded": (b) => tr`查看了 ${formatDuration(b.ms)}`,
 	"constraints.checked": (b) => tr`核对了 ${b.results.length} 条约束`,
-	"finding.dismissed": (b) => tr`把一条验证意见标为误报：${b.reason}`,
+	"finding.dismissed": (b) => tr`把一条意见标为误报：${b.reason}`,
+	"high_risk.dismissed": (b) => (b.reason ? tr`说明这件事不是高风险：${b.reason}` : tr`说明这件事不是高风险`),
 	"defect.escaped": (b) => tr`验收后发现缺陷：${b.description}`,
 	"origin.linked": (b) => tr`来自 ${b.origin.label}`,
 	"origin.noted": (b) => tr`来源有变化：${b.text}`,
@@ -487,7 +533,7 @@ const EVENTS = {
 	"release.checked": (b) => (b.ok ? tr`发布前检查通过` : tr`发布前检查没有通过：${b.detail}`),
 	"release.confirmed": () => tr`批准发布，完成一次确认`,
 	"release.finished": (b) => (b.outcome === "released" ? tr`发布成功` : b.outcome === "failed" ? tr`发布失败：${b.detail}` : b.outcome === "unknown" ? tr`不确定有没有发布成功：${b.detail}` : tr`放弃发布：${b.detail}`),
-	"release.recorded": (b) => tr`${b.repo} 已上线`,
+	"release.recorded": (b) => (!b.note ? tr`${b.repo} 已上线` : b.closedPulls ? tr`登记 ${b.repo} 已上线：${b.note}（确认过 PR ${b.closedPulls.map((p) => `#${p.number}`).join(tr`、`)} 关掉了没有合并）` : tr`登记 ${b.repo} 已上线：${b.note}`),
 	"dependency.resubmitted": (b) => tr`依赖的「${b.title}」已重新提交，现有结果基于旧版`,
 };
 const ACTOR = labels({ human: "", agent: "Agent", verifier: "验证器", system: "系统", policy: "策略" });
@@ -514,10 +560,11 @@ const QUIET = labels({
 	"evidence.attached": ["收集证据", "条"], "criteria.evaluated": ["检查标准", "次"], "verifier.reported": ["独立验证", "次"], "risk.assessed": ["评估风险", "次"],
 	"effect.intended": ["外部操作", "次"], "effect.settled": ["", ""],
 	"waiting.entered": ["", ""], "waiting.left": ["", ""], "utterance.attached": ["补充消息", "条"],
+	"decision.cleared": ["", ""], "decision.shown": ["", ""],
 	"relation.added": ["关联任务", "个"], "pull_request.updated": ["PR 有更新", "次"],
 });
 /** 每次模型调用、每次看卡都会记一条；合计在「用量与预算」里，不进过程 */
-const BOOKKEEPING = ["usage.recorded", "attention.recorded", "constraints.checked"];
+const BOOKKEEPING = ["usage.recorded", "irreversible.reviewed", "attention.recorded", "constraints.checked"];
 const isQuiet = ({ body }) => Object.hasOwn(QUIET, body?.type)
 	&& !(body.type === "evidence.attached" && body.evidence?.ok === false)
 	&& !(body.type === "effect.settled" && body.outcome === "failed")
@@ -557,6 +604,7 @@ export function foldEvents(events) {
 export const inboxRoute = (item) =>
 	item.recall ? { view: "recall", id: item.recall }
 	: item.session ? { view: "inbox" }
+	: item.conflicts || item.replaced || item.remember ? { view: "memory" }
 	: item.category === "review" ? { view: "review", id: item.taskId }
 		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
 			: item.id.startsWith("route:") ? { view: "inbox" }
@@ -580,7 +628,7 @@ export function sidebarGroups(tasks, items, project = "") {
 	return {
 		needs: [...asked.values()].filter(mine).map((item) => ({ id: item.taskId || item.id, title: byId.get(item.taskId)?.title ?? item.title, project: item.project, status: askLabel(item), route: inboxRoute(item) })),
 		working: rest.filter((t) => !SETTLED.includes(t.state)).map((t) => ({
-			id: t.id, title: t.title, project: t.project, status: stateLabel(t.state), moving: t.ball === "agent" || t.ball === "system", route: { view: "task", id: t.id },
+			id: t.id, title: t.title, project: t.project, status: t.state === "waiting" && t.ball === "external" ? tr`等外部` : stateLabel(t.state), moving: t.ball === "agent" || t.ball === "system", route: { view: "task", id: t.id },
 		})),
 		settled: rest.filter((t) => SETTLED.includes(t.state)).map((t) => ({
 			id: t.id, title: t.title, project: t.project, status: stateLabel(t.state), at: t.updatedAt, route: { view: "task", id: t.id },

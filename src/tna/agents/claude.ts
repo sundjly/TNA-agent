@@ -15,6 +15,7 @@ import { type AgentResult, type AgentRunContext, type ToolAction, ZERO } from ".
 
 const TOOLS = ["Bash", "BashOutput", "KillShell", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task", "TodoWrite", "Skill"];
 const READ_TOOLS = ["Bash", "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task", "TodoWrite"];
+const WEB_TOOLS = new Set(["WebFetch", "WebSearch"]);
 const META = new Set(["Agent", "Task", "TodoWrite", "BashOutput", "TaskOutput", "KillShell", "TaskStop", "Skill", "ToolSearch"]);
 
 /** 要写进去的内容：Write 给全文，Edit 给前后两段 */
@@ -22,6 +23,13 @@ const changeOf = ({ file_path: _f, path: _p, notebook_path: _n, ...change }: Rec
 	(Object.keys(change).length ? { content: typeof change.content === "string" ? change.content : JSON.stringify(change) } : {});
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
+
+/** 命令真跑过，失败结果以退出码开头；被钩子拦下的，前面有这么一句（Claude Code 2.1.358 实测）。别的开头分不清 */
+export function ranOf(content: unknown): boolean | undefined {
+	const said = Array.isArray(content) ? (content as { text?: unknown }[]).map((c) => c?.text).find((t) => typeof t === "string") : content;
+	if (typeof said !== "string") return undefined;
+	return /^(?:Error: )?Exit code \d+\b/.test(said) ? true : /^(?:Error: )?PreToolUse:\S+ hook error: /.test(said) ? false : undefined;
+}
 
 export function claudeAction(tool: string, input: Record<string, unknown>, cwd?: string): ToolAction {
 	const at = cwd ? { cwd } : {};
@@ -55,7 +63,7 @@ interface Line {
 	errors?: string[];
 	total_cost_usd?: number;
 	modelUsage?: Record<string, ModelUsage>;
-	message?: { id?: string; content?: { type: string; text?: string; tool_use_id?: string; is_error?: boolean }[] | string };
+	message?: { id?: string; content?: { type: string; text?: string; tool_use_id?: string; is_error?: boolean; content?: unknown }[] | string };
 	event?: { type: string; message?: { id?: string }; usage?: StreamUsage };
 }
 
@@ -108,7 +116,7 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 	} else {
 		const settingsFile = join(context.runDir, "settings.json");
 		writeFileSync(settingsFile, JSON.stringify(settings(context)), { mode: 0o600 });
-		args.push("--settings", settingsFile, "--setting-sources", "user,project", "--permission-mode", "default", "--tools", (context.readOnly ? READ_TOOLS : TOOLS).join(","));
+		args.push("--settings", settingsFile, "--setting-sources", "user,project", "--permission-mode", "default", "--tools", (context.readOnly ? READ_TOOLS : TOOLS).filter((t) => !context.noWeb || !WEB_TOOLS.has(t)).join(","));
 		if (context.mcp) {
 			const mcpFile = join(context.runDir, "mcp.json");
 			writeFileSync(mcpFile, JSON.stringify({ mcpServers: { tna: { type: "http", url: context.mcp.url, headers: { Authorization: `Bearer ${context.mcp.token}` } } } }), { mode: 0o600 });
@@ -169,7 +177,7 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 			} else if (line.type === "assistant" && Array.isArray(line.message?.content)) {
 				for (const block of line.message.content) if (block.type === "text" && block.text?.trim() && !thread) context.onText(block.text);
 			} else if (line.type === "user" && Array.isArray(line.message?.content)) {
-				for (const block of line.message.content) if (block.type === "tool_result" && block.tool_use_id) context.onToolEnd(block.tool_use_id, block.is_error !== true);
+				for (const block of line.message.content) if (block.type === "tool_result" && block.tool_use_id) context.onToolEnd(block.tool_use_id, block.is_error !== true, ranOf(block.content));
 			} else if (line.type === "result") {
 				final = line;
 				const totals = Object.values(line.modelUsage ?? {}).reduce<{ input: number; output: number; cacheRead: number }>((sum, u) => ({

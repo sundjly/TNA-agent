@@ -251,8 +251,8 @@ CREATE TABLE IF NOT EXISTS tna_device_meta (name TEXT PRIMARY KEY, value TEXT NO
 	setPush(tenantId: string, deviceId: string, token: string, lang: "zh" | "en"): void {
 		if (!EXPO_TOKEN.test(token)) throw new TnaError("invalid_input", "推送地址格式不对");
 		this.#db.tx(() => {
-			// 同一台手机重新配对过：推送跟着新的那次走
-			this.#db.run("UPDATE tna_devices SET push_token=NULL WHERE tenant_id=? AND push_token=? AND id<>?", tenantId, token, deviceId);
+			// 同一台手机重新配对过：推送跟着新的那次走，换了团队也一样
+			this.#db.run("UPDATE tna_devices SET push_token=NULL WHERE push_token=? AND id<>?", token, deviceId);
 			this.#db.run("UPDATE tna_devices SET push_token=?, push_lang=? WHERE tenant_id=? AND id=? AND revoked_at IS NULL", token, lang, tenantId, deviceId);
 		});
 	}

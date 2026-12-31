@@ -1,10 +1,12 @@
 import { writeClipboard } from "../browser.js";
 import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
-import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, formatTime, inboxRoute, toneOf, verdictView } from "../model.js";
+import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, formatTime, inboxRoute, needsComputer, toneOf, verdictView } from "../model.js";
+import { onPhone } from "../native.js";
 import { button, empty, field, input, riskChip } from "../ui.js";
 import { batchId } from "./batch.js";
 import { decisionPanel } from "./decision.js";
+import { rememberButtons, undoButton } from "./memory.js";
 import { dismissKey, practiceCard } from "./practice.js";
 
 const batches = new Map();
@@ -59,6 +61,21 @@ function sessionActions(ctx, item) {
 			button(ctx, tr`看过了`, seen, { busyKey: key, key })));
 }
 
+/** 没问过人就换掉的记忆：写明哪条换掉了哪条，当场撤回 */
+function replacedActions(ctx, item) {
+	const { id, notice, winner, loser } = item.replaced;
+	const key = `replaced:seen:${id}`;
+	return h("div", { className: "item-actions" },
+		h("p", null, tr`原来：${loser}`),
+		h("p", null, tr`现在：${winner}`),
+		h("div", { className: "row" },
+			undoButton(ctx, { id }, "undo:inbox"),
+			button(ctx, tr`知道了`, () => ctx.act(key, async () => {
+				await ctx.api.write(`/memories/notices/${encodeURIComponent(notice)}/resolve`, {});
+				await ctx.reload();
+			}), { kind: "quiet", busyKey: key, key })));
+}
+
 /** 契约套了模板又没有疑问：要确认的内容就地摊开，看过再一键确认 */
 function quickConfirm(ctx, item) {
 	const key = `quick:${item.id}`;
@@ -97,18 +114,20 @@ function row(ctx, item) {
 				item.points > 0 && h("strong", null, tr`关系到 ${item.points} 个需求点`),
 				item.blocking > 0 && h("strong", null, tr`阻塞 ${item.blocking} 个任务`),
 				h("span", null, tr`已等 ${formatDuration(Date.now() - item.since)}`),
-				item.category === "review" && ["R2", "R3"].includes(item.risk) && h("span", { className: "phone-only" }, tr`建议到电脑上审`))),
+				item.category === "review" && item.risk && needsComputer(item.risk) && onPhone() && h("span", null, tr`要到电脑上接受`))),
 		item.decision && decisionPanel(ctx, item.taskId, item.decision),
 		item.quickConfirm && quickConfirm(ctx, item),
 		item.delivery && deliveryActions(ctx, item),
-		item.session && sessionActions(ctx, item));
+		item.session && sessionActions(ctx, item),
+		item.replaced && replacedActions(ctx, item),
+		item.remember && h("div", { className: "item-actions" }, h("ul", null, item.remember.texts.map((x) => h("li", null, x))), rememberButtons(ctx, item.remember.memories)));
 }
 
 async function loadBatch(ctx, key, group) {
 	batches.set(key, { loading: true });
 	ctx.render();
 	try {
-		const cards = await Promise.all(group.taskIds.map((id) => ctx.api.get(`/tasks/${encodeURIComponent(id)}/card`)));
+		const cards = await Promise.all(group.taskIds.map((id) => ctx.api.get(ctx.watched(`/tasks/${encodeURIComponent(id)}/card`))));
 		batches.set(key, { cards });
 	} catch (err) {
 		batches.delete(key);
@@ -124,7 +143,7 @@ function batchPanel(ctx, group) {
 		h("span", null, tr`${ctx.project(group.project)?.name ?? group.project} · ${group.taskIds.length} 个同类任务（${group.taskType}）`),
 		h("span", { className: "row" }, group.taskIds.length > 1 && !batch?.results && button(ctx, tr`合成一张卡审`, () => ctx.go({ view: "batch", id: batchId(group.taskIds) }), { kind: "primary" }), !batch?.cards && button(ctx, batch?.loading ? tr`读取中` : tr`一起看结论`, () => loadBatch(ctx, key, group), { disabled: batch?.loading })));
 	if (!batch?.cards) return h("li", { className: "batch" }, head);
-	const eligible = batch.cards.filter((c) => !batchEligibility(c.card));
+	const eligible = batch.cards.filter((c) => !batchEligibility(c.card, onPhone()));
 	const accept = () => ctx.act(`batch:${key}`, async () => {
 		// 能进批量的卡片没有必看区块，inspected 如实为空
 		const items = eligible.map((c) => ({ taskId: c.card.taskId, expectedVersion: c.version, inspected: [] }));
@@ -134,7 +153,7 @@ function batchPanel(ctx, group) {
 	});
 	const list = h("ul", { className: "batch-list" }, batch.cards.map(({ card }) => {
 		const result = batch.results?.find((r) => r.taskId === card.taskId);
-		const why = batchEligibility(card);
+		const why = batchEligibility(card, onPhone());
 		const verdict = verdictView(card);
 		return h("li", null,
 			h("button", { type: "button", className: "link", on: { click: () => ctx.go({ view: "review", id: card.taskId }) } }, card.title),
@@ -184,7 +203,7 @@ const practiceNote = (ctx) => {
 
 export const inboxView = {
 	async load(ctx) {
-		const data = await ctx.api.get("/inbox");
+		const data = await ctx.api.get(ctx.viewing() ? "/inbox?viewing=1" : "/inbox");
 		if (ctx.route.view === "inbox") {
 			ctx.shareInbox(data.items, data.digest);
 			// 地址里的类别只在刚进来时用一次，之后以人点的为准
@@ -199,6 +218,7 @@ export const inboxView = {
 		// 选中的那一类处理完了就回到全部
 		const picked = data.items.some((i) => i.category === only) ? only : "";
 		const items = data.items.filter((i) => !picked || i.category === picked);
+		const held = data.digest.filter((i) => i.blocking > 0).length;
 		const done = [...batches].filter(([key, b]) => b.results && !data.groups.some((g) => JSON.stringify(g.taskIds) === key));
 		const groups = [
 			...data.groups.map((g) => batchPanel(ctx, g)),
@@ -217,14 +237,14 @@ export const inboxView = {
 			beyond.length > 0 && h("ul", { className: "items practice-rows" }, beyond.map((p) => h("li", null, practiceCard(ctx, p.taskId, p.goal, () => ctx.go({ view: "task", id: p.taskId }))))),
 			categoryChips(ctx, data.items, picked),
 			data.items.length === 0
-				? empty(tr`没有要你处理的事。在下面写一句话可以交办新任务。`)
+				? empty(data.digest.length > 0 ? tr`没有急着要你处理的事，下面几件有空再看。` : tr`没有要你处理的事。在下面写一句话可以交办新任务。`)
 				: h("ul", { className: "items" }, items.map((i) => row(ctx, i))),
 			groups.length > 0 && h("section", { className: "section" }, h("h2", null, tr`可以一起处理`), h("ul", { className: "batches" }, groups)),
 			data.digest.length > 0 && h("details", {
 				className: "digest", open: ctx.isOpen("digest"),
 				on: { toggle: (e) => e.target.open !== ctx.isOpen("digest") && ctx.setOpen("digest", e.target.open) },
 			},
-				h("summary", null, tr`定时摘要（${data.digest.length}）`, data.nextDigestAt && h("span", { className: "hint" }, tr`${formatTime(data.nextDigestAt)} 一起放出`)),
+				h("summary", null, tr`有 ${data.digest.length} 件在等你`, held > 0 && h("span", { className: "hint" }, tr`其中 ${held} 件有别的任务在等`), data.nextDigestAt && h("span", { className: "hint" }, tr`${formatTime(data.nextDigestAt)} 一起放出`)),
 				h("ul", { className: "items" }, data.digest.map((i) => row(ctx, i)))));
 	},
 };

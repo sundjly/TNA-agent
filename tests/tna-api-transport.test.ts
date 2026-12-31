@@ -301,6 +301,10 @@ describe("demo 模式", () => {
 		assert.equal((await write({ ...csrf, origin: h.base })).status, 200);
 		assert.equal((await session({ cookie, authorization: "Bearer x" })).status, 401, "带了 Authorization 就只认它");
 
+		const cli = await rawRequest(h.server.port, { method: "POST", path: "/api/v1/session/cli", headers: { cookie, ...csrf, origin: h.base, "content-type": "application/json" }, body: JSON.stringify({ challenge: "c".repeat(43) }) });
+		assert.equal(cli.status, 403);
+		assert.match(cli.body, /tna device pair/, "已经在浏览器里登录了，不能再叫人去登录：说清楚这种服务端该怎么连");
+
 		const [name, value] = cookie.split("=") as [string, string];
 		const [exp, actor, mac] = [value.slice(0, 13), value.slice(14, value.lastIndexOf(".")), value.slice(value.lastIndexOf(".") + 1)];
 		for (const forged of [`${exp}.alice.${mac}`, `${Number(exp) + 1}.${actor}.${mac}`, `1000000000000.${actor}.${mac}`, `${exp}.${actor}.${mac.slice(1)}x`, `${exp}.%E0%A4%A.${mac}`, value.slice(0, -44), ""]) {
