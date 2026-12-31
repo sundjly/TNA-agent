@@ -108,7 +108,8 @@ rl.on("line", async (line) => {
 	const p = m.params;
 	if (mode === "app-server") {
 		if (m.method === "initialize") return reply({ userAgent: "fake" });
-		if (m.method === "thread/start") return reply({ thread: { id: "thr_1" } });
+		if (m.method === "thread/start" && process.env.FAKE_THREAD) writeFileSync(process.env.FAKE_THREAD, JSON.stringify(m.params));
+	if (m.method === "thread/start") return reply({ thread: { id: "thr_1" } });
 		if (m.method === "thread/resume") return process.env.FAKE_LOST_SESSION ? refuse("no rollout found") : reply({ thread: { id: p.threadId } });
 		if (m.method !== "turn/start") return;
 		const threadId = p.threadId;

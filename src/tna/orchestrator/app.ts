@@ -1,7 +1,7 @@
 /** 编排器门面：实现 TnaCommands，组合任务、记忆、审阅三个模块。 */
 import { toEnglish } from "../../../web/tna/i18n.js";
 import { TnaError } from "../db.ts";
-import { isFiller } from "../task/high-risk.ts";
+import { isFiller, plainText } from "../task/high-risk.ts";
 import type { MemoryInput } from "../memory/gate.ts";
 import { isOwnSession, type MemoryService, type WriteResult } from "../memory/service.ts";
 import type { AutonomyService } from "../review/autonomy.ts";
@@ -46,7 +46,8 @@ const SURFACES = ["contract", "decision", "review", "other"] as const;
 const settled = (task: Task): boolean => task.state === "accepted" || task.state === "cancelled";
 
 function text(value: unknown, name: string, max = 4000): string {
-	if (typeof value !== "string" || !value.trim() || value.length > max) throw new TnaError("invalid_input", `${name}为空或过长`);
+	// 只有零宽字符这类看不见的，也是空的
+	if (typeof value !== "string" || !value.replace(/\p{C}/gu, "").trim() || value.length > max) throw new TnaError("invalid_input", `${name}为空或过长`);
 	return value.trim();
 }
 const millis = (value: number | undefined): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0);
@@ -310,7 +311,7 @@ export class TnaApp implements TnaCommands {
 			const criterion: Criterion = { id, text: text(edit.text, "判据", 500), check: edit.check, status: "pending", evidenceRefs: [] };
 			let repo = edit.repo ?? source?.repo;
 			// 界面用英文时原样送回来的是译文，不算人改过
-			if (source && isFiller(source, task.intent.goal) && source.check === edit.check && [source.text, toEnglish(source.text)].includes(criterion.text)) criterion.filler = true;
+			if (source && isFiller(source, task.intent.goal) && source.check === edit.check && [source.text, toEnglish(source.text)].some((was) => plainText(was) === plainText(criterion.text))) criterion.filler = true;
 			if (edit.check === "machine") {
 				// 命令只能来自人看过的草案或项目配置，不接受请求里直接给
 				const configured = edit.checkId === undefined ? undefined
@@ -755,9 +756,11 @@ export class TnaApp implements TnaCommands {
 					if (!still) delete s.held;
 				});
 				// 降到只读建议了：那件事不再由 agent 做，它当时想问的也不用答
-				const moot = heldQuestion && resumed.contract?.autonomy === "L0";
-				if (still && heldQuestion && !moot) askDecision(core, resumed, heldQuestion.run, heldQuestion.decision);
-				else if (still && heldAsk) askHeld(core, resumed, heldAsk);
+				// 「中断时的操作做没做」「有步骤没执行」不算：外面可能已经变了，必须有人答
+				const advising = resumed.contract?.autonomy === "L0";
+				const moot = advising && (heldAsk?.prefix === "plan" || heldAsk?.prefix === "blocked");
+				if (still && heldQuestion && !advising) askDecision(core, resumed, heldQuestion.run, heldQuestion.decision);
+				else if (still && heldAsk && !moot) askHeld(core, resumed, heldAsk);
 			}
 			const after = core.store.get(plain, taskId);
 			if (after.state === "cancelled") {

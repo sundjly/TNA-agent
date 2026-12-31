@@ -16,6 +16,9 @@ const NEWS: Partial<Record<TaskState, string>> = {
 };
 const MOVES = new Set<TaskEvent["body"]["type"]>(["waiting.entered", "decision.requested", "review.ready", "changes.requested", "task.failed", "task.accepted", "task.cancelled"]);
 
+/** 等依赖、等外部条件不是等人，条件到了自己接着做 */
+const news = (task: Task): string | undefined => (task.state === "waiting" && task.waitingOn?.kind === "dependency" ? undefined : NEWS[task.state]);
+
 /** 自己随时能关注或取消；替别人加减要能操作这个任务，对方得是同项目成员 */
 export function setWatcher(core: Core, ctx: Ctx, taskId: string, who: string | undefined, on: boolean): Task {
 	return core.once(ctx, "setWatcher", { taskId, who, on }, (plain) => {
@@ -33,7 +36,7 @@ export function setWatcher(core: Core, ctx: Ctx, taskId: string, who: string | u
 export function tellWatchers(core: Core, e: TaskEvent): void {
 	if (!MOVES.has(e.body.type)) return;
 	const task = core.store.find(core.sys(e.tenantId), e.taskId);
-	if (!task || !NEWS[task.state] || task.ownership.watchers.length === 0) return;
+	if (!task || !news(task) || task.ownership.watchers.length === 0) return;
 	for (const who of task.ownership.watchers) {
 		if (who === e.actor.id || who === task.ownership.delegator || task.ownership.reviewers.includes(who)) continue;
 		core.settings.db.run("INSERT OR REPLACE INTO tna_orch_watch_news (tenant_id, actor, task_id, state, at) VALUES (?,?,?,?,?)", e.tenantId, who, e.taskId, task.state, e.at);
@@ -49,6 +52,6 @@ export function seenNews(core: Core, ctx: Ctx, taskId: string): void {
 export function watchNews(core: Core, ctx: Ctx): { task: Task; ask: string; at: number }[] {
 	return core.settings.db.all<{ task_id: string; state: TaskState; at: number }>("SELECT task_id, state, at FROM tna_orch_watch_news WHERE tenant_id=? AND actor=? ORDER BY at DESC LIMIT 100", ctx.tenantId, ctx.actor.id).flatMap((row) => {
 		const task = core.store.find(ctx, row.task_id);
-		return task && task.state === row.state ? [{ task, ask: NEWS[row.state] ?? "", at: row.at }] : [];
+		return task && task.state === row.state && news(task) ? [{ task, ask: NEWS[row.state] ?? "", at: row.at }] : [];
 	});
 }

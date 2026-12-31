@@ -120,6 +120,7 @@ export const memoryChanged = (m: MemoryBrief): string => table([[cyan(m.id), lab
 function taskText({ task, progress, children }: TaskReply): string {
 	const lines = [`${bold(clean(task.title))}  ${dim(task.id)}`, `${stateLabel(task.state)} · ${clean(task.project)} · ${formatUsd(task.usage.costUsd)}`];
 	if (task.intent.goal !== task.title) lines.push("", clean(task.intent.goal));
+	if (task.unpriced) lines.push(yellow(ts("! 有的模型没配价格，花费记成 0：费用预算对它不起作用，只有时长预算管用")));
 	if (task.waitingOn && !asked(task)) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
 	if (task.state === "failed" && task.failure) lines.push("", `${red("✗")} ${text(task.failure.reason)}`);
 	const report = task.state === "failed" ? task.failure?.report : undefined;
@@ -131,7 +132,7 @@ function taskText({ task, progress, children }: TaskReply): string {
 	if (task.state === "clarifying" && task.draft) lines.push(contractText(task));
 	if (task.leftovers) {
 		const todo = task.leftovers.find((l) => !l.outcome);
-		lines.push(heading("取消前已经做了的（没有自动撤销）"), table(task.leftovers.map((l) => [`  ${l.outcome ? green("✓") : yellow("!")} ${l.id}`, clean(l.what), dim(ts(l.outcome === "undone" ? "已经收拾了" : l.outcome === "kept" ? "留着" : l.certain ? "" : "说不清做没做成"))])));
+		lines.push(heading("取消前已经做了的（没有自动撤销）"), table(task.leftovers.map((l) => [`  ${l.outcome ? green("✓") : yellow("!")} ${l.id}`, text(l.what), dim(ts(l.outcome === "undone" ? "已经收拾了" : l.outcome === "kept" ? "留着" : l.certain ? "" : "说不清做没做成"))])));
 		if (todo) lines.push("", `→ ${cyan(`tna task leftover ${shortId(task.id)} ${todo.id} undone|kept`)}`);
 	}
 	if (task.advice) lines.push(heading("agent 的建议"), clean(task.advice.text).split("\n").map((l) => `  ${ts(l)}`).join("\n"));

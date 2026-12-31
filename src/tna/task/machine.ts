@@ -1,6 +1,6 @@
 import { TnaError, type TnaErrorCode } from "../db.ts";
 import { IRREVERSIBLE_EFFECTS, TASK_STATES } from "../types.ts";
-import { missingCriterion } from "./high-risk.ts";
+import { isHighRiskGoal, missingCriterion } from "./high-risk.ts";
 import type {
 	Actor, BallHolder, Budget, DecisionRequest, Release, ResourceGrant, Scope, Task, TaskEvent, TaskEventBody, TaskEventType, TaskState,
 } from "../types.ts";
@@ -196,6 +196,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 			need(actor.kind === "system" && text(b.auto.source) && text(b.auto.setBy) && text(b.auto.templateId), "自动确认要写明来源与开启它的人", "forbidden");
 			need(["L2", "L3"].includes(b.contract?.autonomy) && b.contract.criteria?.some((c) => c.check === "machine")
 				&& !b.scope?.effects?.some((e) => IRREVERSIBLE_EFFECTS.has(e)), "只有 L2、L3、带机器判据且没有不可逆副作用的契约能自动确认", "forbidden");
+			need(!t.draft?.risky && !isHighRiskGoal(t.intent.background ?? ""), "事件里提到了高风险的事，契约要人确认", "forbidden");
 		} else if (b.inheritedFrom === undefined) {
 			need(t.state === "clarifying", "只有继承契约才能从 draft 直接确认", "invalid_transition");
 			need(actor.kind === "human", "契约必须由人确认", "forbidden");
@@ -208,7 +209,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 			need(c.check !== "machine" || text(c.command), `机器判据缺少 command：${c.id}`);
 			need(c.status === "pending" && c.evidenceRefs?.length === 0, "确认时判据只能是 pending 且不带证据");
 		}
-		const missing = missingCriterion(t.intent, criteria, b.scope);
+		const missing = missingCriterion(t.intent, criteria, b.scope, t.draft?.risky);
 		need(!missing, missing ?? "");
 		need(isBudget(b.contract.budget), "预算必须是非负数");
 		need(AUTONOMY.includes(b.contract.autonomy), "未知的自主等级");
@@ -557,6 +558,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "waiting.left": t.state = b.to; break;
 		case "usage.recorded":
 			for (const k of Object.keys(t.usage) as (keyof typeof t.usage)[]) t.usage[k] += b.usage[k];
+			if (b.unpriced) t.unpriced = true;
 			break;
 		case "budget.extended": t.contract!.budget = b.budget; break;
 		case "artifact.attached": t.artifacts.push(b.artifact); break;

@@ -86,3 +86,20 @@ it("R3 的任务一动，不越过关注者的每日上限；和别的条目一�
 	h.app.focus.set("t1", "bob", { dailyLimit: 0, digestAt: [], timeZone: "UTC" }, 10);
 	assert.deepEqual([news(h).length, news(h, bob, "digest").length], [0, 1]);
 });
+
+it("等依赖不是等人：不说「停下来等人」；轮到人了才说", async (h) => {
+	const up = await h.delegate("先做接口");
+	const down = await h.delegate("再做界面");
+	h.app.setWatcher(bob, down, undefined, true);
+	h.app.store.append(alice, down, [{ type: "relation.added", relation: "dependsOn", taskId: up }]);
+	h.confirm(down);
+	await h.idle();
+	assert.deepEqual([h.task(down).state, h.task(down).waitingOn?.kind], ["waiting", "dependency"]);
+	assert.deepEqual(news(h), []);
+	const asking = await h.delegate("修复登录超时");
+	h.app.setWatcher(bob, asking, undefined, true);
+	h.executor.script = async (run) => run.complete({ status: "decision", summary: "两条路", decision: { question: "用哪个", options: [{ label: "甲", consequence: "小" }, { label: "乙", consequence: "快" }], recommended: 0 } });
+	h.confirm(asking);
+	await h.idle();
+	assert.deepEqual(news(h).map((i) => i.ask), ["你关注的任务停下来等人"]);
+});

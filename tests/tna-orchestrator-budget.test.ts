@@ -6,6 +6,7 @@ import { reviewIrreversible } from "../src/tna/orchestrator/irreversible.ts";
 import { Purse } from "../src/tna/orchestrator/purse.ts";
 import { restartRun } from "../src/tna/orchestrator/rerun.ts";
 import { createTna, type TnaModels } from "../src/tna/orchestrator/wiring.ts";
+import { renderBrief } from "../src/tna/task/service.ts";
 import { alice, harness, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
 
 const it = (name: string, body: (h: Harness) => Promise<void>, options?: HarnessOptions) => test(name, async () => {
@@ -403,4 +404,61 @@ it("问题扣着的时候降到 L0：追加后不再问旧问题也不代选，�
 	assert.deepEqual(h.app.tasks.sweepDecisions(h.clock.at), []);
 	assert.deepEqual(kinds(h, id), ["budget"]);
 	assert.deepEqual([h.task(id).waitingOn?.kind, h.app.core.state("t1", id).heldQuestion], ["human", undefined], "已经动过手：等人接管或调高等级");
+});
+
+for (const [name, report, options] of [
+	["计划", { plan: ["先改接口", "再改界面"], summary: "先看接口" }, { autonomy: "L2" }],
+	["受阻", { status: "blocked", summary: "没有测试库账号", decision: { question: "怎么解开", options: [{ label: "给我账号", consequence: "接着做" }, { label: "先跳过", consequence: "少一项验证" }], recommended: 0 } }, {}],
+] as const) {
+	it(`${name}扣着的时候降到 L0：追加后不再问它，改给建议`, async (h) => {
+		h.executor.script = async (run) => run.complete(report);
+		const id = await h.run(undefined, {}, none);
+		assert.deepEqual(kinds(h, id), ["budget"]);
+		h.app.setAutonomy(alice, id, "L0", "收回");
+		h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+		await h.idle();
+		assert.deepEqual([kinds(h, id), h.task(id).state, h.task(id).waitingOn?.kind], [["budget"], "waiting", "human"]);
+	}, options);
+}
+
+it("「有步骤没执行」扣着的时候降到 L0：关系到外部动作，追加后照样问", async (h) => {
+	h.executor.script = async (run) => {
+		await run.waitApproval("x", { expiresAt: h.clock.now() + 60_000 });
+		run.write("src/a.ts", "x");
+		return run.complete({});
+	};
+	const id = await h.delegate();
+	h.confirm(id, { budget: { timeMin: 60, costUsd: 5, interrupts: 1 } });
+	await h.until(() => h.task(id).state === "waiting", "等审批");
+	h.clock.at += 2 * 60_000;
+	await h.until(() => h.task(id).waitingOn?.kind === "budget", "转预算等待");
+	h.app.setAutonomy(alice, id, "L0", "收回");
+	h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+	await h.idle();
+	assert.match(h.openRequest(id).question, /审批超时无人批复/);
+});
+
+it("停在验证半路，前后两次都没取到改动：旧检查作废，不当成没变", async (h) => {
+	const { id } = await pausedInVerification(h);
+	const checks = h.executor.execs.length;
+	h.app.core.update("t1", id, (s) => { delete s.verified!.tree; });
+	const diff = h.executor.diff.bind(h.executor);
+	let failed = 0;
+	h.executor.diff = async (ref) => { if (failed++ === 0) throw new Error("取不到"); return diff(ref); };
+	h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+	await h.idle();
+	assert.ok(failed > 0);
+	assert.equal(h.executor.execs.length, checks * 2);
+});
+
+it("没配价格的模型：明说费用预算对它不起作用；配了的不说", async (h) => {
+	h.executor.script = async (run) => { run.hooks.onUsage(usage(0)); run.write("src/a.ts", "x"); return run.complete({}); };
+	const id = await h.run("修复甲");
+	assert.equal(h.task(id).unpriced, true);
+	assert.match(renderBrief(h.app.tasks.brief(alice, id)), /花费记成 0，费用预算对它不起作用/);
+	h.executor.script = async (run) => { run.hooks.onUsage(usage(0.1)); run.hooks.onUsage({ ...usage(0), inputTokens: 0, outputTokens: 0 }); run.write("src/a.ts", "y"); return run.complete({}); };
+	const priced = await h.run("修复乙");
+	assert.equal(h.task(priced).unpriced, undefined);
+	assert.doesNotMatch(renderBrief(h.app.tasks.brief(alice, priced)), /不起作用/);
+	assert.deepEqual(h.app.store.rebuild("t1").mismatched, []);
 });

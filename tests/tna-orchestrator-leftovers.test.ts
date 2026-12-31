@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TnaError } from "../src/tna/db.ts";
+import { settleUnknown } from "../src/tna/orchestrator/journal.ts";
+import { capped } from "../src/tna/orchestrator/leftovers.ts";
 import { renderBrief } from "../src/tna/task/service.ts";
 import { as, type FakeRun, harness, type Harness } from "./fixtures/tna-fakes.ts";
 
@@ -24,7 +26,7 @@ const did = (run: FakeRun, action: string, ok?: boolean) => {
 };
 const item = (h: Harness, id: string) => h.app.inbox(alice).items.find((x) => x.id === `leftover:${id}`);
 
-it("取消：已经做过的对外命令进清单、简报和收件箱；检查和失败的不算；逐条处理完才消失", async (h) => {
+it("取消：已经做过的对外命令进清单、简报和收件箱；检查不算，退出码不是 0 的标说不清；逐条处理完才消失", async (h) => {
 	h.executor.script = async (run) => {
 		did(run, "npm test", true);
 		did(run, "gh issue create --title 超时", true);
@@ -35,17 +37,20 @@ it("取消：已经做过的对外命令进清单、简报和收件箱；检查�
 	const id = await h.run("修复登录超时");
 	assert.equal(h.task(id).state, "in_review", "运行正常结束，流水已经清了");
 	const cancelled = h.app.cancel(alice, id, "不做了");
-	assert.deepEqual(cancelled.leftovers!.map((l) => [l.id, l.what, l.certain, l.source]), [["l1", "gh issue create --title 超时", true, "agent"]]);
+	assert.deepEqual(cancelled.leftovers!.map((l) => [l.id, l.what, l.certain, l.source]), [["l1", "gh issue create --title 超时", true, "agent"], ["l2", cancelled.leftovers![1]!.what, false, "agent"]]);
+	assert.match(cancelled.leftovers![1]!.what, /^curl -X POST https:\/\/api\.example\.com/);
+	assert.doesNotMatch(cancelled.leftovers![1]!.what, /sk-abcdef/);
 	assert.equal(cancelled.ball, "human");
 	const brief = h.app.tasks.brief(alice, id);
-	assert.match(brief.nextStep, /取消前已经做了 1 件/);
-	assert.match(renderBrief(brief), /## 取消前已经做了的（没有自动撤销）\n- \[待处理\] gh issue create/);
+	assert.match(brief.nextStep, /取消前已经做了 2 件/);
+	assert.match(renderBrief(brief), /## 取消前已经做了的（没有自动撤销）\n- \[待处理\] gh issue create[^]*curl .*（说不清做没做成）/);
 	assert.match(item(h, id)!.ask, /没有自动撤销.*gh issue create/);
 	assert.throws(() => h.app.settleLeftover(as("mallory"), id, "l1", "undone", ""), code("not_found"));
 	assert.throws(() => h.app.settleLeftover(alice, id, "l9", "undone", ""), code("not_found"));
 	const done = h.app.settleLeftover(alice, id, "l1", "undone", "关掉了那条 issue");
 	assert.deepEqual([done.leftovers![0]!.outcome, done.leftovers![0]!.by, done.leftovers![0]!.note], ["undone", "alice", "关掉了那条 issue"]);
-	assert.equal(done.ball, "system");
+	assert.equal(done.ball, "human", "还有一条没说");
+	assert.equal(h.app.settleLeftover(alice, id, "l2", "kept", "").ball, "system");
 	assert.equal(item(h, id), undefined);
 	assert.throws(() => h.app.settleLeftover(alice, id, "l1", "kept", ""), code("conflict"));
 });
@@ -108,4 +113,38 @@ it("不经取消命令停掉的（受阻后选停止）、崩在列清单之前�
 	await h.crash();
 	await h.restart();
 	assert.deepEqual(h.task(other).leftovers!.map((l) => l.what), ["gh pr create"]);
+});
+
+it("连着写的命令失败了，前半句可能已经生效：标说不清；人答过没有生效的才不列", async (h) => {
+	h.executor.script = async (run) => {
+		did(run, "npm publish && curl https://x.example/notify", false);
+		did(run, "kubectl apply -f k8s/");
+		await run.onAbort;
+		return { kind: "aborted" };
+	};
+	const id = await h.delegate();
+	h.confirm(id);
+	await h.until(() => h.executor.starts.length === 1);
+	settleUnknown(h.app.core, "t1", id, false);
+	h.app.cancel(alice, id, "停");
+	assert.deepEqual(h.task(id).leftovers!.map((l) => [l.what, l.certain]), [["npm publish && curl https://x.example/notify", false]]);
+});
+
+it("超过 200 条：账本里的先留，其余留最近的，最后一条写明还有几条", async (h) => {
+	const line = (what: string, source: "ledger" | "agent") => ({ what, certain: true, source });
+	const ledger = [line("推分支", "ledger"), line("开 PR", "ledger")];
+	const agent = Array.from({ length: 6 }, (_, i) => line(`c${i}`, "agent"));
+	assert.deepEqual(capped(ledger, agent, 8).length, 8);
+	assert.deepEqual(capped(ledger, agent, 5).map((l) => l.what), ["推分支", "开 PR", "c4", "c5", "还有 4 条放不下没有列出，要看全部请查任务的运行记录"]);
+	assert.deepEqual(capped([...ledger, ...ledger], agent, 4).map((l) => l.what.slice(0, 5)), ["开 PR", "推分支", "开 PR", "还有 7 "]);
+	h.executor.script = async (run) => {
+		for (let i = 0; i < 205; i++) did(run, `git push origin b${i}`, true);
+		run.write("src/a.ts", "1");
+		return run.complete({});
+	};
+	const id = await h.run("修复登录超时");
+	h.app.cancel(alice, id, "不做了");
+	const list = h.task(id).leftovers!;
+	assert.deepEqual([list.length, list[0]!.what, list.at(-2)!.what, list.at(-1)!.certain], [200, "git push origin b6", "git push origin b204", false]);
+	assert.match(list.at(-1)!.what, /^还有 6 条/);
 });

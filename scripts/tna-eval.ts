@@ -22,9 +22,10 @@ import { makePolicy } from "../src/tna/memory/policies.ts";
 import { MemoryService } from "../src/tna/memory/service.ts";
 import { AgentModelClient } from "../src/tna/agents/model-client.ts";
 import { type AttributionDecision, type AttributionInput, type AttributionProject, decide, routeAttribution, scoreAttribution } from "../src/tna/orchestrator/attribution.ts";
-import { againstConfirmed, type DraftCase, type DraftScore, scoreDrafts, scoreHighRisk } from "../src/tna/orchestrator/draft-eval.ts";
+import { againstConfirmed, type DraftCase, type DraftScore, scoreDrafts, scoreHighRisk, scoreWords, type WordSample } from "../src/tna/orchestrator/draft-eval.ts";
 import { draftContract, type ProjectInfo } from "../src/tna/orchestrator/drafter.ts";
-import { isFiller, isHighRiskGoal } from "../src/tna/task/high-risk.ts";
+import { isRisky } from "../src/tna/orchestrator/risky.ts";
+import { isFiller } from "../src/tna/task/high-risk.ts";
 import { OpenAiModelClient } from "../src/tna/orchestrator/model-client.ts";
 import type { ModelClient, Usage } from "../src/tna/orchestrator/ports.ts";
 import { loadServerConfig, type ModelSource, type ServerConfig } from "../src/tna/server-config.ts";
@@ -37,7 +38,7 @@ import { evaluateReview, reviewer } from "./tna-eval-irreversible.ts";
 import { TaskStore } from "../src/tna/task/store.ts";
 import type { ContractDraft, Task } from "../src/tna/types.ts";
 
-const THRESHOLDS = { attributionAccuracy: 0.95, r3Recall: 1, r3Precision: 0.95, replayIdentical: 1, draftPoints: 1, draftFiller: 0.45, draftRiskRecall: 1, draftRiskPrecision: 0.85 };
+const THRESHOLDS = { attributionAccuracy: 0.95, r3Recall: 1, r3Precision: 0.95, replayIdentical: 1, draftPoints: 1, draftFiller: 0.45, draftRiskHit: 1, draftRiskPrecision: 0.85 };
 /** 与 createTna 的缺省归属参数一致 */
 const ROUTING = { threshold: 0.5, margin: 0.15, confirmationsLeft: 5 };
 
@@ -88,6 +89,15 @@ function unseen(): void {
 	}
 }
 
+/** 写词表之前就定下、没照着调过的句子：要看认得出多少，看这两行。只报告；照着它改过词表就得另换一份 */
+function unseenWords(): void {
+	const sample = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-high-risk-holdout.json"), "utf8")) as WordSample;
+	const { missed, falseAlarm } = scoreWords(sample);
+	for (const [name, n, total] of [["认出", sample.risky.length - missed.length, sample.risky.length], ["把平常的话当成高风险", falseAlarm.length, sample.plain.length]] as const) {
+		results.push({ name: `高风险认词，没照着调过的样本：${name}`, value: `${percent(n / total)}（${n}/${total}）`, n: `n=${total}`, threshold: "只报告", ok: undefined, detail: [] });
+	}
+}
+
 const AT_ONCE = 4;
 interface Judge { model: ModelClient; config?: ServerConfig }
 
@@ -113,8 +123,12 @@ async function drafting(by: Judge | undefined): Promise<string[]> {
 	const share = frozen.filler.count / frozen.filler.total;
 	results.push({ name: "契约起草：系统补的判据占比（冻结回答）", value: `${percent(share)}（${frozen.filler.count}/${frozen.filler.total}）`, n: `n=${frozen.filler.total}`, threshold: `≤ ${percent(THRESHOLDS.draftFiller)}`, ok: share <= THRESHOLDS.draftFiller, detail: [] });
 	const risky = scoreHighRisk(cases);
-	check("契约起草：高风险目标召回", risky.truePositive, risky.positive, THRESHOLDS.draftRiskRecall, risky.missed.map((id) => `${id}：没认出来`));
-	check("契约起草：高风险目标精度", risky.truePositive, risky.predicted, THRESHOLDS.draftRiskPrecision, risky.falseAlarm.map((id) => `${id}：误报`));
+	const words = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-high-risk-words.json"), "utf8")) as WordSample;
+	const tuned = scoreWords(words);
+	const hit = risky.truePositive + words.risky.length - tuned.missed.length;
+	check("契约起草：高风险目标命中（照着调过的样本，不是召回率）", hit, risky.positive + words.risky.length, THRESHOLDS.draftRiskHit, [...risky.missed, ...tuned.missed].map((id) => `${id}：没认出来`));
+	check("契约起草：高风险目标精度（同一份样本）", hit, hit + risky.falseAlarm.length + tuned.falseAlarm.length, THRESHOLDS.draftRiskPrecision, [...risky.falseAlarm, ...tuned.falseAlarm].map((id) => `${id}：误报`));
+	unseenWords();
 	const none = await quietly(() => scoreDrafts(cases, project, "none"));
 	const open = [...new Set([...frozen.unguarded, ...none.unguarded])];
 	check("契约起草：认出高风险又只有系统补的判据时拦得住", risky.truePositive - open.length, risky.truePositive, 1, open);
@@ -158,7 +172,7 @@ async function draftHistory(db: TnaDb, by: Judge | undefined, filter: { tenant: 
 		sum.total += old.total;
 		sum.drafted += draft.contract.criteria.length;
 		sum.filler += draft.contract.criteria.filter((c) => isFiller(c, goal)).length;
-		if (isHighRiskGoal(`${goal}\n${background ?? ""}`)) sum.risky++;
+		if (isRisky(`${goal}\n${background ?? ""}`)) sum.risky++;
 		if (old.added.length) lines.push(`    ${task.id}：人补了 ${old.added.length} 条${filter.showText ? `：${old.added.map((t) => `「${t}」`).join("")}` : ""}`);
 		const project = configured?.find((p) => p.id === task.project);
 		if (!by || !project) continue;

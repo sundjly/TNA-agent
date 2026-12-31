@@ -28,6 +28,7 @@ export interface RunnerJob {
 	agent: string;
 	agentModel?: string;
 	readOnly?: boolean;
+	noWeb?: true;
 	stepApproval?: boolean;
 	maxCostUsd?: number;
 	ran?: string[];

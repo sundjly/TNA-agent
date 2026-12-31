@@ -254,6 +254,9 @@ export const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调�
 export const ADVICE_WAIT = "agent 给了建议，没有动手；看过之后接管，或调高等级让它做";
 export const isL0Wait = (task: Task): boolean => task.waitingOn?.reason === L0_WAIT || task.waitingOn?.reason === ADVICE_WAIT;
 
+/** 用了 token 而一分钱没记：费用上限看不见这笔 */
+export const unpriced = (u: Usage): { unpriced?: true } => (u.costUsd === 0 && u.inputTokens + u.outputTokens + u.cacheReadTokens > 0 ? { unpriced: true } : {});
+
 export const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 export const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -579,7 +582,7 @@ export class Core {
 			try {
 				const task = this.store.find(this.sys(tenantId), taskId);
 				if (!task || task.state === "accepted" || task.state === "cancelled") return;
-				this.append(tenantId, this.sys(tenantId).actor, taskId, { type: "usage.recorded", usage });
+				this.append(tenantId, this.sys(tenantId).actor, taskId, { type: "usage.recorded", usage, ...unpriced(usage) });
 				this.enforceBudget(tenantId, taskId);
 			} catch (err) {
 				console.error("[tna] 记录模型用量失败", err);

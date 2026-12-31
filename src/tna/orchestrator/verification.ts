@@ -134,7 +134,8 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	if (saved?.seq === submission.seq) {
 		kept = await capture();
 		if (!current(core, driver)) return;
-		if (kept?.tree !== saved.tree) saved = undefined;
+		// 两次都没取到改动也不算没变：说不准就重来
+		if (kept?.tree === undefined || kept.tree !== saved.tree) saved = undefined;
 	} else saved = undefined;
 
 	const checks: Check[] = saved?.checks ?? [];

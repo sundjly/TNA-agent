@@ -3,11 +3,12 @@
  * 没有模型或模型输出不可用时给确定性模板，系统降级而不停摆。
  */
 import type { AutonomyLevel, Budget, ContractDraft, Criterion, RequirementSize, Scope, SubtaskPlan, Task, GrantRef } from "../types.ts";
-import { goalCriterion, isHighRiskGoal, missingCriterion } from "../task/high-risk.ts";
+import { goalCriterion, missingCriterion, plainText } from "../task/high-risk.ts";
 import { ModelError, parseJsonObject } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import { neutralizeUserText } from "./prompt.ts";
 import { asObject, cleanList, cleanText, own } from "./report.ts";
+import { isRisky } from "./risky.ts";
 
 export interface CheckCommand { id: string; label: string; command: string }
 export interface ProjectRepo { id: string; name: string; checks: CheckCommand[]; sensitivePaths?: string[] }
@@ -24,7 +25,7 @@ export interface ProjectInfo {
 /** 运维配置的任务模板（可信输入，命令按原样采用） */
 export interface ContractTemplate {
 	id: string;
-	criteria: { text: string; check: "machine" | "human"; command?: string; repo?: string }[];
+	criteria: { text: string; check: "machine" | "human"; command?: string; repo?: string; filler?: true }[];
 	constraints?: string[];
 	name?: string;
 	/** 套用时发现的问题，要让确认契约的人知道 */
@@ -237,6 +238,8 @@ async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promis
 	}
 }
 
+const passes = (label: string): string => `${label}通过`;
+
 export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	const { project } = input;
 	const text = `${input.goal}\n${input.background ?? ""}`;
@@ -255,15 +258,19 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 
 	const criteria: Criterion[] = [];
 	const idMap = new Map<string, string>();
-	const add = (c: { text: string; check: "machine" | "human"; command?: string; repo?: string; filler?: true }, proposedId?: string) => {
+	const passing = new Set(project.repos.flatMap((r) => r.checks.map((c) => `${c.command}\0${plainText(passes(c.label))}`)));
+	/** 只说「某某检查通过」。早先存下的模板没有标记，照这个认 */
+	const bare = (c: { text: string; command?: string }): boolean => c.command !== undefined && passing.has(`${c.command}\0${plainText(c.text)}`);
+	const add = (given: { text: string; check: "machine" | "human"; command?: string; repo?: string; filler?: true; general?: true; saved?: true }, proposedId?: string) => {
+		const c = given.saved && bare(given) ? { ...given, filler: true as const } : given;
 		const repo = multi ? c.repo : undefined;
 		const same = criteria.find((x) => x.repo === repo && (c.command ? x.command === c.command : x.check === c.check && x.text === c.text));
 		const id = same?.id ?? `c${criteria.length + 1}`;
 		if (proposedId) idMap.set(proposedId, id);
 		// 几条要求由同一个检查证明：并成一条，不能丢掉后面的说法
 		if (same && same.text !== c.text && `${same.text}；${c.text}`.length <= 600) same.text += `；${c.text}`;
-		// 有人或模型也点了名的，就不只是系统补的
-		if (same && !c.filler) delete same.filler;
+		// 有人或模型也点了名的，就不只是系统补的；对每个任务都一样的习惯不算点名
+		if (same && !c.filler && !c.general) delete same.filler;
 		if (!same) criteria.push({ id, text: c.text, check: c.check, ...(c.filler ? { filler: true } : {}), ...(c.command ? { command: c.command } : {}), ...(repo ? { repo } : {}), status: "pending", evidenceRefs: [] });
 		return id;
 	};
@@ -272,19 +279,19 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	const trusted = new Set([...project.repos.flatMap((r) => r.checks.map((c) => c.command)), ...(input.template?.criteria.flatMap((c) => c.command ?? []) ?? [])]);
 	const templateIds = new Map<string, string>();
 	for (const [i, c] of (template?.criteria ?? []).entries()) {
-		if (inScope(c.repo)) templateIds.set(String(i), add(c.command ? { ...c, check: "machine" } : { ...c, check: "human" }));
+		if (inScope(c.repo)) templateIds.set(String(i), add({ ...c, check: c.command ? "machine" : "human", saved: true }));
 	}
 	for (const c of proposed?.criteria ?? []) if (inScope(c.repo)) add(c, c.id);
 	// 范围内每个仓库至少跑一遍检查：模型一条都没挑时全部带上
 	for (const repo of repos) {
 		if (proposed && criteria.some((c) => c.check === "machine" && (!multi || c.repo === repo.id))) continue;
-		for (const check of repo.checks) add({ text: `${check.label}通过`, check: "machine", command: check.command, repo: repo.id, filler: true });
+		for (const check of repo.checks) add({ text: passes(check.label), check: "machine", command: check.command, repo: repo.id, filler: true });
 	}
 	// 记忆里的默认判据可能来自推断：命令不在配置或模板里的一律降为人判断
 	for (const c of input.memoryDefaults) {
 		if (!inScope(c.repo)) continue;
 		const repo = c.repo ? { repo: c.repo } : {};
-		if (c.command && trusted.has(c.command)) add({ text: c.text, check: "machine", command: c.command, ...repo });
+		if (c.command && trusted.has(c.command)) add({ text: c.text, check: "machine", command: c.command, general: true, ...repo });
 		else add({ text: c.text, check: "human", ...repo });
 	}
 	if (!proposed) add({ text: goalCriterion(cleanText(input.goal, 200) ?? input.taskType), check: "human", filler: true });
@@ -301,10 +308,13 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	// 模型只能把自主级别往下调；它最高只会说 L3，对有授权的单元说 L3 不算下调
 	let autonomy = minLevel(granted ? "L4" : template?.autonomy ?? project.defaults.autonomy, project.defaults.maxAutonomy);
 	if (proposed?.autonomy && proposed.autonomy !== "L0" && !(granted && proposed.autonomy >= "L3")) autonomy = minLevel(autonomy, proposed.autonomy);
-	if (isHighRiskGoal(text)) {
+	const risky = isRisky(text);
+	// 高风险的事，模型只写了一句「单测通过」，和系统补的一样证明不了什么
+	if (risky && criteria.every((c) => c.filler || bare(c))) for (const c of criteria) c.filler = true;
+	if (risky) {
 		autonomy = minLevel(autonomy, "L2");
 		openQuestions.push("目标涉及高风险操作，执行前需要人看一眼范围与计划");
-		const missing = missingCriterion({ goal: text }, criteria);
+		const missing = missingCriterion({ goal: input.goal, ...(input.background ? { background: input.background } : {}) }, criteria, undefined, true);
 		if (missing) openQuestions.push(missing);
 	}
 
@@ -352,5 +362,6 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 			...(template ? { templateId: template.id, ...(template.name ? { templateName: template.name } : {}) } : {}),
 		},
 		openQuestions,
+		...(risky ? { risky: true as const } : {}),
 	};
 }

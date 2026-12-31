@@ -119,6 +119,8 @@ export async function runCodex(context: AgentRunContext): Promise<AgentResult> {
 		const config: Record<string, unknown> = {
 			"shell_environment_policy.ignore_default_excludes": false,
 			...(context.readOnly || oneShot ? {} : { "sandbox_workspace_write.network_access": true }),
+			// 它自己的搜索在服务端执行，不经过命令审批
+			...(context.noWeb ? { web_search: "disabled" } : {}),
 			...(context.mcp ? { mcp_servers: { tna: { url: context.mcp.url, http_headers: { Authorization: `Bearer ${context.mcp.token}` }, default_tools_approval_mode: "approve" } } } : {}),
 		};
 		const common = {

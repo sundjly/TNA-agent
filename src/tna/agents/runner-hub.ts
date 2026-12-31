@@ -534,7 +534,7 @@ export class RunnerHub implements Executor {
 			spec, hooks, runner: record, state: "pending", since: this.#now(), polls: 0, next: 0,
 			payload: {
 				runId: spec.runId, sessionRef: spec.sessionRef, tenantId: spec.tenantId, taskId: spec.taskId, repo: spec.repo, prompt: spec.prompt, agent: agent.id,
-				...(spec.agentModel ? { agentModel: spec.agentModel } : {}), ...(spec.readOnly ? { readOnly: true } : {}), ...(spec.stepApproval ? { stepApproval: true } : {}),
+				...(spec.agentModel ? { agentModel: spec.agentModel } : {}), ...(spec.readOnly ? { readOnly: true } : {}), ...(spec.noWeb ? { noWeb: true as const } : {}), ...(spec.stepApproval ? { stepApproval: true } : {}),
 				...(spec.maxCostUsd === undefined ? {} : { maxCostUsd: spec.maxCostUsd }), ...(spec.ran?.length ? { ran: [...spec.ran] } : {}),
 				...(spec.freshConversation ? { freshConversation: true } : {}), ...(spec.approvers?.length ? { approvers: [...spec.approvers] } : {}), ...(setup ? { setup } : {}),
 			},

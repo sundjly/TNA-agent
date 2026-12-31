@@ -118,7 +118,7 @@ function leftoverPanel(ctx, task) {
 	return section(tr`取消前已经做了的`,
 		h("p", { className: "hint" }, tr`这些碰到了工作区以外，取消不会撤销它们。逐条看一下，处理完点一下。`),
 		h("ul", { className: "plain leftovers" }, task.leftovers.map((l) => h("li", null,
-			h("code", null, l.what), " ",
+			h("code", null, ts(l.what)), " ",
 			!l.certain && h("span", { className: "hint" }, tr`说不清做没做成`),
 			l.outcome
 				? h("span", { className: "hint" }, tr`${l.outcome === "undone" ? tr`已经收拾了` : tr`留着`}（${l.by}，${formatTime(l.at)}）${l.note ?? ""}`)
@@ -150,13 +150,13 @@ function usage(task, { activeMs, costUsd, interruptsUsed }) {
 	const budget = task.contract?.budget;
 	const rows = [
 		[tr`时长`, activeMs / 60_000, budget?.timeMin, (v) => (v > 0 && v < 1 ? tr`不到 1 分钟` : tr`${Math.round(v)} 分钟`)],
-		[tr`费用`, costUsd, budget?.costUsd, formatUsd],
+		[tr`费用`, costUsd, budget?.costUsd, formatUsd, task.unpriced && tr`有的模型没配价格，花费记成 0：费用预算对它不起作用，只有时长预算管用`],
 		[tr`打断`, interruptsUsed, budget?.interrupts, (v) => tr`${v} 次`],
 	];
-	return section(tr`用量与预算`, h("dl", { className: "usage" }, rows.map(([name, used, limit, format]) => [
+	return section(tr`用量与预算`, h("dl", { className: "usage" }, rows.map(([name, used, limit, format, note]) => [
 		h("dt", null, name),
 		h("dd", null, format(used), limit === undefined ? "" : ` / ${format(limit)}`,
-			limit !== undefined && h("progress", { max: limit || 1, value: Math.min(used, limit || 1), ariaLabel: tr`${name}用量` })),
+			limit !== undefined && h("progress", { max: limit || 1, value: Math.min(used, limit || 1), ariaLabel: tr`${name}用量` }), note && h("p", { className: "hint" }, note)),
 	])));
 }
 

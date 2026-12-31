@@ -237,7 +237,7 @@ class AgentRun implements RunHandle {
 		return new RunGuard({
 			policy: config.policy, repo: spec.repo, team: spec.tenantId, workspace, ...roots,
 			secretFiles: config.agents.flatMap((a) => (a.keyFile ? [resolve(a.keyFile)] : [])), secretDirs: config.secretDirs ?? [],
-			readOnly: spec.readOnly === true, stepApproval: spec.stepApproval === true, web: config.web !== false,
+			readOnly: spec.readOnly === true, stepApproval: spec.stepApproval === true, web: config.web !== false && !spec.noWeb,
 		});
 	}
 
@@ -293,7 +293,7 @@ class AgentRun implements RunHandle {
 		this.#audit({ kind: "prompt", summary: clip(`${spec.readOnly ? "计划" : "执行"}：${spec.taskId}`, 200) });
 		let result: AgentResult;
 		const attempt = (conversation: Conversation | undefined) => DRIVERS[agent.kind]({
-			agent, cwd: workspace, prompt: spec.prompt, readOnly: spec.readOnly === true, signal: this.#cancel.signal, runDir, sessionDir: join(this.#deps.stateDir, CONVERSATIONS, spec.sessionRef, agentId), ...(box ? { box } : {}),
+			agent, cwd: workspace, prompt: spec.prompt, readOnly: spec.readOnly === true, ...(spec.noWeb ? { noWeb: true as const } : {}), signal: this.#cancel.signal, runDir, sessionDir: join(this.#deps.stateDir, CONVERSATIONS, spec.sessionRef, agentId), ...(box ? { box } : {}),
 			approvalTimeoutMs: config.approvalTimeoutMs, hook: channel.hook, mcp: channel.mcp, authorize,
 			...(spec.agentModel ? { model: spec.agentModel } : {}), ...(conversation ? { conversation } : {}),
 			...(spec.maxCostUsd === undefined ? {} : { maxCostUsd: spec.maxCostUsd }),

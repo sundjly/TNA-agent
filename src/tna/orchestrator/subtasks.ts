@@ -7,6 +7,7 @@ import { clip, type Core, humanExecuted, writableRepos } from "./context.ts";
 import { holdForDependencies } from "./dependencies.ts";
 import { chainSameRepo } from "./drafter.ts";
 import { compileManifest, repoOf } from "./run-loop.ts";
+import { isRisky } from "./risky.ts";
 import { restack } from "./stack.ts";
 import { goalCriterion, isFiller, missingCriterion } from "../task/high-risk.ts";
 
@@ -85,9 +86,12 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 		let criteria = contract.criteria.filter((c) => applies(c, plan.repo) && (plan.criteriaIds.includes(c.id) || (!covered.has(c.id) && (c.check === "machine" || !midway))));
 		if (criteria.length === 0 && !midway) criteria = contract.criteria.filter((c) => applies(c, plan.repo));
 		if (criteria.length === 0) criteria = [{ id: "goal", text: goalCriterion(plan.goal), check: "human", filler: true, status: "pending", evidenceRefs: [] }];
-		// 拆出来的这一步自己就是高风险的：把需求里写明结果的那几条带上，都没有就由状态机拦下
-		if (missingCriterion({ ...parent.intent, goal: plan.goal }, criteria, parent.scope)) {
+		// 拆出来的这一步自己就是高风险的：把需求里写明结果的那几条带上，都没有就不能开工
+		const missing = () => missingCriterion({ ...parent.intent, goal: plan.goal }, criteria, parent.scope, isRisky(plan.goal));
+		if (missing()) {
 			criteria = [...criteria, ...contract.criteria.filter((c) => applies(c, plan.repo) && !isFiller(c, parent.intent.goal) && !criteria.some((x) => x.id === c.id))];
+			const why = missing();
+			if (why) throw new TnaError("invalid_input", why);
 		}
 		const scope = parent.scope!;
 		core.store.append(ctx, child.id, [{

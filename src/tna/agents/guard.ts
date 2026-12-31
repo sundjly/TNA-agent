@@ -471,7 +471,7 @@ export class RunGuard {
 		};
 		switch (action.kind) {
 			case "tna": case "meta": return allow;
-			case "web": return web === false ? deny("web-disabled", "这个部署不允许 agent 联网") : allow;
+			case "web": return web === false ? deny("web-disabled", readOnly ? "这次运行只看代码，不联网" : "这个部署不允许 agent 联网") : allow;
 			case "read": {
 				if (!action.paths?.length) return deny("unknown-target", "没有说明要读哪个文件");
 				for (const path of action.paths) {

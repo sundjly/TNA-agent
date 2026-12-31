@@ -15,6 +15,8 @@ export interface TemplateCriterion {
 	/** check=machine 时引用项目配置里的检查；模板里从不存命令 */
 	checkId?: string;
 	repo?: string;
+	/** 当初是系统补的：套用时照样不算「针对这件事写的」 */
+	filler?: true;
 }
 
 export interface TemplateSubtask {
@@ -155,11 +157,11 @@ export class Templates {
 		const notes: string[] = [];
 		const criteria = t.criteria.map((c) => {
 			const repo = c.repo !== undefined && project.repos.some((r) => r.id === c.repo) ? { repo: c.repo } : {};
-			if (c.check === "human") return { text: c.text, check: c.check, ...repo };
+			if (c.check === "human") return { text: c.text, check: c.check, ...repo, ...(c.filler ? { filler: true as const } : {}) };
 			const found = this.#check(project, c);
-			if (found) return { text: c.text, check: c.check, command: found.command, repo: found.repo };
+			if (found) return { text: c.text, check: c.check, command: found.command, repo: found.repo, ...(c.filler ? { filler: true as const } : {}) };
 			notes.push(`模板判据「${c.text}」引用的检查已不在项目配置里，改为人判断`);
-			return { text: c.text, check: "human" as const, ...repo };
+			return { text: c.text, check: "human" as const, ...repo, ...(c.filler ? { filler: true as const } : {}) };
 		});
 		const subtasks = t.subtasks.map((s) => ({ key: s.key, repo: s.repo, dependsOn: s.dependsOn, goal: s.goal.replaceAll("{goal}", goal).slice(0, 500), criteriaIds: s.criteria.map(String), ...(s.executor ? { executor: s.executor } : {}) }));
 		return {
@@ -199,7 +201,7 @@ export class Templates {
 		}
 		return {
 			name: body.name.trim(), constraints: body.constraints, subtasks: body.subtasks,
-			criteria: body.criteria.map(({ text, check, checkId, repo }) => ({ text, check, ...(check === "machine" && checkId ? { checkId } : {}), ...(repo ? { repo } : {}) })),
+			criteria: body.criteria.map(({ text, check, checkId, repo, filler }) => ({ text, check, ...(check === "machine" && checkId ? { checkId } : {}), ...(repo ? { repo } : {}), ...(filler ? { filler } : {}) })),
 			...(body.budget ? { budget: body.budget } : {}), ...(body.autonomy ? { autonomy: body.autonomy } : {}),
 			...(body.autoConfirm ? { autoConfirm: this.#rule(body.autoConfirm) } : {}),
 		};
@@ -279,8 +281,9 @@ export class Templates {
 			const owner = c.command === undefined ? undefined : project.repos.filter((r) => c.repo === undefined || r.id === c.repo).find((r) => r.checks.some((k) => k.command === c.command));
 			const check = owner?.checks.find((k) => k.command === c.command);
 			index.set(c.id, criteria.length);
-			criteria.push(check ? { text: c.text, check: "machine", checkId: check.id, ...(project.repos.length > 1 ? { repo: owner!.id } : {}) }
-				: { text: c.text, check: "human", ...(c.repo && project.repos.length > 1 ? { repo: c.repo } : {}) });
+			const filler = c.filler ? { filler: true as const } : {};
+			criteria.push(check ? { text: c.text, check: "machine", checkId: check.id, ...(project.repos.length > 1 ? { repo: owner!.id } : {}), ...filler }
+				: { text: c.text, check: "human", ...(c.repo && project.repos.length > 1 ? { repo: c.repo } : {}), ...filler });
 		}
 		const children = task.relations.children.map((id) => this.#core.store.get(this.#core.sys(task.tenantId), id));
 		const subtasks = children.length < 2 ? [] : children.map((c): TemplateSubtask => ({
@@ -368,7 +371,9 @@ export class Templates {
 		const bodies = tasks.map((t) => this.fromContract(t));
 		const keyOf = (c: TemplateCriterion) => `${c.repo ?? ""}\0${c.checkId ?? norm(c.text)}`;
 		const sets = bodies.map((b) => new Set(b.criteria.map(keyOf)));
-		const criteria = bodies[0]!.criteria.filter((c) => sets.every((s) => s.has(keyOf(c))));
+		// 有一份里是系统补的，就不能当成人写过的
+		const padded = new Set(bodies.flatMap((b) => b.criteria.filter((c) => c.filler).map(keyOf)));
+		const criteria = bodies[0]!.criteria.filter((c) => sets.every((s) => s.has(keyOf(c)))).map((c): TemplateCriterion => (padded.has(keyOf(c)) ? { ...c, filler: true } : c));
 		if (criteria.length === 0 || criteria.length / Math.max(...sets.map((s) => s.size)) < SIMILARITY) return undefined;
 		const rules = bodies.map((b) => new Set(b.constraints.map(norm)));
 		// 起草器自己会按仓库补上的约束不算

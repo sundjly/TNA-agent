@@ -15,7 +15,10 @@ export interface JournalEntry { callId: string; runId: string; action: string; c
 export function recordEffect(core: Core, task: Task, runId: string, effect: Parameters<NonNullable<RunHooks["onEffect"]>>[0]): void {
 	const { db } = core.settings;
 	if (effect.ok !== undefined) {
-		for (const table of ["tna_orch_journal", "tna_orch_outside"]) db.run(`UPDATE ${table} SET status=? WHERE tenant_id=? AND task_id=? AND run_id=? AND call_id=?`, effect.ok ? "done" : "failed", task.tenantId, task.id, runId, effect.callId);
+		const settle = (table: string, status: string) => db.run(`UPDATE ${table} SET status=? WHERE tenant_id=? AND task_id=? AND run_id=? AND call_id=?`, status, task.tenantId, task.id, runId, effect.callId);
+		settle("tna_orch_journal", effect.ok ? "done" : "failed");
+		// 退出码不是 0 不等于没生效：几条连着写的、发出去才超时的，都可能做到一半
+		settle("tna_orch_outside", effect.ok ? "done" : "unclear");
 		return;
 	}
 	const outside = effect.command && reachesOutside(task, effect.action);

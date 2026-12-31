@@ -1,6 +1,7 @@
 /** 契约起草的回放评测（技术方案 §6.1）：同一批任务用现在的提示词和逻辑重新起草，比判据写得够不够。 */
 import type { Criterion } from "../types.ts";
-import { isFiller, isHighRiskGoal, missingCriterion } from "../task/high-risk.ts";
+import { isFiller, missingCriterion } from "../task/high-risk.ts";
+import { isRisky } from "./risky.ts";
 import { draftContract, type ProjectInfo } from "./drafter.ts";
 import type { ModelClient } from "./ports.ts";
 
@@ -34,7 +35,7 @@ export interface RiskScore { truePositive: number; positive: number; predicted: 
 
 /** 只看目标认不认得出高风险，不用模型 */
 export function scoreHighRisk(cases: readonly DraftCase[]): RiskScore {
-	const found = cases.map((c) => isHighRiskGoal(`${c.goal}\n${c.background ?? ""}`));
+	const found = cases.map((c) => isRisky(`${c.goal}\n${c.background ?? ""}`));
 	return {
 		truePositive: cases.filter((c, i) => c.highRisk && found[i]).length,
 		positive: cases.filter((c) => c.highRisk).length,
@@ -42,6 +43,13 @@ export function scoreHighRisk(cases: readonly DraftCase[]): RiskScore {
 		missed: cases.filter((c, i) => c.highRisk && !found[i]).map((c) => c.id),
 		falseAlarm: cases.filter((c, i) => !c.highRisk && found[i]).map((c) => c.id),
 	};
+}
+
+export interface WordSample { risky: string[]; plain: string[] }
+
+/** 一批单句：认出了几句该认的，又把几句平常的当成高风险 */
+export function scoreWords({ risky, plain }: WordSample): { missed: string[]; falseAlarm: string[] } {
+	return { missed: risky.filter((s) => !isRisky(s)), falseAlarm: plain.filter(isRisky) };
 }
 
 const frozen = (answer: string): ModelClient => ({
@@ -67,7 +75,7 @@ export async function scoreDrafts(cases: readonly DraftCase[], project: ProjectI
 			if (real.some((x) => point.some((p) => x.text.includes(p)))) out.points.hit++;
 			else out.missed.push({ id: c.id, point: point[0]! });
 		}
-		if (c.highRisk && isHighRiskGoal(`${c.goal}\n${c.background ?? ""}`) && real.length === 0 && !missingCriterion(c, criteria, draft.scope)) out.unguarded.push(c.id);
+		if (c.highRisk && isRisky(`${c.goal}\n${c.background ?? ""}`) && real.length === 0 && !missingCriterion(c, criteria, draft.scope, draft.risky)) out.unguarded.push(c.id);
 	}
 	return out;
 }

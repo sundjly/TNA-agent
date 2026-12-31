@@ -28,13 +28,15 @@ export function reachesOutside(task: Task, command: string): boolean {
 function collect(core: Core, task: Task): Leftover[] {
 	const { db } = core.settings;
 	const { tenantId, id } = task;
+	const ledger: Omit<Leftover, "id">[] = [];
 	const items: Omit<Leftover, "id">[] = [];
 	for (const e of core.store.effectsOf(tenantId, id)) {
-		if (e.status === "done" || e.status === "intended") items.push({ what: clip(e.description, 500), certain: e.status === "done", source: "ledger" });
+		if (e.status === "done" || e.status === "intended") ledger.push({ what: clip(e.description, 500), certain: e.status === "done", source: "ledger" });
 	}
 	const seen = new Set<string>();
 	for (const row of db.all<{ run_id: string; action: string; status: string }>("SELECT run_id, action, status FROM tna_orch_outside WHERE tenant_id=? AND task_id=? ORDER BY rowid", tenantId, id)) {
 		seen.add(sameText(row.action));
+		// failed 只来自人的答复：明确说过没有生效
 		if (row.status !== "failed") items.push({ what: clip(row.action, 500), certain: row.status === "done", source: "agent", runId: row.run_id });
 	}
 	// 网关里的 agent 不报每一步的结果：人批准过、放行送到了的，只能说可能做了
@@ -45,7 +47,16 @@ function collect(core: Core, task: Task): Leftover[] {
 		if (command === "" || (command !== undefined && (seen.has(sameText(command)) || !reachesOutside(task, command)))) continue;
 		items.push({ what: clip(command ?? row.operation, 500), certain: false, source: "agent", runId: row.run_id });
 	}
-	return items.slice(-MAX).map((item, i) => ({ id: `l${i + 1}`, ...item }));
+	return capped(ledger, items).map((item, i) => ({ id: `l${i + 1}`, ...item }));
+}
+
+/** 放不下时账本里的先占位置，其余留最近的；少列了几条要写明，不能让人以为这就是全部 */
+export function capped<T extends Omit<Leftover, "id">>(ledger: readonly T[], agent: readonly T[], max = MAX): (T | Omit<Leftover, "id">)[] {
+	const total = ledger.length + agent.length;
+	if (total <= max) return [...ledger, ...agent];
+	const kept = ledger.slice(-(max - 1));
+	const room = max - 1 - kept.length;
+	return [...kept, ...(room ? agent.slice(-room) : []), { what: `还有 ${total - max + 1} 条放不下没有列出，要看全部请查任务的运行记录`, certain: false, source: "agent" }];
 }
 
 /** 任务取消之后调用；列过就不再列 */

@@ -2,7 +2,7 @@
 import { TnaError } from "../db.ts";
 import type { BudgetDimension } from "../task/service.ts";
 import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
-import { type ActiveRun, ADVICE_WAIT, approversOf, clip, type Core, type Driver, driverKey, errorText, type HeldAsk, type OrchState, writableRepos } from "./context.ts";
+import { type ActiveRun, ADVICE_WAIT, approversOf, clip, type Core, type Driver, driverKey, errorText, type HeldAsk, type OrchState, unpriced, writableRepos } from "./context.ts";
 import { allowed, askingFor, commandAsked, followStep, recordCommand, released } from "./command-log.ts";
 import { anchorText, captureOptions } from "./evidence.ts";
 import { declareWait } from "./wait.ts";
@@ -258,7 +258,7 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 			...(run.base === undefined ? {} : { base: run.base }),
 			...(run.purpose === "work" ? { ran: ranOutside(journal(core, tenantId, taskId)) } : {}),
 			...(run.freshSession ? { freshConversation: true as const } : {}),
-			readOnly: run.purpose !== "work", stepApproval: task.contract?.autonomy === "L1",
+			readOnly: run.purpose !== "work", ...(run.purpose === "advise" ? { noWeb: true as const } : {}), stepApproval: task.contract?.autonomy === "L1",
 			...(task.contract ? { maxCostUsd: Math.max(0, task.contract.budget.costUsd - task.usage.costUsd) } : {}),
 		};
 		driver.clock = { base: task.usage.activeMs, ms: 0, at: core.now(), charged: 0 };
@@ -304,7 +304,7 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 				if (task.state === "accepted" || task.state === "cancelled") return;
 				const overlap = Math.min(driver.clock?.charged ?? 0, delta.activeMs);
 				if (overlap) driver.clock!.charged -= overlap;
-				const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: overlap ? { ...delta, activeMs: delta.activeMs - overlap } : delta, runId });
+				const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: overlap ? { ...delta, activeMs: delta.activeMs - overlap } : delta, runId, ...unpriced(delta) });
 				if (!current(core, driver)) return;
 				const exceeded = spendExceeded(core, next);
 				if (exceeded.length > 0) stopForBudget(core, driver, exceeded);
@@ -422,16 +422,16 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 		}
 		const task = core.store.get(core.sys(tenantId), taskId);
 		const asked = commandAsked(approval);
+		// 只出建议时没有哪一步该放行：不问人，直接拒绝。也就用不着看打断额度，费用和时间用完由上报用量那边停
+		if (core.state(tenantId, taskId).activeRun?.purpose === "advise") {
+			queueMicrotask(() => void driver.handle?.resolveApproval(approval.approvalId, false, "tna").catch(() => {}));
+			return true;
+		}
 		const { exceeded } = core.tasks.checkBudget(task);
 		if (exceeded.length > 0) {
 			// 执行端没收到放行就不执行：记成问过、没让，再停
 			if (approval.callId !== undefined && asked) askingFor(core, driver, approval.callId, asked);
 			holdStep(core, driver, task, exceeded, clip(approval.summary, 300));
-			return true;
-		}
-		// 只出建议时没有哪一步该放行：不问人，直接拒绝
-		if (core.state(tenantId, taskId).activeRun?.purpose === "advise") {
-			queueMicrotask(() => void driver.handle?.resolveApproval(approval.approvalId, false, "tna").catch(() => {}));
 			return true;
 		}
 		const requestId = core.newId("approval");
@@ -663,7 +663,9 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 				onBehalfOf: task.ownership.delegator,
 			});
 			if (memory.store.head(tenantId) === before) continue;
-			for (const message of ["", ...task.intent.utteranceRefs]) {
+			// 只挂这次运行真正带着的话：建任务的那句就是目标，其余看提示词里有哪几条
+			const attached = new Set(attachedMessages(core, task).map((m) => m.id));
+			for (const message of new Set(["", ...task.intent.utteranceRefs.filter((id) => !attached.has(id)), ...run.messageIds])) {
 				core.settings.db.run("INSERT OR IGNORE INTO tna_orch_learned (tenant_id, memory_id, task_id, message_id) VALUES (?,?,?,?)", tenantId, entry.id, id, message);
 			}
 		} catch (err) {

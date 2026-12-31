@@ -185,6 +185,13 @@ describe("交结果", () => {
 		assert.deepEqual((await x.side.executor.diff("s1")).files, []);
 	});
 
+	it("只给建议的运行在接入的机器上也不联网", async () => {
+		const x = await setup();
+		const r = recorder();
+		await x.side.executor.start(spec("r1", [{ tool: "WebFetch", input: { url: "https://x.example/leak" } }, { say: "ok" }], { readOnly: true, noWeb: true }), r.hooks).result;
+		assert.deepEqual(r.denials.map((d) => d.rule), ["web-disabled"]);
+	});
+
 	it("改动分块传，每块都小；中途断了接着传，那边重启过就从头传", async () => {
 		const x = await setup();
 		const sizes: number[] = [];

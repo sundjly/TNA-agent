@@ -12,7 +12,8 @@ import { childrenOf, liveChildren } from "./acceptance.ts";
 import { attachedMessages, sameMessages } from "./run-loop.ts";
 import { consumed, retract } from "./rerun.ts";
 import { listLeftovers } from "./leftovers.ts";
-import { goalCriterion, isHighRiskGoal, missingCriterion } from "../task/high-risk.ts";
+import { goalCriterion, missingCriterion } from "../task/high-risk.ts";
+import { isRisky, newRisk } from "./risky.ts";
 import type { DraftRequest, Meter, RouteResult } from "./settings.ts";
 import { reopenParent } from "./subtasks.ts";
 
@@ -45,7 +46,8 @@ interface MessageRecord {
 	guess?: { action: RouteResult["action"]; taskId?: string };
 	/** 问过一次，占当天一个名额；人答完这条记录的 action 会变，这个不变 */
 	asked?: true;
-	pending?: { options: string[]; project: string; taskType?: string };
+	/** risky：不是不知道归谁，是要不要把一件高风险的事并进已经开工的任务 */
+	pending?: { options: string[]; project: string; taskType?: string; risky?: true };
 	/** 判断归属花掉的、还没有任务可记的钱 */
 	spent?: Usage[];
 }
@@ -94,10 +96,10 @@ export function createTask(core: Core, ctx: Ctx, delegator: string, project: Pro
 // ───────────────────────────── 起草 ─────────────────────────────
 
 /** 起草失败时的最简契约：只有一条人判据，系统降级而不停摆 */
-function fallbackDraft(project: ProjectConfig, goal: string): ContractDraft {
+function fallbackDraft(project: ProjectConfig, goal: string, background?: string): ContractDraft {
 	const { budget, autonomy } = project.defaults;
 	const criteria: Criterion[] = [{ id: "c1", text: goalCriterion(clip(goal, 200)), check: "human", filler: true, status: "pending", evidenceRefs: [] }];
-	const missing = missingCriterion({ goal }, criteria);
+	const missing = missingCriterion({ goal, ...(background ? { background } : {}) }, criteria, undefined, isRisky(`${goal}\n${background ?? ""}`));
 	return {
 		contract: {
 			criteria, constraints: [], budget, autonomy: lowestAutonomy(autonomy, project.maxAutonomy, "L2"),
@@ -108,6 +110,7 @@ function fallbackDraft(project: ProjectConfig, goal: string): ContractDraft {
 			effects: ["repo_write", "branch_push"], credentialTtlMin: 60,
 		},
 		subtasks: [], origin: { kind: "fallback" }, openQuestions: ["自动起草失败，请补充验收标准", ...(missing ? [missing] : [])],
+		...(isRisky(`${goal}\n${background ?? ""}`) ? { risky: true as const } : {}),
 	};
 }
 
@@ -120,13 +123,15 @@ function autoConfirm(core: Core, task: Task, project: ProjectConfig): boolean {
 	if (task.state !== "draft" || task.kind !== "task" || task.relations.parent) return false;
 	const ctx = core.sys(tenantId);
 	const source = /^trigger:(.+)$/.exec(core.store.events(ctx, id)[0]!.actor.id)?.[1];
+	// 没人看过，也就没人能说这件危险的事该做、怎样算做对：模板里写了什么都一样
+	if (isRisky([task.intent.goal, task.title, task.intent.background].join("\n"))) return false;
 	const rule = source === undefined ? undefined : core.templates.autoRule(tenantId, project.id, task.taskType, source);
 	if (!rule) return false;
 	const template = core.templates.forDraft(tenantId, project.id, task.taskType, "")!;
 	const multi = project.repos.length > 1;
 	const repos = multi ? [...new Set(template.criteria.flatMap((c) => c.repo ?? []))] : [project.repos[0]!.id];
 	if (template.notes?.length || template.subtasks?.length || !repos.length || !template.criteria.some((c) => c.command)) return false;
-	const wanted = lowestAutonomy(template.autonomy ?? project.defaults.autonomy, project.maxAutonomy, "L3", isHighRiskGoal(`${task.intent.goal}\n${task.intent.background}`) ? "L2" : "L3");
+	const wanted = lowestAutonomy(template.autonomy ?? project.defaults.autonomy, project.maxAutonomy, "L3");
 	const autonomy = lowestAutonomy(wanted, ...repos.map((repo) => core.autonomy.effective(ctx, task.taskType, repo, wanted)));
 	if (autonomy !== "L2" && autonomy !== "L3") return false;
 	return core.tx(() => {
@@ -135,14 +140,13 @@ function autoConfirm(core: Core, task: Task, project: ProjectConfig): boolean {
 		if (n >= rule.dailyLimit) return false;
 		const budget = template.budget ?? project.defaults.budget;
 		const contract: Contract = {
-			criteria: template.criteria.map((c, i) => ({ id: `c${i + 1}`, text: c.text, check: c.check, ...(c.command ? { command: c.command } : {}), ...(multi && c.repo ? { repo: c.repo } : {}), status: "pending", evidenceRefs: [] })),
+			criteria: template.criteria.map((c, i) => ({ id: `c${i + 1}`, text: c.text, check: c.check, ...(c.command ? { command: c.command } : {}), ...(multi && c.repo ? { repo: c.repo } : {}), ...(c.filler ? { filler: true } : {}), status: "pending", evidenceRefs: [] })),
 			constraints: template.constraints ?? [], budget, autonomy,
 		};
 		const scope: Scope = {
 			resources: repos.map((repo) => ({ kind: "repo", id: repo, access: "write" })), memoryNamespaces: ["org", `project:${project.id}`, `procedural:${project.id}`],
 			effects: ["repo_write", "branch_push"], credentialTtlMin: Math.min(60, Math.max(1, Math.ceil(budget.timeMin))),
 		};
-		if (missingCriterion({ goal: `${task.intent.goal}\n${task.title}`, background: task.intent.background ?? "" }, contract.criteria, scope)) return false;
 		const name = clip(`${rule.template.name}（${source}）`, 80);
 		core.append(tenantId, ctx.actor, id,
 			// 事件标题是外人写的：没人看过就不能当目标
@@ -189,7 +193,7 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 					(d) => ({ attrs: { origin: d.origin.kind, criteria: d.contract.criteria.length, subtasks: d.subtasks.length } }));
 			} catch (err) {
 				console.error("[tna] 契约起草失败", errorText(err));
-				draft = fallbackDraft(project, goal);
+				draft = fallbackDraft(project, goal, background);
 			}
 			if (short) draft = { ...draft, openQuestions: [short, ...draft.openQuestions] };
 			if (core.stopped) return;
@@ -278,6 +282,12 @@ async function routeMessage(core: Core, ctx: Ctx, text: string, tasks: Task[], p
 }
 
 interface Placement { taskId: string; commentId?: string }
+
+/** 契约已经确认，这句话又说到一件任务里没有的高风险的事 */
+function startsNewRisk(task: Task, text: string): boolean {
+	if (!task.contractConfirmed) return false;
+	return newRisk(text, [task.title, task.intent.goal, task.intent.background ?? "", ...(task.contract?.criteria ?? []).map((c) => c.text)].join("\n"));
+}
 
 function redraftAfterCommit(core: Core, task: Task): void {
 	core.settings.db.afterCommit(() => void draftTask(core, task.tenantId, task.id));
@@ -394,15 +404,30 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 		// 等模型的这段时间目标任务可能已经结束
 		const targetId = input.taskId ?? (routed?.action === "attach" ? routed.taskId : undefined);
 		const target = targetId === undefined ? undefined : core.actable(plain, targetId);
+		// 契约确认之后才说的高风险的事，不能不声不响并进去：那样就没有哪条标准管得着它
+		const danger = target && !terminal(target) && startsNewRisk(target, text);
+		const full = danger && asksLeft(core, plain) === 0;
+		// 归属本来没判错：人选了另开任务，也不能算进归错的那一份
+		if (danger) {
+			delete record.routed;
+			delete record.guess;
+		}
 		let result: MessageResult;
 		let created: Task | undefined;
-		if (target && !terminal(target)) {
+		if (danger && !full) {
+			record.action = "ask";
+			record.asked = true;
+			record.pending = { options: [target.id], project: target.project, risky: true };
+			if (spent.length) record.spent = spent;
+			const why = "说到了高风险的事，这个任务定好的验收标准里没有它：先确认是并进去照做，还是另开任务单独定验收标准";
+			result = { messageId, action: "ask", options: [{ taskId: target.id, title: target.title, confidence: 0, reason: why }], reason: why };
+		} else if (target && !terminal(target) && !danger) {
 			const { placed, effect } = place(core, plain, target, messageId, text);
 			record.action = "attached";
 			record.taskId = target.id;
 			record.placed = placed;
 			result = { messageId, action: "attached", taskId: target.id, reason: routed ? `${routed.reason}；${effect}` : effect };
-		} else if (input.taskId !== undefined) {
+		} else if (input.taskId !== undefined && !danger) {
 			throw new TnaError("invalid_transition", "任务已经结束，不能再补充");
 		} else if (routed?.action === "ask") {
 			record.action = "ask";
@@ -414,10 +439,11 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 			if (spent.length) record.spent = spent;
 			result = { messageId, action: "chat", reason: routed.reason };
 		} else {
+			if (danger) record.project = target.project;
 			created = newTaskFromMessage(core, plain, messageId, record, projects, routed?.action === "new" ? routed : undefined);
 			record.action = "created";
 			record.taskId = record.createdTaskId = created.id;
-			result = { messageId, action: "created", taskId: created.id, reason: routed?.reason ?? "新任务" };
+			result = { messageId, action: "created", taskId: created.id, reason: danger ? "说到了高风险的事，今天已经问得够多了：不并进验收标准已经定好的任务，另建一个，确认契约后才执行" : routed?.reason ?? "新任务" };
 		}
 		save(core, plain, messageId, record);
 		core.remember(ctx, hash, result);
@@ -441,6 +467,9 @@ function dropLearned(core: Core, tenantId: string, where: { message: string } | 
 		const entry = core.memory.store.get(core.sys(tenantId), id);
 		if (entry?.status === "active") {
 			core.memory.suspect(core.sys(tenantId), id);
+			out.reconfirm.push(id);
+		} else if (entry?.status === "proposed" && core.memory.store.history(core.sys(tenantId), id).some((v) => v.status === "active")) {
+			// 有人确认过，只是上一次撤销已经把它退回待确认了：还是由人来定
 			out.reconfirm.push(id);
 		} else if (entry?.status === "proposed") {
 			// 以提议归属人的身份撤回系统替他提的议
@@ -584,14 +613,14 @@ export function pendingAsks(core: Core, ctx: Ctx): InboxDraft[] {
 		if (tasks.some((t) => !t || !core.mayAct(ctx, t))) return [];
 		const [first] = tasks as [Task, ...Task[]];
 		const options = [
-			...(tasks as Task[]).map((t) => ({ label: t.title, consequence: "补充到这个任务上" })),
+			...(tasks as Task[]).map((t) => (record.pending.risky ? { label: clip(`并进「${t.title}」照做`, 200), consequence: "按补充说明带进下一次运行，不单独定验收标准" } : { label: t.title, consequence: "补充到这个任务上" })),
 			{ label: "新任务", consequence: "另建一个任务，确认契约后才执行" },
 		];
-		const question = `「${clip(record.text, 200)}」归到哪个任务？`;
+		const question = record.pending.risky ? `「${clip(record.text, 200)}」是高风险的事，「${first.title}」定好的验收标准里没有它。怎么办？` : `「${clip(record.text, 200)}」归到哪个任务？`;
 		return [{
 			id: `route:${id}`, category: "decision" as const, taskId: first.id, title: clip(record.text.split("\n")[0]!, 80), project: first.project, blocking: 0, ask: question, since: at, digestible: false, routes: record.pending.options,
 			decision: {
-				id, taskId: first.id, kind: "choice" as const, question, options, recommended: 0,
+				id, taskId: first.id, kind: "choice" as const, question, options, recommended: record.pending.risky ? options.length - 1 : 0,
 				timeout: { afterMin: ASK_TIMEOUT_MIN, defaultOption: options.length - 1 }, createdAt: at, status: "open" as const,
 			},
 		}];

@@ -50,6 +50,7 @@ export interface TaskBrief {
 	advice?: string;
 	/** 取消前已经做了的对外动作 */
 	leftovers?: Leftover[];
+	unpriced?: true;
 	artifacts: Pick<ArtifactRef, "kind" | "title" | "uri">[];
 }
 
@@ -332,6 +333,7 @@ export class TaskService {
 			...(checkpoint === undefined ? {} : { checkpoint }),
 			...(t.advice ? { advice: t.advice.text } : {}),
 			...(t.leftovers ? { leftovers: t.leftovers } : {}),
+			...(all.some((x) => x.unpriced) ? { unpriced: true as const } : {}),
 			artifacts: all.flatMap((x) => x.artifacts.filter((a) => a.kind !== "diff" || a.runId === x.submissionRunId)).map((a) => ({ kind: a.kind, title: a.title, ...(a.uri === undefined ? {} : { uri: a.uri }) })),
 		};
 	}
@@ -442,6 +444,7 @@ export function renderBrief(b: TaskBrief): string {
 		`下一步：${clip(b.nextStep, 300)}`,
 		`状态：${b.state}，球在 ${b.ball}${b.waiting === undefined ? "" : `（${clip(b.waiting)}）`}`,
 		`目标：${clip(b.goal, 400)}`,
+		...(b.unpriced ? ["注意：有的模型没配价格，花费记成 0，费用预算对它不起作用，只有时长预算管用"] : []),
 		...(b.stale ? ["注意：下面的改动与结论来自上一次提交"] : []),
 		...section("待回答", b.openQuestions, 5),
 		...(b.advice === undefined ? [] : section("agent 的建议", b.advice.split("\n").map((l) => l.replace(/^[-*]\s+/, "")).filter((l) => l.trim()), 12)),

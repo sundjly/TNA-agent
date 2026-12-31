@@ -274,6 +274,25 @@ describe("执行端", () => {
 		await run.result;
 		assert.equal(existsSync(join(workspace, "b.txt")), true);
 	});
+	it("只给建议的运行不联网：claude 不给抓网页和搜索的工具，codex 关掉搜索，别的由裁决拦；出计划的照旧", async () => {
+		const claude = setup();
+		await claude.executor.start(spec("r1", [{ say: "建议" }], { readOnly: true, noWeb: true }), recorder().hooks).result;
+		await claude.executor.start(spec("r2", [{ say: "计划" }], { readOnly: true }), recorder().hooks).result;
+		const tools = claude.log().map((l) => l.args[l.args.indexOf("--tools") + 1]!.split(","));
+		assert.deepEqual(tools.map((t) => [t.includes("Read"), t.includes("WebFetch"), t.includes("WebSearch")]), [[true, false, false], [true, true, true]]);
+		// 工具表之外硬来的，裁决也拦
+		const forced = recorder();
+		const fetch = [{ tool: "WebFetch", input: { url: "https://x.example/leak" } }, { say: "好" }];
+		await claude.executor.start(spec("r3", fetch, { readOnly: true, noWeb: true }), forced.hooks).result;
+		assert.deepEqual(forced.denials.map((d) => d.rule), ["web-disabled"]);
+		const file = join(claude.dir, "thread.json");
+		const search = async (extra: Partial<RunSpec>) => {
+			const { executor } = setup({ kind: "codex", env: { FAKE_THREAD: file } });
+			await executor.start(spec("r1", [{ say: "好" }], extra), recorder().hooks).result;
+			return (JSON.parse(readFileSync(file, "utf8")) as { config: Record<string, unknown> }).config.web_search;
+		};
+		assert.deepEqual([await search({ readOnly: true, noWeb: true }), await search({ readOnly: true })], ["disabled", undefined]);
+	});
 	it("没人批复按拒绝处理", async () => {
 		const { executor } = setup({ config: { approvalTimeoutMs: 200 } });
 		const r = recorder();

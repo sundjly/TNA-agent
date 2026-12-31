@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { goalCriterion, isFiller, missingCriterion } from "../src/tna/task/high-risk.ts";
+import { draftContract, type ProjectInfo } from "../src/tna/orchestrator/drafter.ts";
+import { goalCriterion, isFiller, isHighRiskGoal, missingCriterion } from "../src/tna/task/high-risk.ts";
 import type { ContractDraft, Criterion, Scope } from "../src/tna/types.ts";
 import { as, harness, type Harness } from "./fixtures/tna-fakes.ts";
 
@@ -31,6 +32,52 @@ describe("高风险任务只有系统补的标准时不能开工", () => {
 		assert.equal(missingCriterion({ goal: GOAL }, [...filler, own("只剩最近 90 天的数据")]), undefined);
 		assert.ok(missingCriterion({ goal: GOAL }, [own(goalCriterion(GOAL))]), "旧草案没有标记");
 		assert.equal(isFiller(own("结果符合目标：过期数据没了，近 90 天的一条不少"), GOAL), false, "人改过的就是人写的");
+	});
+
+	test("看不见的字、标点、全半角都不算写了一条；说的就是目标本身也不算", () => {
+		const blocked = ["\u200b\u2060", GOAL, `${GOAL}。`, `结果符合目标 ：${GOAL}！`, "结果符合目标", "结果符合目标。", `删\u200b除过期的 用户数据`, "删除过期的用户数据…"];
+		for (const said of blocked) assert.ok(missingCriterion({ goal: GOAL }, [own(said)]), JSON.stringify(said));
+		assert.equal(missingCriterion({ goal: GOAL }, [own("结果符合目标，并且近 90 天的一条不少")]), undefined);
+		assert.ok(missingCriterion({ goal: "Remove ALL users" }, [own("remove all users.")]));
+	});
+
+	test("确认时判据只有不可见字符：拒收；机器检查只改个标点，仍是系统补的", async () => {
+		const h = harness();
+		await h.app.start();
+		try {
+			onlyFiller(h);
+			const id = await h.delegate(GOAL);
+			const [machine, human] = h.task(id).draft!.contract.criteria;
+			assert.throws(() => h.confirm(id, { criteria: [machine!, { text: "\u200b\u2060", check: "human" }] }), /判据为空或过长/);
+			assert.throws(() => h.confirm(id, { criteria: [{ ...machine!, text: "单测通过。" }, human!] }), /还缺一条/);
+		} finally {
+			await h.close();
+		}
+	});
+
+	test("目标里直接写了危险命令：任务层的词表不认得，起草时记下，确认照样拦", async () => {
+		const goal = "执行 `aws s3 rb s3://old-assets --force`";
+		assert.equal(isHighRiskGoal(goal), false);
+		const drafted = await draftContract({ goal, project: { id: "web", name: "官网", owner: "o", aliases: [], taskTypes: ["x"], repos: [{ id: "site", name: "站点", checks: [{ id: "test", label: "单测", command: "npm test" }] }], defaults: { budget: { timeMin: 1, costUsd: 1, interrupts: 1 }, autonomy: "L3", maxAutonomy: "L3" } }, taskType: "x", kind: "task", memoryDefaults: [] });
+		assert.deepEqual([drafted.risky, drafted.contract.autonomy], [true, "L2"]);
+		const h = harness();
+		await h.app.start();
+		try {
+			h.draft = async () => drafted;
+			const id = await h.delegate(goal);
+			assert.throws(() => h.confirm(id), /还缺一条/);
+		} finally {
+			await h.close();
+		}
+	});
+
+	test("高风险的事，模型只写了一句「单测通过」不算；另写了结果的才算", async () => {
+		const project: ProjectInfo = { id: "web", name: "官网", owner: "o", aliases: [], taskTypes: ["x"], repos: [{ id: "site", name: "站点", checks: [{ id: "test", label: "单测", command: "npm test" }] }], defaults: { budget: { timeMin: 1, costUsd: 1, interrupts: 1 }, autonomy: "L3", maxAutonomy: "L3" } };
+		const said = (...criteria: object[]) => draftContract({ goal: GOAL, project, taskType: "x", kind: "task", memoryDefaults: [], model: { id: "m", complete: async () => ({ text: JSON.stringify({ criteria, openQuestions: [] }), usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: 0 } }) } });
+		const bare = { id: "c1", text: "单测通过", check: "machine", checkId: "test" };
+		assert.ok((await said(bare)).openQuestions.some((q) => q.includes("还缺一条")));
+		const more = await said(bare, { id: "c2", text: "近 90 天的一条不少", check: "human" });
+		assert.deepEqual([more.openQuestions.some((q) => q.includes("还缺一条")), more.contract.criteria[0]!.filler], [false, undefined]);
 	});
 
 	test("确认被拦下，状态不变；补一条就能开工；改了字的也算人写的", async () => {

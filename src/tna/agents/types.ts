@@ -74,6 +74,8 @@ export interface AgentRunContext {
 	conversation?: Conversation;
 	/** 只读：出计划用 */
 	readOnly: boolean;
+	/** 不给抓网页和搜索的工具 */
+	noWeb?: true;
 	/** 不给任何工具的一次性问答：起草、归属、验证用 */
 	oneShot?: { system: string };
 	maxCostUsd?: number;

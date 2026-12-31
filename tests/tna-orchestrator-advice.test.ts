@@ -132,3 +132,21 @@ it("L0：给过建议、动过手的任务降回来重试，不再跑一遍，�
 	assert.equal(h.task(id).state, "waiting");
 	assert.equal(h.executor.starts.length, 2);
 });
+
+it("L0：打断额度是 0，执行端来要批准也不停下要预算；费用照查", async (h) => {
+	let allowed: boolean | undefined;
+	h.executor.script = async (run) => {
+		allowed = await run.waitApproval("a1");
+		return run.complete({ summary: "建议" });
+	};
+	const id = await h.run("修复登录超时", {}, { ...L0, budget: { timeMin: 60, costUsd: 5, interrupts: 0 } });
+	assert.deepEqual([allowed, h.task(id).decisionRequests.length, h.executor.starts.length], [false, 0, 1]);
+	assert.ok(h.task(id).advice);
+});
+
+it("L0 只给建议的运行不联网；出计划的照旧可以", async (h) => {
+	h.executor.script = async (run) => run.complete(run.spec.readOnly ? { summary: "建议", plan: ["甲", "乙"] } : {});
+	await h.run("修复登录超时", {}, L0);
+	await h.run("改首页文案", {}, { autonomy: "L2" });
+	assert.deepEqual(h.executor.specs.slice(0, 2).map((s) => [s.readOnly, s.noWeb]), [[true, true], [true, undefined]]);
+}, { autonomy: "L2" });

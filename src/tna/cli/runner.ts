@@ -276,7 +276,7 @@ class LocalRun {
 			});
 			const spec: RunSpec = {
 				runId, sessionRef, tenantId: job.tenantId, taskId: job.taskId, repo: job.repo, prompt: job.prompt, agent: job.agent,
-				...(job.agentModel ? { agentModel: job.agentModel } : {}), ...(job.readOnly ? { readOnly: true } : {}), ...(job.stepApproval ? { stepApproval: true } : {}),
+				...(job.agentModel ? { agentModel: job.agentModel } : {}), ...(job.readOnly ? { readOnly: true } : {}), ...(job.noWeb ? { noWeb: true as const } : {}), ...(job.stepApproval ? { stepApproval: true } : {}),
 				...(job.maxCostUsd === undefined ? {} : { maxCostUsd: job.maxCostUsd }), ...(job.ran ? { ran: job.ran } : {}),
 				...(job.freshConversation ? { freshConversation: true } : {}), ...(job.approvers ? { approvers: job.approvers } : {}),
 			};

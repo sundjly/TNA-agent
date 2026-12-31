@@ -134,6 +134,8 @@ export interface ContractDraft {
 	origin: { kind: "model" | "template" | "fallback"; templateId?: string; templateName?: string; model?: string };
 	/** 起草者认为有歧义、需要人看一眼的点 */
 	openQuestions: string[];
+	/** 目标是高风险的事。任务层的词表认不全（话里直接写了命令的），起草时认出来记在这里，确认时照样要有像样的判据 */
+	risky?: true;
 }
 
 export interface PlanStep {
@@ -477,6 +479,8 @@ export interface Task {
 	resumeTo?: "verifying";
 	/** 取消时已经做过的对外动作，逐条处理 */
 	leftovers?: Leftover[];
+	/** 有的模型没配价格、花费记成 0：费用上限管不住它 */
+	unpriced?: true;
 	/** L0 的只读运行；它的结果只能是建议 */
 	adviceRunId?: string;
 	/** 自主等级 L0 时 agent 给的建议 */
@@ -563,7 +567,7 @@ export type TaskEventBody =
 	| { type: "decision.resolved"; requestId: string; option: number; by: Actor; note?: string; status: "resolved" | "expired" | "withdrawn" }
 	| { type: "waiting.entered"; on: WaitingOn }
 	| { type: "waiting.left"; to: "ready" | "running" | "verifying"; reason: string }
-	| { type: "usage.recorded"; usage: Usage; runId?: string }
+	| { type: "usage.recorded"; usage: Usage; runId?: string; unpriced?: true }
 	| { type: "budget.extended"; budget: Budget }
 	| { type: "artifact.attached"; artifact: ArtifactRef }
 	| { type: "evidence.attached"; evidence: EvidenceRef }

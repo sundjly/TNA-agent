@@ -43,6 +43,8 @@ export interface RunSpec {
 	agentModel?: string;
 	/** 只出计划或建议：不许改动任何东西 */
 	readOnly?: boolean;
+	/** 连抓网页、搜索也不许（只给建议的运行） */
+	noWeb?: true;
 	/** 每个会改东西的动作都要人批 */
 	stepApproval?: boolean;
 	/** 还剩多少预算，超了由 agent 自己停 */

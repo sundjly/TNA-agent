@@ -61,7 +61,7 @@ MessageResult = {
 
 撤销或改归属时，照这句话做过事的任务会回到执行中把那部分拿掉（已验收、已取消的不动）。由它记下的记忆：没人确认过的撤掉，确认过的退回待确认、列在 `reconfirm` 里，不直接删。撤销后的消息只能再 `reassign { newTask: true }`。
 
-`taskId` 给定时直接归入，不做判断。`action=ask` 时前端让人在 `options` 与「新任务」之间选，再调 `reassign`。
+`taskId` 给定时直接归入，不做判断；例外是目标任务的契约已经确认、这句话又说到任务里没有的高风险的事：回 `action=ask`，`options` 只有这一个任务，由人选并进去还是另开（当天反问次数用完就直接另建，`reason` 里写明）。`action=ask` 时前端让人在 `options` 与「新任务」之间选，再调 `reassign`。
 
 `ask` 没人回答时也在 `GET /inbox` 里：`id` 为 `route:<messageId>`，`category: "decision"`，`routes` 是前几个决策选项对应的任务 id（其后一项是新任务），`decision.timeout` 到了按新任务处理。回答：`POST /decisions/<taskId>/<messageId>/resolve { option }`，或照常调 `reassign`。已回答再答回 409。
 
@@ -94,7 +94,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | `POST /tasks/:id/handoff` | `{ to, note }` | `{ task }` |
 | `POST /tasks/:id/executor` | `{ executor: { agent, model? }, reason }`；换 agent 或模型，从现有改动接着做 | `{ task }` |
 | `POST /tasks/:id/autonomy` | `{ level, reason }` | `{ task }` |
-| `POST /tasks/:id/leftovers/:leftoverId` | `{ outcome: "undone"\|"kept", note? }`：`task.leftovers` 是取消前已经做过、碰到工作区以外的事（`certain: false` = 说不清做没做成），系统不自动撤销；人说这一条已经收拾了还是留着。处理过的再处理返回 409 | `{ task }` |
+| `POST /tasks/:id/leftovers/:leftoverId` | `{ outcome: "undone"\|"kept", note? }`：`task.leftovers` 是取消前已经做过、碰到工作区以外的事（`certain: false` = 说不清做没做成，含退出码不是 0 的；最多 200 条，放不下时最后一条写明还有几条），系统不自动撤销；人说这一条已经收拾了还是留着。处理过的再处理返回 409 | `{ task }` |
 | `POST /tasks/:id/steps/:stepId/flag` | —：`card.stepReview` 里的这一步不该自动放行（只限本人）。过滤 agent 放的：关掉这个项目的过滤 agent；人允许过的：收回这个任务里的允许 | `{ task }` |
 | `POST /projects/:id/step-filter` | `{ on: boolean }`：过滤 agent 开关（只限项目负责人本人） | `{ on }` |
 | `POST /tasks/:id/findings/dismiss` | `{ expectedVersion, evidenceId, reason }`：把验证方的一条阻断意见，或 `card.evidence` 里 `kind: "irreversible"` 的一条（模型认为不可逆）标为误报（只限本人）。风险等级不降 | `{ task }` |
@@ -414,7 +414,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /memories/notices/:id/resolve` | `{ keep?: "new"\|"old"\|"both", scope? }` | `{ rerun }`；`keep` 只用于「可能矛盾」的通知，不带则只关闭；`both` 带 `scope` 时把适用范围写进后写那条 |
 | `POST /tasks/:id/comments/:commentId/remember` | `{ content? }` | `{ memory, rerun }`；能看见任务的人都可以提，未经负责人的只成为提议 |
 | `GET /projects/:id/templates` | — | 模板与待确认的系统提议 |
-| `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks, autoConfirm? }`（`subtasks[].executor?` 指定由谁做；`autoConfirm: { sources, dailyLimit }` 让这些触发来源的任务按模板自动确认契约） | `{ template }` |
+| `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks, autoConfirm? }`（`subtasks[].executor?` 指定由谁做；`criteria[].filler: true` = 这条当初是系统补的，高风险的事不算数，原样带回即可；`autoConfirm: { sources, dailyLimit }` 让这些触发来源的任务按模板自动确认契约，事件里提到高风险的事除外） | `{ template }` |
 | `POST /projects/:id/templates/:taskType/status` · `DELETE /projects/:id/templates/:taskType` | `{ active }` · — | `{ template }` · 删除结果 |
 | `POST /tasks/:id/template` | `{ name? }` | `{ template }`，非负责人得到 `{ proposal }`，等负责人确认；限能操作该任务的人，契约须已确认 |
 | `POST /template-proposals/:id/confirm` · `/dismiss` | `{ body? }`（改过的模板）· — | `{ template }` · `{}` |

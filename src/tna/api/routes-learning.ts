@@ -14,9 +14,12 @@ const CONTENT = str(8 * 1024);
 const TEXT = str(4000);
 const NAME = str(200);
 
+/** 只有 true 有意义；false 当没写 */
+const FLAG: Schema<true | undefined> = (v, p) => (opt(bool)(v, p) ? true : undefined);
+
 const TEMPLATE: Schema<TemplateBody> = obj({
 	name: NAME,
-	criteria: arr(obj({ text: str(500), check: oneOf(["machine", "human"]), checkId: opt(ID), repo: opt(ID) }), 50),
+	criteria: arr(obj({ text: str(500), check: oneOf(["machine", "human"]), checkId: opt(ID), repo: opt(ID), filler: FLAG }), 50),
 	constraints: arr(str(500), 50),
 	budget: opt(obj({ timeMin: num(0, 1e6), costUsd: num(0, 1e6), interrupts: int(0, 1000) })),
 	autonomy: opt(oneOf(AUTONOMY)),

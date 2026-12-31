@@ -15,6 +15,7 @@ import { type AgentResult, type AgentRunContext, type ToolAction, ZERO } from ".
 
 const TOOLS = ["Bash", "BashOutput", "KillShell", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task", "TodoWrite", "Skill"];
 const READ_TOOLS = ["Bash", "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task", "TodoWrite"];
+const WEB_TOOLS = new Set(["WebFetch", "WebSearch"]);
 const META = new Set(["Agent", "Task", "TodoWrite", "BashOutput", "TaskOutput", "KillShell", "TaskStop", "Skill", "ToolSearch"]);
 
 /** 要写进去的内容：Write 给全文，Edit 给前后两段 */
@@ -115,7 +116,7 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 	} else {
 		const settingsFile = join(context.runDir, "settings.json");
 		writeFileSync(settingsFile, JSON.stringify(settings(context)), { mode: 0o600 });
-		args.push("--settings", settingsFile, "--setting-sources", "user,project", "--permission-mode", "default", "--tools", (context.readOnly ? READ_TOOLS : TOOLS).join(","));
+		args.push("--settings", settingsFile, "--setting-sources", "user,project", "--permission-mode", "default", "--tools", (context.readOnly ? READ_TOOLS : TOOLS).filter((t) => !context.noWeb || !WEB_TOOLS.has(t)).join(","));
 		if (context.mcp) {
 			const mcpFile = join(context.runDir, "mcp.json");
 			writeFileSync(mcpFile, JSON.stringify({ mcpServers: { tna: { type: "http", url: context.mcp.url, headers: { Authorization: `Bearer ${context.mcp.token}` } } } }), { mode: 0o600 });
