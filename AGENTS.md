@@ -7,6 +7,8 @@
 - **perimeter 网关**（`src/gateway`、`src/runtime`、`src/policy`、`src/audit`、`src/modelgw`、`src/gitproxy`）：策略、审批、审计、沙箱。背景与交接见 `docs/handoff.md`。
 - **TNA**（`src/tna`，发布成 npm 包 `tna-cli`）：任务、记忆、审阅三层的控制面，网关是它的执行端之一。实现合同是 `docs/tna/technical-design.md`。
 
+TNA 要做成什么样，以 PRD 为准：[《任务原生 Agent 系统》](https://claude.ai/artifact/MVEVDNLcrZTsM32KwPYThZ)（2026-12-22 版，仅有权限的人能打开；仓库是公开的，不要把全文提交进来）。技术方案和 PRD 冲突时以 PRD 为准，先改技术方案；有理由偏离的，写进 `docs/tna/prd-coverage.md`，说明差在哪、为什么。
+
 ## 北极星
 
 北极星是 **VOAH**：已上线、通过验收、14 天内没有逃逸缺陷的需求点，除以人投入的注意力小时。逃逸缺陷率是和它绑在一起的护栏。口径在 `docs/tna/technical-design.md` §8.1，做到哪一步在 `docs/tna/prd-coverage.md`。
