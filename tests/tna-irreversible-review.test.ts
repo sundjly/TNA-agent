@@ -103,6 +103,14 @@ test("没看成不算看过：超时、答不成格式、出错都写进未验�
 	assert.deepEqual([off.status, judged(input, off)], ["off", assessRisk(input)]);
 });
 
+test("请求没发出去就抛错、发出去之后出错，占着的余额都放掉", async () => {
+	for (const complete of [() => { throw new Error("配置不对"); }, async () => { throw new Error("断线"); }] as ModelClient["complete"][]) {
+		let [taken, open] = [0, 0];
+		const review = await ask(CASES[0]![1], { id: "small/reviewer", complete }, { admit: async () => { taken++; open++; return () => { open--; }; } });
+		assert.deepEqual([review.status, taken, open], ["failed", 1, 0]);
+	}
+});
+
 test("答不成格式重问一次；混着不合格的条目时，合格的照样算", async () => {
 	const input = CASES[0]![1];
 	const calls: ModelRequest[] = [];

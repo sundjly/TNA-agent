@@ -56,9 +56,6 @@ function text(value: unknown, name: string, max = 4000): string {
 }
 const millis = (value: number | undefined): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0);
 
-function expect(task: Task, version: number): void {
-	if (task.version !== version) throw new TnaError("conflict", "任务已被更新，请刷新后重试");
-}
 
 export class TnaApp implements TnaCommands {
 	#core: Core;
@@ -356,7 +353,7 @@ export class TnaApp implements TnaCommands {
 		return core.once(ctx, "notHighRisk", { taskId, input }, (plain) => {
 			const task = core.actable(plain, taskId);
 			if (plain.actor.via !== undefined) throw new TnaError("forbidden", "是不是高风险只能本人在界面或命令行说");
-			expect(task, input.expectedVersion);
+			core.store.expect(plain, task.id, task.version, input.expectedVersion);
 			if (task.state !== "clarifying") throw new TnaError("invalid_transition", "当前没有待确认的契约草案");
 			const reason = input.reason?.trim();
 			core.store.append(plain, taskId, [{ type: "high_risk.dismissed", ...(reason ? { reason: text(reason, "原因") } : {}) }]);
@@ -369,7 +366,7 @@ export class TnaApp implements TnaCommands {
 		return core.once(ctx, "confirm", { taskId, input }, (plain) => {
 			const task = core.actable(plain, taskId);
 			if (task.relations.parent) throw new TnaError("invalid_transition", "子任务契约从父任务继承");
-			expect(task, input.expectedVersion);
+			core.store.expect(plain, task.id, task.version, input.expectedVersion);
 			if (task.state !== "clarifying" || !task.draft) throw new TnaError("invalid_transition", "当前没有待确认的契约草案");
 			// 规模只能由人选：agent 自估有高估动机，会虚增北极星指标（PRD §13.2）
 			if (task.kind === "requirement" && !input.size) throw new TnaError("invalid_input", "请先选定需求规模（S、M 或 L）");
@@ -876,7 +873,7 @@ export class TnaApp implements TnaCommands {
 		return core.once(ctx, "accept", { taskId, input }, (plain) => {
 			const task = core.actable(plain, taskId);
 			if (task.relations.parent) throw new TnaError("invalid_transition", "子任务随父任务一起验收，请在父任务上接受");
-			expect(task, input.expectedVersion);
+			core.store.expect(plain, task.id, task.version, input.expectedVersion);
 			if (task.state !== "in_review") throw new TnaError("invalid_transition", "任务不在待审阅状态");
 			const card = cardFor(core, plain, task);
 			checkInspection(card, input.inspected ?? []);
@@ -927,7 +924,7 @@ export class TnaApp implements TnaCommands {
 		const core = this.#core;
 		return core.once(ctx, "requestChanges", { taskId, input }, (plain) => {
 			const task = core.actable(plain, taskId);
-			expect(task, input.expectedVersion);
+			core.store.expect(plain, task.id, task.version, input.expectedVersion);
 			if (task.state !== "in_review") throw new TnaError("invalid_transition", "任务不在待审阅状态");
 			const summary = text(input.summary, "修改说明");
 			const commentIds = input.commentIds ?? [];
@@ -974,7 +971,7 @@ export class TnaApp implements TnaCommands {
 		const core = this.#core;
 		return core.once(ctx, "reject", { taskId, input }, (plain) => {
 			const task = core.actable(plain, taskId);
-			expect(task, input.expectedVersion);
+			core.store.expect(plain, task.id, task.version, input.expectedVersion);
 			const reason = text(input.reason, "拒绝原因");
 			if (settled(task)) throw new TnaError("invalid_transition", "任务已经结束");
 			if (task.state === "in_review") {
@@ -992,7 +989,7 @@ export class TnaApp implements TnaCommands {
 		return core.once(ctx, "dismissFinding", { taskId, input }, (plain) => {
 			const task = core.actable(plain, taskId);
 			if (plain.actor.via !== undefined) throw new TnaError("forbidden", "驳回验证意见只能本人在界面或命令行做");
-			expect(task, input.expectedVersion);
+			core.store.expect(plain, task.id, task.version, input.expectedVersion);
 			const holder = [task, ...liveChildren(core, task)].find((t) => t.evidence.some((e) => e.id === input.evidenceId));
 			if (!holder || holder.state !== "in_review") throw new TnaError("invalid_transition", "没有这条可以驳回的验证意见");
 			core.store.append(plain, holder.id, [{ type: "finding.dismissed", evidenceId: input.evidenceId, reason: text(input.reason, "误报原因") }]);

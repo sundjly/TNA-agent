@@ -9,7 +9,7 @@
 - 身份：demo 模式用 `Authorization: Bearer <共享 token>` 加 `X-Actor: <名字>`；production 模式用 JWT（Bearer 或登录会话 cookie）。两种模式都可以用访问令牌（`Authorization: Bearer tna_tok_…`，见 §12），只能调用 §12 列出的那些接口。**请求体里的任何身份字段都不被采信。**
 - cookie 会话的写请求必须带 `X-CSRF-Token`，且 Origin 精确匹配。
 - 写请求可带 `Idempotency-Key`（≤ 128 字符）：同键同内容返回首次结果（会话接口除外）。记忆写接口只记结果里的 id 与标志位，重发时返回该条目的现状；账本不存记忆正文，删除记忆时一并清掉相关记录。
-- 乐观并发：会改变审阅结论的写请求带 `expectedVersion`（= `Task.version`），不匹配返回 409。
+- 乐观并发：会改变审阅结论的写请求带 `expectedVersion`（= `Task.version`），不匹配返回 409。之后只多了记账（`usage.recorded`、`attention.recorded`）的不算不匹配。
 - 错误体：`{ "error": { "code": TnaErrorCode, "message": string } }`。`message` 可直接给用户看。
 
 | code | 状态码 | 前端应当 |

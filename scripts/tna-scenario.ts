@@ -226,6 +226,7 @@ export function mockRules(delayMs: number): unknown {
 		],
 		verifier: [{ match: "", delayMs: Math.min(delayMs, 1500), response: { conclusion: "pass", findings: [{ severity: "info", text: "改动与判据一致，没有发现超范围修改" }] } }],
 		attribution: [],
+		contradiction: [{ match: "", response: { related: [] } }],
 	};
 }
 

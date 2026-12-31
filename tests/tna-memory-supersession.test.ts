@@ -970,6 +970,42 @@ describe("判矛盾先看余额", () => {
 			return { id: `vr${got.length}`, model: "o", independentModel: true, conclusion: "pass", findings: [], at: 1 };
 		},
 	});
+	test("送审之后才入账的比对花费、别人的查看时长不作废手上那一版；内容变了照样挡", async (h) => {
+		const id = await h.run("修复标题");
+		const { version } = h.task(id);
+		h.app.writeMemory(owner, { namespace: "project:web", layer: "project", content: "发版前先写公告", source: { kind: "human_stated", ref: "t", author: "olivia" } });
+		h.app.writeMemory(owner, { namespace: "project:web", layer: "project", content: "图片放到对象存储", source: { kind: "human_stated", ref: `task:${id}#a`, author: "olivia" } });
+		await h.idle();
+		h.app.card(owner, id);
+		h.clock.at += 60_000;
+		h.app.recordAttention(owner, id, "review", 1000);
+		const since = h.app.store.events(owner, id, version + 1).map((e) => e.body.type);
+		assert.deepEqual(since, ["usage.recorded", "attention.recorded"]);
+		const send = (expectedVersion: number) => h.app.requestChanges(alice, id, { expectedVersion, summary: "标题换个颜色" });
+		for (const wrong of [0, version - 1, h.task(id).version + 1]) assert.throws(() => send(wrong), code("conflict"));
+		send(version);
+		await h.idle();
+		assert.throws(() => send(version), code("conflict"), "已经发回修改过，内容变了");
+	}, { judge: async (_r, meter) => { meter({ inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, activeMs: 0, costUsd: 0.01 }); return []; } });
+	let hung = 0;
+	test("验证器不理会中止、一直不回来：总时限到了就放掉余额，下一轮验证照样放行", async (h) => {
+		hung = 0;
+		got.length = 0;
+		const id = await h.run("修复标题");
+		assert.equal(h.task(id).verifier!.conclusion, "unavailable");
+		h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "标题换个颜色" });
+		await h.idle();
+		assert.deepEqual([got, h.task(id).verifier!.conclusion], [["放行"], "pass"]);
+	}, {
+		modelTimeoutMs: 300,
+		verify: async (r) => {
+			const release = await Promise.race([r.admit!(), new Promise<undefined>((done) => setTimeout(done, 1000))]);
+			if (hung++ === 0) return new Promise(() => {});
+			got.push(release ? "放行" : "等不到");
+			release?.();
+			return { id: "vr_later", model: "o", independentModel: true, conclusion: "pass", findings: [], at: 1 };
+		},
+	});
 	test("没拿到余额的退还名额", async (h) => {
 		const id = await h.run("修复标题", {}, { budget: { timeMin: 60, costUsd: 0.8, interrupts: 2 } });
 		write(h, "发版前先写公告");
