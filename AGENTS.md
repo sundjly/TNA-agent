@@ -93,6 +93,7 @@ npm run test:bounded
 | T14 | 每条 HTTP 接口都有一条命令：加接口就在 `src/tna/cli/commands.ts` 加命令 | `src/tna/cli/commands.ts` | `tests/tna-cli-commands.test.ts` |
 | T15 | 给人看的文案以中文为源，界面和服务端的每一句都要有英文 | `web/tna/i18n.js` | `tests/tna-web-i18n.test.ts` |
 | T16 | VOAH 的口径不许改松：只计见到上线、满 14 天且期内没有逃逸缺陷的需求，不拿验收或合并顶替上线；倍数只和锁定的基线比，全租户样本不足 200 条、或计入的需求没登记齐系统外时间，就写「未校准」 | `docs/tna/technical-design.md` | `tests/tna-enterprise-metrics.test.ts`、`tests/tna-api-metrics.test.ts` |
+| T17 | 改起草提示词或起草逻辑，先过起草的回放评测；提示词变了要用 `--model` 真起草一遍，看过报告再更新 `promptHash` | `docs/tna/technical-design.md` | `tests/tna-draft-eval.test.ts` |
 
 ### 界面排版
 

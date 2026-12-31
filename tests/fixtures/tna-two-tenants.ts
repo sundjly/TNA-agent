@@ -40,8 +40,8 @@ export const TENANTS: TenantConfig[] = [
 /** 一个租户的一个项目里，每一类资源各一个 */
 export interface Seeded {
 	project: string; repo: string;
-	/** 待审阅、等决定、还没确认、已验收、正在跑 */
-	review: string; deciding: string; draft: string; accepted: string; running: string;
+	/** 待审阅、等决定、还没确认、已验收、正在跑、取消了还有事要收拾 */
+	review: string; deciding: string; draft: string; accepted: string; running: string; cancelled: string;
 	request: string; artifact: string; evidence: string; comment: string; step: string; message: string;
 	memory: string; proposed: string; notice: string; manifest: string; recall: string; recallTask: string; proposal: string; templateProposal: string; skill: string;
 	note: string; token: string; device: string; webhook: string; delivery: string; outside: string; connection: string; run: string;
@@ -194,6 +194,14 @@ export async function twoTenants(): Promise<World> {
 		const ask = await work("选一个方案", (run) => run.complete({ status: "decision", decision: { question: `${mark} 用哪个？`, options: [{ label: `${mark} 甲`, consequence: "1", preview: { markdown: `${mark} 方案稿` } }, { label: "乙", consequence: "2" }], recommended: 1 } }));
 		await confirm(ask.taskId);
 		await until(ask.taskId, "waiting");
+		// 取消之前已经碰过外面
+		const stopped = await work("建一条 issue", (run) => {
+			for (const ok of [undefined, true]) run.hooks.onEffect!({ callId: `${mark}-out`, action: `gh issue create --title ${mark}`, command: true, ...(ok === undefined ? {} : { ok }) });
+			return run.complete({});
+		});
+		await confirm(stopped.taskId);
+		await until(stopped.taskId, "in_review");
+		await ok(me, "POST", `/tasks/${stopped.taskId}/cancel`, { reason: `${mark} 不做了` });
 		const draft = await work("还没确认的一件", (run) => run.complete({}));
 
 		const task = app.store.get(ctx, review.taskId);
@@ -250,6 +258,8 @@ export async function twoTenants(): Promise<World> {
 		ins("tna_int_attention", { task_id: draft.taskId });
 		ins("tna_orch_auto", { project: projectId, task_type: "bug-fix", source: mark, task_id: draft.taskId, at: now });
 		ins("tna_orch_triggers", { source: "hook", delivery_id: `${mark}-${projectId}`, task_id: draft.taskId });
+		await ok(me, "POST", `/tasks/${done.taskId}/watch`, { who: "alice" });
+		ins("tna_orch_watch_news", { actor: "alice", task_id: done.taskId, state: "accepted", at: now });
 		ins("tna_span_drops", { task_id: review.taskId, n: 3 });
 		const device = devices.list(tenantId).find((d) => d.platform === "runner")!.id;
 		const run = `${phase}-${projectId}-run`;
@@ -264,7 +274,7 @@ export async function twoTenants(): Promise<World> {
 		await settle();
 		phase = "tb";
 		return {
-			project: projectId, repo, review: review.taskId, deciding: ask.taskId, draft: draft.taskId, accepted: done.taskId, running: sent.task.id,
+			project: projectId, repo, review: review.taskId, deciding: ask.taskId, draft: draft.taskId, cancelled: stopped.taskId, accepted: done.taskId, running: sent.task.id,
 			request: app.store.get(ctx, ask.taskId).decisionRequests[0]!.id, artifact: task.artifacts[0]!.id, evidence: task.evidence[0]!.id, comment: commentId, step, message: draft.messageId,
 			memory, proposed, notice, manifest: manifestOf(review.taskId), recall, recallTask: again.taskId, proposal, templateProposal, skill,
 			note, token: token.id, device, webhook: subscription.id, delivery, outside, connection: integrations.connections(ctx).find((c) => c.id.includes(repo))!.id, run,

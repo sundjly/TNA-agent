@@ -425,3 +425,40 @@ it("撤销分发给子任务的补充：用过它的子任务退回，父任务�
 	for (const spec of again) assert.match(spec.prompt, /归错.*已经撤销/);
 	assert.ok(h.types(id).includes("rerun.requested"));
 });
+
+it("撤销、改归属、并入：人确认过的记忆退回待确认并列出来，不删；没确认的撤掉", async (h) => {
+	let n = 0;
+	h.executor.script = async (run) => {
+		run.write("src/a.ts", "a");
+		const k = ++n;
+		return run.complete({ learned: k > 3 ? [] : [{ content: `约定${k}：结算接口超时为${k}秒` }, { content: `猜测${k}：支付回调重试${k}次` }] });
+	};
+	const work = async (text: string) => {
+		const posted = await h.app.postMessage(alice, { text, project: "web" });
+		h.confirm(posted.taskId!, { criteria: [{ text: "看得到效果", check: "human" }] });
+		await h.idle();
+		h.app.memory.confirm(as("olivia"), idOf(`约定${n}`));
+		assert.equal(status(`约定${n}`), "active");
+		return posted;
+	};
+	const status = (word: string) => h.app.memory.list(as("olivia")).find((m) => m.content.startsWith(word))?.status;
+	const idOf = (word: string) => h.app.memory.list(as("olivia")).find((m) => m.content.startsWith(word))!.id;
+
+	const first = await work("改登录文案");
+	const undone = await h.app.undoMessage(alice, first.messageId);
+	assert.deepEqual([status("约定1"), status("猜测1")], ["proposed", "rejected"]);
+	assert.deepEqual(undone.reconfirm, [idOf("约定1")]);
+	assert.match(undone.reason, /^已撤销；.*没人确认过的 1 条记忆一并撤掉；.*1 条记忆退回待确认/);
+	assert.doesNotMatch(JSON.stringify(h.task(first.taskId!).decisions), /结算接口/, "记录里只有编号，没有内容");
+	assert.equal(h.task(first.taskId!).decisions.at(-1)!.rationale, idOf("约定1"));
+
+	const target = await h.delegate("改首页");
+	const second = await work("改页脚");
+	const moved = await h.app.reassignMessage(alice, second.messageId, { taskId: target });
+	assert.deepEqual(moved.reconfirm, [idOf("约定2")]);
+	const third = await work("改侧栏");
+	h.app.mergeTask(alice, third.taskId!, target);
+	assert.deepEqual([status("约定3"), status("猜测3")], ["proposed", "rejected"]);
+	assert.equal(h.task(target).decisions.at(-1)!.rationale, idOf("约定3"));
+	assert.deepEqual(h.app.store.rebuild("t1").mismatched, []);
+});

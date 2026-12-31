@@ -30,7 +30,7 @@ export interface DerivedMemory {
 interface Decided { key: string; line: string; short: string; author: string; quote: string }
 
 const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
-const failureKey = (s: string): string => flat(s).toLowerCase().replace(/\d+/g, "#").slice(0, 200);
+export const failureKey = (s: string): string => flat(s).toLowerCase().replace(/\d+/g, "#").slice(0, 200);
 
 /** 人作过的决定与修改意见，按时间先后；同一个问题只留最后一次的答复。delegated = 连代人作的决定也算 */
 function decisionsOf(task: Task, events: readonly TaskEvent[], delegated = false): Decided[] {
@@ -56,7 +56,7 @@ function decisionsOf(task: Task, events: readonly TaskEvent[], delegated = false
 	return [...out.values()].sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1));
 }
 
-function failuresOf(events: readonly TaskEvent[]): { key: string; text: string; times: number }[] {
+export function failuresOf(events: readonly TaskEvent[]): { key: string; text: string; times: number }[] {
 	const seen = new Map<string, { key: string; text: string; times: number }>();
 	for (const e of events) {
 		const reason = e.body.type === "self_check.failed" || e.body.type === "task.failed" ? e.body.reason : undefined;

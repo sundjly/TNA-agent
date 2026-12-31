@@ -307,7 +307,7 @@ Automated checks: npm test
 ### 5.4 One task in the web interface
 
 1. **Hand off.** Press `C` and write one sentence about what you want.
-2. **Confirm the contract.** TNA drafts the goal, acceptance criteria, constraints, budget, autonomy level and which agent does it. Click any line to change it, then confirm. The agent does nothing before you confirm.
+2. **Confirm the contract.** TNA drafts the goal, acceptance criteria, constraints, budget, autonomy level and which agent does it. Click any line to change it, then confirm. The agent does nothing before you confirm. High-risk work, such as deleting data, releasing, payments or permissions, needs at least one criterion written for it. The automatic ones alone are not enough to confirm.
 3. **Do something else.** The sidebar groups tasks by whether they need you, are in progress or have ended. An orange dot means a task is waiting for you. You are interrupted only for real choices, and each comes with options, consequences and a recommendation.
 4. **Review.** The first screen answers whether you can accept. After it come the verdict on each criterion, the changes, the independent verification and the reasons for the risk level. What was not verified is stated plainly. The accept button stays off until you have gone through everything that must be read. If you aren't satisfied, write what to change and send it back.
 5. **Accept.** Only after you accept is the branch `tna/<task id>` pushed, to the repository you registered. If that is a folder on this computer, it shows up there as a new branch (bring it in with `git merge tna/<task id>`) and nothing goes to GitHub. With GitHub configured, a pull request is opened. Irreversible actions such as a release always need a person to confirm twice.
@@ -365,6 +365,7 @@ You can change the contract as you confirm:
 
 | Form | What it does |
 |---|---|
+| `--add "only the last 90 days of data remain"` | Add an acceptance criterion for you to judge; can be repeated |
 | `--autonomy L2` | Autonomy level, see the next table |
 | `--budget '{"timeMin":30,"costUsd":2,"interrupts":3}'` | Budget: minutes, US dollars, and how many times it may interrupt you (all three are required) |
 | `--executor '{"agent":"codex"}'` | Which agent does it |
@@ -379,7 +380,7 @@ You can change the contract as you confirm:
 | L3 | You review when it is done (the local default) |
 | L4 | Low-risk changes of a kind you have authorised are accepted automatically. Irreversible actions are never included |
 
-Other everyday commands: `tna tasks` lists tasks, `tna inbox` shows what needs you now, `tna watch` follows changes live, `tna batch accept` accepts several low-risk tasks at once, and `tna task takeover <id>` lets you take a task over yourself.
+Other everyday commands: `tna tasks` lists tasks, `tna inbox` shows what needs you now, `tna watch` follows changes live, `tna batch accept` accepts several low-risk tasks at once, `tna task takeover <id>` lets you take a task over yourself, `tna task handback <id>` gives it back to the agent, and `tna task watch <id>` follows someone else's task and tells you when it reaches a key step.
 
 ### 5.6 Run in the background
 

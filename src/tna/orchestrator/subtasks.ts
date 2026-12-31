@@ -4,9 +4,11 @@ import { aggregateRisk, RISK_ORDER } from "../review/risk.ts";
 import type { Actor, Contract, Criterion, EvidenceRef, Scope, SubtaskPlan, Task, TaskEventBody } from "../types.ts";
 import { autoDecide, childrenOf } from "./acceptance.ts";
 import { clip, type Core, humanExecuted, writableRepos } from "./context.ts";
+import { holdForDependencies } from "./dependencies.ts";
 import { chainSameRepo } from "./drafter.ts";
 import { compileManifest, repoOf } from "./run-loop.ts";
 import { restack } from "./stack.ts";
+import { goalCriterion, isFiller, missingCriterion } from "../task/high-risk.ts";
 
 const MAX_SUBTASKS = 20;
 
@@ -68,7 +70,8 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 	const contract = parent.contract!;
 	const applies = (c: Criterion, repo: string) => !c.repo || c.repo === repo;
 	const covered = new Set(plans.flatMap((p) => p.criteriaIds.filter((id) => contract.criteria.some((c) => c.id === id && applies(c, p.repo)))));
-	const share = (total: number) => total / plans.length;
+	// 起草和归属已经花掉的，从能分的里面扣
+	const share = (total: number, spent: number) => Math.max(0, total - spent) / plans.length;
 	const ids = new Map<string, string>();
 	for (const plan of plans) {
 		const child = core.store.create(ctx, {
@@ -81,7 +84,11 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 		const midway = plans.some((p) => p.repo === plan.repo && p.dependsOn.includes(plan.key));
 		let criteria = contract.criteria.filter((c) => applies(c, plan.repo) && (plan.criteriaIds.includes(c.id) || (!covered.has(c.id) && (c.check === "machine" || !midway))));
 		if (criteria.length === 0 && !midway) criteria = contract.criteria.filter((c) => applies(c, plan.repo));
-		if (criteria.length === 0) criteria = [{ id: "goal", text: `结果符合目标：${plan.goal}`, check: "human", status: "pending", evidenceRefs: [] }];
+		if (criteria.length === 0) criteria = [{ id: "goal", text: goalCriterion(plan.goal), check: "human", filler: true, status: "pending", evidenceRefs: [] }];
+		// 拆出来的这一步自己就是高风险的：把需求里写明结果的那几条带上，都没有就由状态机拦下
+		if (missingCriterion({ ...parent.intent, goal: plan.goal }, criteria, parent.scope)) {
+			criteria = [...criteria, ...contract.criteria.filter((c) => applies(c, plan.repo) && !isFiller(c, parent.intent.goal) && !criteria.some((x) => x.id === c.id))];
+		}
 		const scope = parent.scope!;
 		core.store.append(ctx, child.id, [{
 			type: "contract.confirmed", inheritedFrom: parent.id, subtasks: [],
@@ -89,7 +96,7 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 				criteria: criteria.map((c) => ({ ...c, status: "pending", evidenceRefs: [] })),
 				constraints: contract.constraints,
 				budget: {
-					timeMin: share(contract.budget.timeMin), costUsd: share(contract.budget.costUsd),
+					timeMin: share(contract.budget.timeMin, parent.usage.activeMs / 60_000), costUsd: share(contract.budget.costUsd, parent.usage.costUsd),
 					// 打断额度不切份：所有子任务从父任务的同一份里扣
 					interrupts: contract.budget.interrupts,
 				},
@@ -116,10 +123,10 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 		const children = childrenOf(core, parent);
 		const live = children.filter((c) => c.state !== "cancelled");
 		if (live.length === 0) {
-			core.fail(tenantId, parentId, "全部子任务已取消");
+			core.fail(tenantId, parentId, "全部子任务已取消", "children");
 			return;
 		}
-		if (!live.every((c) => c.state === "in_review") || core.store.pendingDependencies(ctx, parent).length > 0) return;
+		if (!live.every((c) => c.state === "in_review") || holdForDependencies(core, parent)) return;
 
 		const state = core.state(tenantId, parentId);
 		const runId = core.newId("aggregate");

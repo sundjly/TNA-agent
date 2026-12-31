@@ -34,6 +34,15 @@ CREATE TABLE tna_task_idem (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, key 
 `,
 };
 
+/** 「球在谁手里」的口径改过（自检归 agent、等依赖归外部）：旧投影跟着改，重建比对才对得上 */
+const BALL_MIGRATION = {
+	id: "task-2-ball",
+	sql: `
+UPDATE tna_tasks SET data = json_set(data, '$.ball', 'agent') WHERE state = 'verifying';
+UPDATE tna_tasks SET data = json_set(data, '$.ball', 'external') WHERE state = 'waiting' AND json_extract(data, '$.waitingOn.kind') = 'dependency';
+`,
+};
+
 export interface EffectRecord {
 	taskId: string;
 	key: string;
@@ -95,7 +104,7 @@ export class TaskStore {
 	constructor(db: TnaDb, opts: { requireTwoPeople?: boolean } = {}) {
 		this.#db = db;
 		this.#requireTwoPeople = opts.requireTwoPeople ?? false;
-		db.migrate([MIGRATION]);
+		db.migrate([MIGRATION, BALL_MIGRATION]);
 		this.#notified = this.#maxGseq();
 	}
 
@@ -405,6 +414,10 @@ export class TaskStore {
 	effect(ctx: Ctx, taskId: string, key: string): EffectRecord | undefined {
 		const row = this.#db.get<EffectRow & Record<string, unknown>>("SELECT * FROM tna_task_effects WHERE tenant_id=? AND task_id=? AND key=?", ctx.tenantId, taskId, key);
 		return row && toEffect(row);
+	}
+
+	effectsOf(tenantId: string, taskId: string): EffectRecord[] {
+		return this.#db.all<EffectRow & Record<string, unknown>>("SELECT * FROM tna_task_effects WHERE tenant_id=? AND task_id=? ORDER BY at", tenantId, taskId).map(toEffect);
 	}
 
 	unsettledEffects(tenantId: string): EffectRecord[] {

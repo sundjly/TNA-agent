@@ -102,6 +102,10 @@ test("确认契约：--step 拆成一步接一步，--assign 改谁来做；写�
 	await confirm(["--autonomy", "L1", "--budget", '{"timeMin":7,"costUsd":2,"interrupts":3}', "--constraints", "不新增依赖"]);
 	await assert.rejects(confirm(["--budget", '{"costUsd":2}'], drafted), /三项要一起给，还缺 timeMin、interrupts.*"costUsd":2/);
 	assert.match(lines.join("\n"), /不新增依赖[^]*7 分钟，\$2\.00，最多打断 3 次；L1 每步都问/);
+	const more = await confirm(["--add", "旧数据没了", "--add", "新数据一条不少"]);
+	assert.deepEqual(more.criteria.map((c: any) => [c.id, c.text, c.check]), [["c1", "测试通过", "human"], [undefined, "旧数据没了", "human"], [undefined, "新数据一条不少", "human"]]);
+	assert.match(lines.at(-1)! + lines.join("\n"), /旧数据没了/);
+	await assert.rejects(confirm(["--add", "x", "--criteria", "[]"]), /不能一起用/);
 	await assert.rejects(confirm(["--assign", "nope=codex"], drafted), /子任务有 api、ui/);
 	await assert.rejects(confirm(["--step", "x"], drafted), /已经拆好了/);
 	await assert.rejects(confirm(["--step", "x", "--step", "y"], [], ["a", "b"]), /--subtasks/);

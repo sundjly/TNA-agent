@@ -97,7 +97,7 @@ const TABLE: { type: TaskEventType; from: TaskState[]; to: TaskState; actor: Act
 	{ type: "contract.confirmed", from: ["clarifying"], to: "ready", actor: alice, body: () => confirmed() },
 	{ type: "run.started", from: ["ready", "running", "changes_requested"], to: "running", actor: system, body: () => ({ ...started, runId: "r2" } as TaskEventBody) },
 	{ type: "decision.requested", from: ["running", "verifying", "waiting"], to: "waiting", actor: agent, body: (id) => ({ type: "decision.requested", request: request(id, { id: "d2" }) }) },
-	{ type: "waiting.entered", from: ["ready", "running"], to: "waiting", actor: system, body: () => ({ type: "waiting.entered", on: { kind: "dependency", reason: "等" } }) },
+	{ type: "waiting.entered", from: ["ready", "running", "changes_requested"], to: "waiting", actor: system, body: () => ({ type: "waiting.entered", on: { kind: "dependency", reason: "等" } }) },
 	{ type: "decision.resolved", from: ["waiting"], to: "waiting", actor: alice, body: () => ({ type: "decision.resolved", requestId: "d1", option: 1, by: alice, status: "resolved" }) },
 	{ type: "waiting.left", from: ["waiting"], to: "running", actor: system, body: () => ({ type: "waiting.left", to: "running", reason: "好了" }) },
 	{ type: "work.submitted", from: ["running"], to: "verifying", actor: agent, body: () => submitted },
@@ -470,6 +470,26 @@ test("applyEvent 不修改入参", () => {
 	assert.deepEqual(last, lastCopy);
 });
 
+test("逐条处理取消前做过的事：只改任务上那一份，列清单的那条事件和之前的版本都不动", () => {
+	const h = harness();
+	const id = inState(h, "cancelled");
+	const items = [{ id: "l1", what: "gh pr create", at: 1, certain: true, source: "agent" as const }];
+	const listed = h.add(id, system, { type: "leftovers.listed", items });
+	const settled = h.add(id, alice, { type: "leftover.settled", id: "l1", outcome: "undone" });
+	assert.equal(settled.leftovers![0]!.outcome, "undone");
+	assert.equal(listed.leftovers![0]!.outcome, undefined);
+
+	const events = h.store.events(as(alice), id);
+	const before = structuredClone(events);
+	let task: Task | undefined;
+	const versions = events.map((e) => (task = applyEvent(task, e)));
+	assert.deepEqual(events, before, "事件是唯一的真相，折叠时改了它，再重放就不是原来那份");
+	assert.equal(versions.at(-2)!.leftovers![0]!.outcome, undefined);
+	assert.deepEqual(versions.at(-1), settled);
+	versions.at(-2)!.leftovers![0]!.what = "改过";
+	assert.deepEqual(events, before, "拿到任务的人改了它，也碰不到事件");
+});
+
 test("性质：随机事件序列下 投影 = 重放 = at(版本)，被拒的尝试零写入", () => {
 	const h = harness();
 	let seed = 20261222;
@@ -578,4 +598,32 @@ test("兄弟依赖到 in_review 即就绪，否则聚合验收会死锁；非兄
 	submit(a);
 	assert.equal(submit(b).state, "in_review");
 	assert.throws(() => h.add(outsider, system, started), code("invalid_transition"));
+});
+
+test("球在谁手里：自检归 agent（人提交的也算），等依赖归外部，等决策与预算归人", () => {
+	const h = harness();
+	assert.equal(h.store.get(as(alice), inState(h, "verifying")).ball, "agent");
+	assert.equal(h.store.get(as(alice), inState(h, "waiting", "entered")).ball, "external");
+	assert.equal(h.store.get(as(alice), inState(h, "waiting")).ball, "human");
+	const mine = inState(h, "running");
+	h.add(mine, alice, { type: "task.taken_over", by: "alice" });
+	assert.equal(h.add(mine, alice, submitted).ball, "agent");
+});
+
+test("旧库：按以前的口径存着的球随迁移改过来，重建比对对得上，别的内容一个字节不变", () => {
+	const h = harness();
+	const checking = inState(h, "verifying");
+	const waiting = inState(h, "waiting", "entered");
+	const asked = inState(h, "waiting");
+	h.add(waiting, alice, { type: "comment.added", comment: { id: "c", at: 1, by: "alice", text: "引号\" 反斜杠\\ \u2028 😀 1.50", status: "open" } });
+	const rows = () => h.db.all<{ id: string; data: string }>("SELECT id, data FROM tna_tasks ORDER BY id");
+	const now = rows();
+	h.db.run("UPDATE tna_tasks SET data = replace(data, '\"ball\":\"agent\"', '\"ball\":\"system\"') WHERE id=?", checking);
+	h.db.run("UPDATE tna_tasks SET data = replace(data, '\"ball\":\"external\"', '\"ball\":\"system\"') WHERE id=?", waiting);
+	h.db.run("DELETE FROM tna_migrations WHERE id='task-2-ball'");
+	assert.deepEqual(h.store.rebuild("t1").mismatched.sort(), [checking, waiting].sort(), "旧口径确实对不上");
+	const store = new TaskStore(h.db);
+	assert.deepEqual(store.rebuild("t1"), { checked: 3, mismatched: [] });
+	assert.deepEqual(rows(), now);
+	assert.equal(store.get(as(alice), asked).ball, "human");
 });

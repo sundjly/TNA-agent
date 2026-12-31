@@ -113,6 +113,10 @@ function resultPanel(ctx, result) {
 	}
 	// 判断错了也不能丢：原话还在服务端，一步就能建成任务
 	if (result.action === "chat") actions.push(button(ctx, tr`仍然建任务`, newTask, { busyKey: "delegate" }));
+	if (result.reconfirm?.length) actions.push(button(ctx, tr`看这几条记忆`, () => {
+		ctx.setDraft("mem:status", "proposed");
+		ctx.go({ view: "memory" });
+	}));
 	if (result.canRecreate) actions.push(button(ctx, tr`另建新任务`, newTask, { busyKey: "delegate" }));
 	return h("div", { className: "delegate-result", role: "status" },
 		h("div", { className: "delegate-line" },

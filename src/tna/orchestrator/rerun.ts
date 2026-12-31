@@ -12,6 +12,9 @@ export function restartRun(core: Core, tenantId: string, taskId: string, reason:
 	core.update(tenantId, taskId, (s) => {
 		delete s.activeRun;
 		delete s.heldQuestion;
+		delete s.heldAsk;
+		// 停在验证半路上的：那份提交是旧上下文做的，答复之后不接着验
+		if (core.store.get(core.sys(tenantId), taskId).resumeTo) delete s.submission;
 		s.nextReason = reason;
 		// 重写报告块的提示词不带记忆，留着它等于没纠正
 		if (reason === "context_corrected") delete s.repair;

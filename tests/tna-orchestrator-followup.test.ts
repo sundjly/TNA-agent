@@ -317,12 +317,15 @@ test("createTna 带模型：起草、归属裁决、独立验证都走到，用�
 		assert.equal(task.state, "in_review", "验证器超了预算也不挡本次审阅");
 		assert.equal(task.verifier!.conclusion, "mixed");
 		assert.ok(Math.abs(task.usage.costUsd - 100.13) < 1e-9, String(task.usage.costUsd));
+		assert.ok(task.risk!.reasons.some((r) => r.startsWith("预算已经用超（费用）")), "用超了要写在卡上");
 
 		tie = first;
+		const asked = calls.filter((c) => c === "attr-model").length;
+		assert.ok(asked > 0);
 		const more = await h.app.postMessage(alice, { text: "结算页那个报错还有", project: "web" });
-		assert.equal(more.action, "attached");
-		assert.ok(calls.includes("attr-model"));
-		assert.ok(Math.abs(h.task(first).usage.costUsd - 100.15) < 1e-9);
+		assert.equal(more.action, "ask", "这个任务没有余额了：不再花钱让模型判断，直接问人");
+		assert.equal(calls.filter((c) => c === "attr-model").length, asked);
+		assert.ok(Math.abs(h.task(first).usage.costUsd - 100.13) < 1e-9);
 
 		const spent = h.task(first).usage.costUsd;
 		await h.app.stop();

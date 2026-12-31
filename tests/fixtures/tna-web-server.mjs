@@ -230,8 +230,17 @@ function seed(now) {
 
 	tasks.push(task("t-failed", {
 		title: "升级支付回调的签名算法", state: "failed", ball: "human", project: "pay",
-		failure: { reason: "沙箱里拉不到私有依赖 @corp/sign", at: now - 3 * HOUR },
+		failure: {
+			reason: "沙箱里拉不到私有依赖 @corp/sign", at: now - 3 * HOUR,
+			report: { tried: [{ text: "npm ci 退出码 1：@corp/sign 404", times: 2 }], runs: 2, costUsd: 0.42, activeMs: 540_000, next: ["看过原因再重试；重试时写一句要它注意什么，会带给 agent", "也可以重试之后自己接管，做完再交回来"] },
+		},
 		contract: contract([criterion("c1", "旧签名在过渡期内仍能通过", "pending")]),
+	}));
+	tasks.push(task("t-stopped", {
+		title: "清理旧的优惠券脚本", state: "cancelled", ball: "human", cancelReason: "先不做了",
+		contract: contract([criterion("c1", "脚本不再被引用", "pending", "human")]),
+		advice: { text: "- 先确认定时任务里没有引用\n- 再删脚本", at: now - 5 * HOUR, runId: "r-adv" },
+		leftovers: [{ id: "lo1", what: "git push origin tna/t-stopped", certain: true }, { id: "lo2", what: "curl -X POST https://hooks.example.com/notify", certain: false }],
 	}));
 	tasks.push(task("t-running", {
 		title: "整理账户注销的接口文档", state: "running", ball: "agent", currentRunId: "r-9",
@@ -437,7 +446,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	const hashOf = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 	function move(t, state, over = {}) {
-		Object.assign(t, { state, ball: state === "running" ? "agent" : state === "in_review" || state === "failed" || state === "clarifying" ? "human" : "system" }, over);
+		Object.assign(t, { state, ball: state === "running" || state === "verifying" ? "agent" : state === "in_review" || state === "failed" || state === "clarifying" ? "human" : "system" }, over);
 		t.enteredAt[state] ??= Date.now();
 		if (state !== "waiting") delete t.waitingOn;
 		if (state !== "in_review") delete t.reviewConfirmations;
@@ -618,6 +627,26 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		move(t, "running");
 		t.ownership.executor = `human:${actor}`;
 		return { type: "task.taken_over", by: actor };
+	});
+	simple("handback", ["running", "changes_requested"], (t, b) => {
+		t.ownership.executor = "agent:sonnet";
+		return { type: "ownership.changed", ownership: t.ownership, reason: b.note ?? "", back: true };
+	});
+	const STATES = [...ALIVE, "failed", "accepted", "cancelled"];
+	simple("watch", STATES, (t, b, actor) => {
+		t.ownership.watchers.push(b.who ?? actor);
+		return { type: "watcher.added", who: b.who ?? actor };
+	});
+	simple("unwatch", STATES, (t, b, actor) => {
+		t.ownership.watchers = t.ownership.watchers.filter((w) => w !== (b.who ?? actor));
+		return { type: "watcher.removed", who: b.who ?? actor };
+	});
+	route("POST", "/tasks/:id/leftovers/:leftover", ({ params: [id, leftover], body, actor }) => {
+		const t = get(id);
+		const l = t.leftovers.find((x) => x.id === leftover);
+		Object.assign(l, { outcome: body.outcome, by: actor, at: Date.now() });
+		emit(id, { type: "leftover.settled", id: leftover, outcome: body.outcome }, actor);
+		return { task: t };
 	});
 	simple("submit", ["running"], (t, b) => {
 		text(b.summary, "说明");

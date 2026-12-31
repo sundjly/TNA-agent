@@ -509,6 +509,43 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("失败报告、取消后逐条处理、关注、交还给 agent", async () => {
+		const s = await open({ hash: "#/task/t-failed" });
+		const { page, fx } = s;
+		const view = page.locator("#view");
+		await view.getByText("跑了 2 次，花了 $0.42").waitFor();
+		await view.getByText("看过原因再重试").waitFor();
+		await view.getByText("之前试过、没通过的").click();
+		await view.getByText("@corp/sign 404").waitFor();
+
+		await go(page, "#/task/t-stopped");
+		await view.getByText("先确认定时任务里没有引用").waitFor();
+		await view.getByText("说不清做没做成").waitFor();
+		await view.getByRole("button", { name: "已经收拾了：git push origin tna/t-stopped" }).click();
+		await until(() => writes(fx, "/leftovers/lo1").length === 1, "处理一条");
+		assert.deepEqual(writes(fx, "/leftovers/lo1")[0].body, { outcome: "undone" });
+		await view.getByText(/已经收拾了（lin/).waitFor();
+
+		await go(page, "#/task/t-running");
+		await view.getByRole("button", { name: "请人关注" }).click();
+		await view.locator('[data-key="task:t-running:watch:who"]').fill("mei");
+		await view.getByRole("button", { name: "确定请人关注" }).click();
+		await until(() => writes(fx, "/watch").length === 1, "请人关注");
+		await view.getByRole("button", { name: "mei 不再关注" }).click();
+		await until(() => writes(fx, "/unwatch").length === 1, "不再关注");
+		assert.deepEqual([writes(fx, "/watch")[0].body, writes(fx, "/unwatch")[0].body], [{ who: "mei" }, { who: "mei" }]);
+
+		await view.getByRole("button", { name: "接管", exact: true }).click();
+		await view.locator('[data-key="task:t-running:handback"]').click();
+		await view.locator('[data-key="task:t-running:handback:note"]').fill("还差示例");
+		await view.getByRole("button", { name: "确定交还给 Agent" }).click();
+		await until(() => writes(fx, "/handback").length === 1, "交还");
+		assert.deepEqual(writes(fx, "/handback")[0].body, { note: "还差示例" });
+		await view.getByRole("button", { name: "接管", exact: true }).waitFor();
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("手机：无横向滚动、点按区域足够大、决策与 R3 审阅可完成", async () => {
 		const s = await open({ viewport: { width: 390, height: 844 } });
 		const { page, fx } = s;

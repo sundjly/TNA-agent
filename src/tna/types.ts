@@ -60,6 +60,8 @@ export interface Criterion {
 	command?: string;
 	/** 仅需求聚合：限定到某个仓库 */
 	repo?: string;
+	/** 系统补的，没人针对这件事写过。高风险任务只有这种时不能开工 */
+	filler?: true;
 	status: "pending" | "pass" | "fail" | "needs_judgment";
 	evidenceRefs: string[];
 }
@@ -156,6 +158,22 @@ export interface WaitUntil {
 	at?: number;
 	task?: string;
 	pr?: { repo: string; number: number; event: "merged" | "checks" };
+}
+
+/** 取消时已经做过、碰到工作区以外的一件事。系统不撤销，人逐条说怎么处理了 */
+export interface Leftover {
+	id: string;
+	what: string;
+	/** false：取消时说不清做没做成 */
+	certain: boolean;
+	/** ledger：TNA 自己做的；agent：agent 执行的命令 */
+	source: "ledger" | "agent";
+	runId?: string;
+	/** undone：人已经收拾了；kept：留着 */
+	outcome?: "undone" | "kept";
+	by?: string;
+	at?: number;
+	note?: string;
 }
 
 export interface CheckpointRef {
@@ -422,6 +440,16 @@ export interface Usage {
 	activeMs: number;
 }
 
+/** 失败时交给人的：试过什么、花了多少、接下来怎么办。原因在 failure.reason */
+export interface FailureReport {
+	/** 这之前没通过的做法，同一种只列一次 */
+	tried: { text: string; times: number }[];
+	runs: number;
+	costUsd: number;
+	activeMs: number;
+	next: string[];
+}
+
 export interface Task {
 	tenantId: string;
 	id: string;
@@ -439,6 +467,14 @@ export interface Task {
 	state: TaskState;
 	ball: BallHolder;
 	waitingOn?: WaitingOn;
+	/** 从验证途中停下来等人的：答复之后回去接着验 */
+	resumeTo?: "verifying";
+	/** 取消时已经做过的对外动作，逐条处理 */
+	leftovers?: Leftover[];
+	/** L0 的只读运行；它的结果只能是建议 */
+	adviceRunId?: string;
+	/** 自主等级 L0 时 agent 给的建议 */
+	advice?: { runId: string; text: string; at: number };
 	plan: PlanStep[];
 	checkpoints: CheckpointRef[];
 	/** 上下文清单 id，每次运行一份 */
@@ -477,7 +513,7 @@ export interface Task {
 	escapedDefects: number;
 	/** 本次运行开始后又重新提交过的上游任务标题：当前结果基于它们的旧版 */
 	staleUpstream?: string[];
-	failure?: { reason: string; at: number };
+	failure?: { reason: string; at: number; report?: FailureReport };
 	cancelReason?: string;
 	/** 因为练习剧本做不了而结束：界面据此引导去用真的 agent */
 	practiceOnly?: boolean;
@@ -511,14 +547,16 @@ export type TaskEventBody =
 	| { type: "task.created"; kind: Task["kind"]; taskType: string; project: string; title: string; intent: Task["intent"]; ownership: Ownership; parent?: string; dependsOn?: string[] }
 	| { type: "contract.drafted"; draft: ContractDraft }
 	| { type: "contract.confirmed"; contract: Contract; scope: Scope; size?: RequirementSize; subtasks: SubtaskPlan[]; inheritedFrom?: string; tookMs?: number; /** 没有人确认：按负责人在模板上开的规则自动确认 */ auto?: AutoConfirm }
-	| { type: "run.started"; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "checks_weak" | "context_corrected" | "upstream_changed" | "recovered" | "resumed" }
+	/** L0 的只读运行交上来的建议：只给人看，不会当成结果提交 */
+	| { type: "advice.given"; runId: string; text: string }
+	| { type: "run.started"; advice?: true; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "checks_weak" | "context_corrected" | "upstream_changed" | "recovered" | "resumed" }
 	| { type: "plan.updated"; plan: PlanStep[] }
 	| { type: "checkpoint.saved"; checkpoint: CheckpointRef }
 	| { type: "decision.recorded"; decision: Decision }
 	| { type: "decision.requested"; request: DecisionRequest }
 	| { type: "decision.resolved"; requestId: string; option: number; by: Actor; note?: string; status: "resolved" | "expired" | "withdrawn" }
 	| { type: "waiting.entered"; on: WaitingOn }
-	| { type: "waiting.left"; to: "ready" | "running"; reason: string }
+	| { type: "waiting.left"; to: "ready" | "running" | "verifying"; reason: string }
 	| { type: "usage.recorded"; usage: Usage; runId?: string }
 	| { type: "budget.extended"; budget: Budget }
 	| { type: "artifact.attached"; artifact: ArtifactRef }
@@ -544,19 +582,25 @@ export type TaskEventBody =
 	/** unviewed：接受时服务端没有观察到任何查看时间 */
 	| { type: "task.accepted"; policyId?: string; confirmations: string[]; unviewed?: boolean }
 	| { type: "task.taken_over"; by: string }
-	| { type: "task.failed"; reason: string }
+	| { type: "task.failed"; reason: string; report?: FailureReport }
 	| { type: "task.retried"; reason: string }
 	| { type: "task.cancelled"; reason: string; practiceOnly?: boolean }
 	| { type: "autonomy.changed"; level: AutonomyLevel; reason: string }
 	/** 下一次运行起换成这个 agent；工作区不变 */
 	| { type: "executor.changed"; executor: ExecutorChoice; reason: string }
-	| { type: "ownership.changed"; ownership: Ownership; reason: string }
+	/** 关注：不用他做什么，任务走到要紧的一步时告诉他 */
+	| { type: "watcher.added"; who: string }
+	| { type: "watcher.removed"; who: string }
+	/** back：接管的人交还给 agent */
+	| { type: "ownership.changed"; ownership: Ownership; reason: string; back?: true }
 	| { type: "relation.added"; relation: "child" | "dependsOn" | "related" | "duplicateOf" | "rival"; taskId: string }
 	| { type: "relation.removed"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
 	/** 契约确认前人对目标与背景的修订 */
 	| { type: "intent.revised"; goal: string; background?: string; title?: string }
 	| { type: "utterance.attached"; utteranceId: string }
 	| { type: "utterance.detached"; utteranceId: string }
+	| { type: "leftovers.listed"; items: Leftover[] }
+	| { type: "leftover.settled"; id: string; outcome: "undone" | "kept"; note?: string }
 	| { type: "effect.intended"; effect: EffectIntent }
 	| { type: "effect.settled"; key: string; outcome: "done" | "failed" | "not_executed"; result?: string }
 	| { type: "delivery.recorded"; delivery: Delivery }

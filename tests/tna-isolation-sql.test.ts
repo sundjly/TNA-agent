@@ -51,6 +51,7 @@ const EXEMPT: Readonly<Record<string, string | { why: string; needs: string }>> 
 	"src/tna/orchestrator/calibration.ts：SELECT * FROM tna_calibration_settings WHERE every_days>0": "后台取到期的校准设置",
 	"src/tna/orchestrator/calibration.ts：SELECT * FROM tna_calibrations WHERE status='open' AND subject=?": "后台取还没做的校准题",
 	"src/tna/task/store.ts：SELECT * FROM tna_task_events WHERE gseq>? ORDER BY gseq": "进程内的事件分发；对外的事件流另有按租户和可见项目的过滤，由 tests/tna-isolation-api.test.ts 盯着",
+	"src/tna/task/store.ts：UPDATE tna_tasks SET data = json_set(data, '$.ball'": "升级时把各租户旧投影里的「球在谁手里」按新口径改过来，不读内容、不挪行",
 	"src/tna/task/store.ts：SELECT DISTINCT tenant_id FROM tna_tasks": "调度器启动时列出有任务的租户，不出接口",
 	"src/tna/trace/store.ts：UPDATE tna_spans SET status='lost'": "启动时把上个进程没收尾的一次性标掉，不读内容",
 	"src/tna/memory/store.ts：SELECT entry FROM memory_current c WHERE status IN ('active','proposed') AND NOT EXISTS": "启动时给旧数据补索引，写回各自的租户",

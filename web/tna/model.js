@@ -444,6 +444,11 @@ const EVENTS = {
 	"contract.confirmed": (b) => (b.auto ? tr`按 ${b.auto.setBy} 的设置自动确认契约（来源 ${b.auto.source}），${b.contract.criteria.length} 条验收标准` : tr`确认契约，${b.contract.criteria.length} 条验收标准`),
 	"run.started": (b) => tr`开始运行（${pick(RUN_REASON, b.reason)}）`,
 	"plan.updated": (b) => tr`更新计划，共 ${b.plan.length} 步`,
+	"leftovers.listed": (b) => tr`取消前已经做了 ${b.items.length} 件碰到外面的事，没有自动撤销`,
+	"leftover.settled": (b) => (b.outcome === "undone" ? tr`收拾了取消前做的一件事` : tr`取消前做的一件事留着不动`),
+	"watcher.added": (b) => tr`${b.who} 开始关注`,
+	"watcher.removed": (b) => tr`${b.who} 不再关注`,
+	"advice.given": () => tr`给出建议，没有动手`,
 	"checkpoint.saved": (b) => tr`保存进度：${b.checkpoint.summary}`,
 	"decision.recorded": (b) => tr`记录取舍：${b.decision.question} → ${b.decision.choice}`,
 	"decision.requested": (b) => tr`请求决定：${b.request.question}`,
@@ -476,7 +481,7 @@ const EVENTS = {
 	"task.cancelled": (b) => tr`取消：${b.practiceOnly ? tr`练习里只会做示例任务` : b.reason === "rejected" ? tr`审阅时拒绝` : b.reason}`,
 	"executor.changed": (b) => tr`改由 ${[b.executor.agent, b.executor.model].filter(Boolean).join("/")} 执行：${b.reason}`,
 	"autonomy.changed": (b) => tr`自主等级改为 ${b.level}：${b.reason}`,
-	"ownership.changed": (b) => tr`移交：${b.reason}`,
+	"ownership.changed": (b) => (b.back ? (b.reason ? tr`交还给 Agent：${b.reason}` : tr`交还给 Agent`) : tr`移交：${b.reason}`),
 	"relation.added": (b) => (b.relation === "rival" ? tr`另一个 agent 按同一份契约也做一份` : tr`添加了关联任务`),
 	"relation.removed": () => tr`移除了关联任务`,
 	"utterance.attached": () => tr`归入一条新消息`,
@@ -589,7 +594,7 @@ export function sidebarGroups(tasks, items, project = "") {
 	return {
 		needs: [...asked.values()].filter(mine).map((item) => ({ id: item.taskId || item.id, title: byId.get(item.taskId)?.title ?? item.title, project: item.project, status: askLabel(item), route: inboxRoute(item) })),
 		working: rest.filter((t) => !SETTLED.includes(t.state)).map((t) => ({
-			id: t.id, title: t.title, project: t.project, status: stateLabel(t.state), moving: t.ball === "agent" || t.ball === "system", route: { view: "task", id: t.id },
+			id: t.id, title: t.title, project: t.project, status: t.state === "waiting" && t.ball === "external" ? tr`等外部` : stateLabel(t.state), moving: t.ball === "agent" || t.ball === "system", route: { view: "task", id: t.id },
 		})),
 		settled: rest.filter((t) => SETTLED.includes(t.state)).map((t) => ({
 			id: t.id, title: t.title, project: t.project, status: stateLabel(t.state), at: t.updatedAt, route: { view: "task", id: t.id },

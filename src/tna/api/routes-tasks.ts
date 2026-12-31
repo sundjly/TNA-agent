@@ -247,6 +247,9 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		command("retry", REASON, (r, id) => app.retry(r.ctx, id, r.body.reason)),
 		command("takeover", undefined, (r, id) => app.takeOver(r.ctx, id)),
 		command("submit", obj({ summary: TEXT }), (r, id) => app.submitManual(r.ctx, id, r.body.summary)),
+		command("watch", obj({ who: opt(ID) }), (r, id) => app.setWatcher(r.ctx, id, r.body.who, true)),
+		command("unwatch", obj({ who: opt(ID) }), (r, id) => app.setWatcher(r.ctx, id, r.body.who, false)),
+		command("handback", obj({ note: opt(str(4000, 0)) }), (r, id) => app.handBack(r.ctx, id, r.body.note ?? "")),
 		command("handoff", obj({ to: ID, note: str(4000, 0) }), (r, id) => app.handoff(r.ctx, id, r.body.to, r.body.note)),
 		command("autonomy", obj({ level: oneOf(AUTONOMY), reason: TEXT }), (r, id) => app.setAutonomy(r.ctx, id, r.body.level, r.body.reason)),
 		command("executor", obj({ executor: EXECUTOR, reason: TEXT }), (r, id) => app.setExecutor(r.ctx, id, r.body.executor, r.body.reason)),
@@ -292,6 +295,9 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			// 父任务卡上的意见可能出自子任务：和看卡片一样，有看不见的就不让动
 			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
 			return onTask(r, (id) => app.dismissFinding(r.ctx, id, r.body));
+		}),
+		route("POST", "/tasks/:id/leftovers/:leftoverId", { body: obj({ outcome: oneOf(["undone", "kept"]), note: opt(str(4000, 0)) }) }, (r) => {
+			return onTask(r, (id) => app.settleLeftover(r.ctx, id, r.params.leftoverId!, r.body.outcome, r.body.note ?? ""));
 		}),
 		route("POST", "/tasks/:id/steps/:stepId/flag", {}, (r) => {
 			const task = r.view.task(r.params.id!);

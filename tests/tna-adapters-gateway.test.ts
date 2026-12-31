@@ -243,6 +243,7 @@ describe("GatewayExecutor 对真实网关", { concurrency: false }, () => {
 			approvalTimeoutMs: 20_000, stallTimeoutMs: 20_000, remotes: { gateway: rig.executor() },
 		});
 		try {
+			assert.deepEqual([executor.readsOnly("gateway"), executor.readsOnly("pi"), executor.readsOnly(undefined)], [false, true, true], "网关不认只读，不能拿去只出建议");
 			const both = { sessionRef: "s-relay", taskId: "task-relay", approvers: ["alice"] };
 			const first = collect({ onApproval: (a) => void gated.resolveApproval(a.approvalId, true, "alice") });
 			const gated = executor.start(spec("relay1", "CASE-APPROVAL", { ...both, agent: "gateway" }), first.hooks);

@@ -2,13 +2,13 @@
 import { TnaError } from "../db.ts";
 import type { BudgetDimension } from "../task/service.ts";
 import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
-import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, writableRepos } from "./context.ts";
+import { type ActiveRun, ADVICE_WAIT, approversOf, clip, type Core, type Driver, driverKey, errorText, type HeldAsk, type OrchState, writableRepos } from "./context.ts";
 import { allowed, askingFor, commandAsked, followStep, recordCommand, released } from "./command-log.ts";
 import { anchorText, captureOptions } from "./evidence.ts";
 import { declareWait } from "./wait.ts";
 import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./journal.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
-import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
+import { buildAdvicePrompt, buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport, type ReportResult } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
 import { grantStep, stepFilter } from "./triage.ts";
@@ -130,7 +130,7 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 	const approved = task.plan.length > 0 && planApproved(task) ? task.plan.map((p) => `- ${p.text}`).join("\n") : "";
 	const build = (history: string): string => {
 		const all = history ? { ...input, history } : input;
-		return purpose === "plan" ? buildPlanPrompt(all) : buildRunPrompt({ ...all, reason, ...(approved ? { approvedPlan: approved } : {}) });
+		return purpose === "advise" ? buildAdvicePrompt(all) : purpose === "plan" ? buildPlanPrompt(all) : buildRunPrompt({ ...all, reason, ...(approved ? { approvedPlan: approved } : {}) });
 	};
 	if (task.runs === 0 && !state.replayHistory) return build("");
 	return withHistory(core, task, state.replayHistory === true, build);
@@ -197,8 +197,9 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const repo = repoOf(core, task);
 		const runId = core.newId("run");
 		// 降了自主等级后，执行运行的格式修复也作废：先出计划
-		const repair = state.repair && (state.repair.purpose === "plan" || !needsPlan(core, task)) ? state.repair : undefined;
-		const purpose = repair?.purpose ?? (needsPlan(core, task) ? "plan" : "work");
+		const advise = task.contract?.autonomy === "L0";
+		const repair = state.repair && (advise ? state.repair.purpose === "advise" : state.repair.purpose === "plan" || (state.repair.purpose === "work" && !needsPlan(core, task))) ? state.repair : undefined;
+		const purpose = repair?.purpose ?? (advise ? "advise" : needsPlan(core, task) ? "plan" : "work");
 		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
 		const executor = core.executorOf(task, purpose);
 		const compiling = core.trace.begin(task, { kind: "context", name: "编译上下文", runId });
@@ -208,7 +209,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const answers = repair ? [] : unconsumedAnswers(task, state);
 		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers, base);
 		const agent = core.agent(task).actor;
-		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: executor.label, reason });
+		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: executor.label, reason, ...(advise ? { advice: true } : {}) });
 		const exceeded = spendExceeded(core, started);
 		if (exceeded.length > 0) {
 			core.tasks.enterBudgetWait(core.sys(tenantId), id, exceeded);
@@ -257,7 +258,7 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 			...(run.base === undefined ? {} : { base: run.base }),
 			...(run.purpose === "work" ? { ran: ranOutside(journal(core, tenantId, taskId)) } : {}),
 			...(run.freshSession ? { freshConversation: true as const } : {}),
-			readOnly: run.purpose === "plan", stepApproval: task.contract?.autonomy === "L1",
+			readOnly: run.purpose !== "work", stepApproval: task.contract?.autonomy === "L1",
 			...(task.contract ? { maxCostUsd: Math.max(0, task.contract.budget.costUsd - task.usage.costUsd) } : {}),
 		};
 		driver.clock = { base: task.usage.activeMs, ms: 0, at: core.now(), charged: 0 };
@@ -267,7 +268,7 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 			handle = core.settings.executor.start(spec, hooksFor(core, driver, trace));
 		} catch (err) {
 			trace.fail(errorText(err));
-			core.fail(tenantId, taskId, `执行端无法启动：${errorText(err)}`);
+			core.fail(tenantId, taskId, `执行端无法启动：${errorText(err)}`, "start");
 			return;
 		}
 		driver.handle = handle;
@@ -334,15 +335,27 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 	};
 }
 
-function stopForBudget(core: Core, driver: Driver, exceeded: BudgetDimension[]): void {
+function stopForBudget(core: Core, driver: Driver, exceeded: BudgetDimension[], pending = ""): void {
 	const { tenantId, taskId } = driver;
 	core.withdrawApprovals(tenantId, taskId);
-	core.tasks.enterBudgetWait(core.sys(tenantId), taskId, exceeded);
+	core.tasks.enterBudgetWait(core.sys(tenantId), taskId, exceeded, pending);
 	core.update(tenantId, taskId, (s) => {
 		delete s.activeRun;
 		s.nextReason = "resumed";
 	});
 	core.settings.db.afterCommit(() => core.abort(tenantId, taskId));
+}
+
+/** 在跑的运行花超了就停下；没有在跑的不用管，开跑前和验证的每一批之前自会查 */
+export function enforceBudget(core: Core, tenantId: string, taskId: string): void {
+	const driver = core.drivers.get(driverKey(tenantId, taskId));
+	if (!driver) return;
+	core.tx(() => {
+		const task = current(core, driver);
+		if (!task || core.state(tenantId, taskId).activeRun?.runId !== driver.runId) return;
+		const exceeded = spendExceeded(core, task);
+		if (exceeded.length > 0) stopForBudget(core, driver, exceeded);
+	});
 }
 
 /** 执行端只在有用量时才报时长：agent 不出声也要能超时。口径同执行端，等人批复的时间不算 */
@@ -407,8 +420,22 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 			db.run("UPDATE tna_orch_approvals SET delivered=0 WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", tenantId, taskId, runId, approval.approvalId);
 			return true;
 		}
+		const task = core.store.get(core.sys(tenantId), taskId);
+		const asked = commandAsked(approval);
+		const { exceeded } = core.tasks.checkBudget(task);
+		if (exceeded.length > 0) {
+			// 执行端没收到放行就不执行：记成问过、没让，再停
+			if (approval.callId !== undefined && asked) askingFor(core, driver, approval.callId, asked);
+			holdStep(core, driver, task, exceeded, clip(approval.summary, 300));
+			return true;
+		}
+		// 只出建议时没有哪一步该放行：不问人，直接拒绝
+		if (core.state(tenantId, taskId).activeRun?.purpose === "advise") {
+			queueMicrotask(() => void driver.handle?.resolveApproval(approval.approvalId, false, "tna").catch(() => {}));
+			return true;
+		}
 		const requestId = core.newId("approval");
-		core.append(tenantId, core.agent(core.store.get(core.sys(tenantId), taskId)).actor, taskId, {
+		core.append(tenantId, core.agent(task).actor, taskId, {
 			type: "decision.requested",
 			request: {
 				id: requestId, taskId, runId, kind: "step_approval", executorApprovalId: approval.approvalId,
@@ -420,7 +447,6 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 				createdAt: core.now(), status: "open",
 			},
 		});
-		const asked = commandAsked(approval);
 		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered, operation, grant_key, command, sent) VALUES (?,?,?,?,?,0,?,?,?,0)", tenantId, taskId, runId, approval.approvalId, requestId, clip(approval.summary, 300), approval.grantKey ?? null, asked);
 		if (approval.callId !== undefined && asked) askingFor(core, driver, approval.callId, asked);
 		return false;
@@ -428,6 +454,18 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 	if (!known) driver.parked = true;
 	// 回调里可能还没拿到句柄
 	else queueMicrotask(() => deliverApprovals(core, driver));
+}
+
+/** 打断额度用完，却有一步要人批：既不能放行也不能当没人理，停下整次运行，追加之后由 agent 重新请求 */
+function holdStep(core: Core, driver: Driver, task: Task, exceeded: BudgetDimension[], summary: string): void {
+	const { tenantId, taskId, runId } = driver;
+	const open = task.decisionRequests.filter((r) => r.status === "open" && r.kind === "step_approval").flatMap((r) =>
+		core.settings.db.all<{ operation: string }>("SELECT operation FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND request_id=?", tenantId, taskId, runId, r.id));
+	const steps = [...new Set([...open.map((o) => o.operation), summary])].join("；");
+	stopForBudget(core, driver, exceeded, `agent 停在要你批准的一步上，没有执行：${steps}`);
+	core.update(tenantId, taskId, (s) => {
+		s.feedback = [s.feedback, `上一轮停在要人批准的一步，没有执行：${steps}。还需要做就再试一次，会重新请求批准；不需要就跳过。`].filter(Boolean).join("\n");
+	});
 }
 
 /** 把已经结束的审批决策送回执行端；送达状态决定这个运行是否重新占槽 */
@@ -497,7 +535,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	}
 	if ((outcome.kind === "failed" || outcome.kind === "lost") && outcome.sessionGone) {
 		core.update(tenantId, taskId, (s) => { s.sessionGone = true; });
-		core.fail(tenantId, taskId, `会话或工作区无法恢复（${outcome.reason}）。重试会换一个全新的工作区从头做，之前的改动已经丢失`);
+		core.fail(tenantId, taskId, `会话或工作区无法恢复（${outcome.reason}）。重试会换一个全新的工作区从头做，之前的改动已经丢失`, "workspace");
 		return;
 	}
 	if (outcome.kind === "lost") {
@@ -506,7 +544,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			s.nextReason = "recovered";
 			delete s.activeRun;
 		});
-		if (state.lost > MAX_LOST_RUNS) core.fail(tenantId, taskId, `连续接不回运行：${outcome.reason}`);
+		if (state.lost > MAX_LOST_RUNS) core.fail(tenantId, taskId, `连续接不回运行：${outcome.reason}`, "start");
 		return;
 	}
 	if (outcome.kind === "failed" && OVERFLOW.test(outcome.reason) && !outcome.reason.includes("dlp_block") && !core.state(tenantId, taskId).overflowed && !core.executorOf(task).remote) {
@@ -531,7 +569,9 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	if (!current(core, driver)) return;
 	const state = core.state(tenantId, taskId);
 	const run = state.activeRun!;
-	const parsed = needWaysOut(parseReport(outcome.finalText), core.settings.practice === true);
+	const answer = parseReport(outcome.finalText);
+	// 只出建议的运行不用给出路：做不下去的理由本身就是要交给人的
+	const parsed = run.purpose === "advise" ? answer : needWaysOut(answer, core.settings.practice === true);
 	if (!parsed.ok && state.formatRepairs < core.settings.maxFormatRepairs) {
 		core.update(tenantId, taskId, (s) => {
 			s.formatRepairs++;
@@ -583,6 +623,10 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮
 		if (report.status === "done" && !sameMessages(core, fresh, run.messageIds)) core.update(tenantId, taskId, (s) => { s.nextReason = "changes"; });
 		else if (report.status === "done" && late) core.update(tenantId, taskId, (s) => { s.nextReason = "context_corrected"; });
+		else if (run.purpose === "advise" && !report.practiceOnly) {
+			core.append(tenantId, agent, taskId, { type: "advice.given", runId: run.runId, text: adviceText(report) });
+			core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "waiting.entered", on: { kind: "human", reason: ADVICE_WAIT } });
+		}
 		else if (report.status === "decision") askDecision(core, fresh, run, decision!);
 		else if (report.status === "blocked" && report.wait) enterWait(core, fresh, run, report.summary, report.wait);
 		// 练习剧本之外的活没有人能「处理」：直接结束，不占着人的收件箱
@@ -592,6 +636,16 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		else if (Object.values(openOperations(core, fresh)).some((l) => l.length > 0)) askSkipped(core, fresh, run, report, diff, !parsed.ok);
 		else submit(core, fresh, run, report, diff, !parsed.ok);
 	});
+}
+
+/** 建议里没有「等人回答」这一说：想问的、做不下去的理由一并写给人看 */
+function adviceText(report: AgentReport): string {
+	const d = report.decision;
+	return clip([
+		report.summary,
+		...(d ? [`要你决定：${d.question}`, ...d.options.map((o) => `- ${o.label}: ${o.consequence}`)] : []),
+		...(report.uncertainties?.length ? ["拿不准的：", ...report.uncertainties.map((u) => `- ${u}`)] : []),
+	].filter(Boolean).join("\n"), 8000);
 }
 
 /** M3 归因与候选记忆。记忆写不进去（门控拒绝等）不能连累任务结果 */
@@ -618,11 +672,23 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 	}
 }
 
-function ask(core: Core, task: Task, run: Pick<ActiveRun, "runId">, request: Pick<DecisionRequest, "kind" | "question" | "options" | "recommended" | "timeout">, prefix: string): void {
+/** 所有要打断人的提问都从这里出去：额度用完就先扣着，问要不要追加 */
+function ask(core: Core, task: Task, run: Pick<ActiveRun, "runId">, request: HeldAsk["request"], prefix: string): void {
+	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
+	if (exceeded.length > 0) {
+		core.update(task.tenantId, task.id, (s) => { s.heldAsk = { runId: run.runId, prefix, request }; });
+		core.tasks.enterBudgetWait(core.sys(task.tenantId), task.id, exceeded, `追加后接着问你：${clip(request.question, 300)}`);
+		return;
+	}
 	core.append(task.tenantId, core.agent(task).actor, task.id, {
 		type: "decision.requested",
 		request: { ...request, id: core.newId(prefix), taskId: task.id, runId: run.runId, createdAt: core.now(), status: "open" },
 	});
+}
+
+/** 追加预算之后：把扣着的问题原样问出去 */
+export function askHeld(core: Core, task: Task, held: HeldAsk): void {
+	ask(core, task, { runId: held.runId }, held.request, held.prefix);
 }
 
 /** 有外部效果、又不知道做没做的命令：让人定，不能闷头重来 */

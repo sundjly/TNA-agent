@@ -6,7 +6,7 @@ import { button, copyable, field, heading, input, lazyBlock, riskChip, section, 
 import { decisionPanel } from "./decision.js";
 import { practiceCard } from "./practice.js";
 import { originSection, pullsSection, releasePanel } from "./release.js";
-import { holding, takeoverPanel } from "./takeover.js";
+import { canHandBack, holding, takeoverPanel } from "./takeover.js";
 
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 const BALL = labels({ agent: "Agent 在做", human: "等人处理", system: "系统处理中", external: "等外部" });
@@ -60,6 +60,7 @@ function actions(ctx, task) {
 	const list = [
 		task.state === "failed" && formAction(ctx, task, "retry", tr`重试`, [["reason", tr`重试原因`]], (v) => post("retry", v)),
 		holding(ctx, task) && formAction(ctx, task, "submit", tr`提交结果`, [["summary", tr`做了什么`]], (v) => post("submit", v)),
+		canHandBack(ctx, task) && formAction(ctx, task, "handback", tr`交还给 Agent`, [["note", tr`做到哪了、接下来要做什么`]], (v) => post("handback", v)),
 		open && formAction(ctx, task, "handoff", tr`移交`, [["to", tr`交给谁`], ["note", tr`交接说明`]], (v) => post("handoff", v)),
 		!ENDED.includes(task.state) && !task.relations.parent && task.relations.children.length === 0
 			&& formAction(ctx, task, "merge", tr`并入另一个任务`, [["into", tr`并入哪个任务`, (k) => mergeTargets(ctx, task, k)]], (v) => post("merge", v)),
@@ -84,6 +85,46 @@ function actions(ctx, task) {
 			task.manifests.length > 0 && button(ctx, tr`上下文清单`, () => ctx.go({ view: "context", id: task.manifests.at(-1), task: task.id })),
 			list.map((a) => a.toggle)),
 		list.map((a) => a.form));
+}
+
+/** 不用他做什么，任务走到要紧的一步时告诉他 */
+function watchSection(ctx, task) {
+	const me = ctx.me.actor;
+	const { watchers, delegator, reviewers } = task.ownership;
+	const send = (action, who) => ctx.act(`task:${task.id}`, async () => {
+		await ctx.api.write(path(task.id, action), who ? { who } : {});
+		await ctx.reload();
+	});
+	const mine = delegator === me || reviewers.includes(me);
+	const canAdd = mine || ctx.project(task.project)?.isOwner === true;
+	const add = canAdd && formAction(ctx, task, "watch", tr`请人关注`, [["who", tr`谁（同项目的成员）`]], (v) => ctx.api.write(path(task.id, "watch"), v));
+	return section(tr`关注`,
+		h("p", { className: "hint" }, watchers.length ? tr`停下等人、待审阅、失败、验收或取消时会通知他们。` : tr`还没有人关注。`),
+		watchers.length > 0 && h("ul", { className: "plain" }, watchers.map((w) => h("li", null, w, " ",
+			(w === me || canAdd) && button(ctx, tr`不再关注`, () => send("unwatch", w), { kind: "link", busyKey: `task:${task.id}`, key: `unwatch:${w}`, ariaLabel: tr`${w} 不再关注` })))),
+		h("div", { className: "row" },
+			!mine && !watchers.includes(me) && button(ctx, tr`关注这个任务`, () => send("watch"), { busyKey: `task:${task.id}`, key: "watch:me" }),
+			add && add.toggle),
+		add && add.form);
+}
+
+/** 取消时已经做过的对外动作：系统不撤销，人逐条说怎么处理了 */
+function leftoverPanel(ctx, task) {
+	if (!task.leftovers) return null;
+	const settle = (l, outcome) => ctx.act(`task:${task.id}`, async () => {
+		await ctx.api.write(path(task.id, `leftovers/${encodeURIComponent(l.id)}`), { outcome });
+		await ctx.reload();
+	});
+	return section(tr`取消前已经做了的`,
+		h("p", { className: "hint" }, tr`这些碰到了工作区以外，取消不会撤销它们。逐条看一下，处理完点一下。`),
+		h("ul", { className: "plain leftovers" }, task.leftovers.map((l) => h("li", null,
+			h("code", null, l.what), " ",
+			!l.certain && h("span", { className: "hint" }, tr`说不清做没做成`),
+			l.outcome
+				? h("span", { className: "hint" }, tr`${l.outcome === "undone" ? tr`已经收拾了` : tr`留着`}（${l.by}，${formatTime(l.at)}）${l.note ?? ""}`)
+				: h("div", { className: "row" },
+					button(ctx, tr`已经收拾了`, () => settle(l, "undone"), { busyKey: `task:${task.id}`, key: `leftover:${l.id}:undone`, ariaLabel: tr`已经收拾了：${l.what}` }),
+					button(ctx, tr`留着不动`, () => settle(l, "kept"), { busyKey: `task:${task.id}`, key: `leftover:${l.id}:kept`, ariaLabel: tr`留着不动：${l.what}` }))))));
 }
 
 function spotCheck(ctx, task) {
@@ -218,10 +259,22 @@ function liveList(ctx, task, title, spans) {
 		h("ol", null, steps.map(row))));
 }
 
+/** 失败报告：为什么、试过什么、花了多少、接下来怎么办 */
+function failurePanel(ctx, { id, failure: { reason, report } }) {
+	const key = `task:${id}:tried`;
+	const why = h("p", { className: "notice bad" }, tr`失败原因：${ts(reason)}`);
+	if (!report) return why;
+	return h("div", null, why,
+		h("ul", { className: "plain" }, report.next.map((n) => h("li", null, ts(n)))),
+		h("p", { className: "hint" }, tr`跑了 ${report.runs} 次，花了 ${formatUsd(report.costUsd)}，用时 ${formatDuration(report.activeMs)}`),
+		report.tried.length > 0 && h("details", { open: ctx.isOpen(key), on: { toggle: (e) => e.target.open !== ctx.isOpen(key) && ctx.setOpen(key, e.target.open) } }, h("summary", null, tr`之前试过、没通过的`),
+			h("ul", { className: "plain" }, report.tried.map((t) => h("li", null, ts(t.text), t.times > 1 && h("span", { className: "hint" }, tr`（${t.times} 次）`))))));
+}
+
 /** 最后一行说清现在怎样：在做哪一步、在等什么、为什么失败、或者一共做了多久 */
 function nowLine(ctx, task, total, spans) {
-	if (task.failure) return h("p", { className: "notice bad" }, tr`失败原因：${ts(task.failure.reason)}`);
-	if (task.waitingOn) return h("p", { className: "now" }, h("span", { className: "needs-dot" }), tr`在等：${ts(task.waitingOn.reason)}`);
+	if (task.failure) return failurePanel(ctx, task);
+	if (task.waitingOn) return h("p", { className: "now" }, task.ball === "human" && h("span", { className: "needs-dot" }), tr`在等：${ts(task.waitingOn.reason)}`);
 	// 接管人自己在做，不转圈
 	if (holding(ctx, task)) return null;
 	if (MOVING.includes(task.state)) {
@@ -279,6 +332,8 @@ export const taskView = {
 				h("span", { className: "item-meta" }, tag(stateLabel(task.state), "accent"), task.risk && riskChip(task.risk.level), h("span", null, BALL[task.ball] ?? task.ball), h("span", null, tr`委派人 ${task.ownership.delegator}`))),
 			h("div", { className: "task-grid" },
 				h("div", { className: "thread" },
+					leftoverPanel(ctx, task),
+					task.advice && section(tr`Agent 的建议`, h("p", { className: "advice" }, task.advice.text.split("\n").map(ts).join("\n"))),
 					takeoverPanel(ctx, task),
 					timeline(ctx, task, events),
 					nowLine(ctx, task, total, spans),
@@ -301,6 +356,7 @@ export const taskView = {
 					usage(task, total),
 					total.decisions.length > 0 && section(tr`决定记录`, h("ul", { className: "plain" }, total.decisions.map((d) => h("li", null,
 						h("strong", null, ts(d.question)), ` → ${ts(d.choice)}`, h("span", { className: "hint" }, tr` ${ts(d.rationale)}（${d.by.id}，${formatTime(d.at)}）`))))),
+					watchSection(ctx, task),
 					relations.length > 0 && section(tr`关联`, relations),
 					section(tr`任务简报`,
 						button(ctx, ctx.isOpen(briefKey) ? tr`收起简报` : tr`查看简报`, () => ctx.setOpen(briefKey, !ctx.isOpen(briefKey)), { key: briefKey }),

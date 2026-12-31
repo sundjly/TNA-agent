@@ -3,10 +3,12 @@
  * 改动和命令是被审对象写的，只当数据。结论只会抬高风险；没看成、没看全都照实说，从不当作「看过没问题」。
  */
 import { CATEGORIES, reviewDigest } from "../review/irreversible.ts";
+import { sha256 } from "../db.ts";
 import type { IrreversibleFinding, IrreversibleReview } from "../types.ts";
 import { pack, type Place, SYSTEM, unitsOf, userPrompt } from "./irreversible-prompt.ts";
 import { ModelError, parseJsonObject } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
+import type { Admit } from "./purse.ts";
 import { asObject, cleanText, own } from "./report.ts";
 import { sameModel } from "./verifier.ts";
 
@@ -32,7 +34,14 @@ export interface IrreversibleInput {
 	signal?: AbortSignal;
 	batchChars?: number;
 	maxBatches?: number;
+	/** 每次调用模型之前问一声还能不能花 */
+	admit?: Admit;
+	/** 看完的批次，按送去的内容记：因预算停下来之后接着看，看完的不重看 */
+	reviewed?: Record<string, ReviewedBatch>;
 }
+
+/** 一批看过的结果：收下的条目，报了却没收下的各在哪。whole=false：答得不全，还欠一次重问 */
+export interface ReviewedBatch { findings: IrreversibleFinding[]; over: string[]; whole: boolean }
 
 /** 回答里唯一的那个 JSON 对象：前后的说明、代码围栏都容忍；出现几个、或者有一个写坏了，就说不清算哪个，不认 */
 export function soleObject(text: string): Record<string, unknown> | undefined {
@@ -140,10 +149,20 @@ export async function reviewIrreversible(input: IrreversibleInput, model: ModelC
 	let next = 0;
 	const one = async (i: number): Promise<void> => {
 		const user = userPrompt(batches[i]!, `${i + 1}/${batches.length}`, input.language ?? "zh");
-		for (let attempt = 0; ; attempt++) {
-			const { text } = await within(model.complete({ system: SYSTEM, user, maxTokens: 8000, timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) }), input.timeoutMs + 1000, input.signal);
+		const mark = sha256(`${model.id}\0${SYSTEM}\0${user}`);
+		const kept = input.reviewed?.[mark];
+		if (kept) {
+			for (const f of kept.findings) found[i]!.set(keyOf(f), { ...f });
+			over[i] = [...kept.over];
+			if (kept.whole) return;
+		}
+		for (let attempt = kept ? 1 : 0; ; attempt++) {
+			const release = await input.admit?.();
+			if (input.admit && !release) throw new ModelError("aborted", input.signal?.aborted ? "已经取消或总时限到了" : "预算用完了");
+			const { text } = await within(model.complete({ system: SYSTEM, user, maxTokens: 8000, timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) }), input.timeoutMs + 1000, input.signal).finally(release);
 			const answer = collect(text, seen.places, found[i]!);
 			if (answer.over.length > over[i]!.length) over[i] = answer.over;
+			if (input.reviewed) input.reviewed[mark] = { findings: [...found[i]!.values()].map((f) => ({ ...f })), over: [...over[i]!], whole: answer.whole };
 			if (answer.whole) return;
 			if (attempt > 0) throw new ModelError("bad_response", "模型的回答不合格式");
 		}

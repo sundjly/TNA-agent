@@ -7,6 +7,7 @@ import type { MemoryInput } from "../memory/gate.ts";
 import { importProject, runBatch } from "../memory/importer.ts";
 import { restatedIn } from "../memory/quality.ts";
 import { parseRequirements, requirementMemories } from "../memory/requirements-import.ts";
+import { missingCriterion } from "../task/high-risk.ts";
 import type { Ctx, InboxItem, MemoryEntry, PolicyProposal, Task, TaskEvent } from "../types.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { Calibration } from "./calibration.ts";
@@ -272,7 +273,7 @@ export class Learning {
 	/** 套了模板又没有疑问的契约可以就地一键确认；要确认的内容随条目给出，不让人盲点 */
 	quickConfirm(item: InboxItem, task: Task | undefined): InboxItem {
 		const draft = task?.draft;
-		if (!item.id.startsWith("contract:") || task?.state !== "clarifying" || !draft?.origin.templateId || draft.openQuestions.length > 0) return item;
+		if (!item.id.startsWith("contract:") || task?.state !== "clarifying" || !draft?.origin.templateId || draft.openQuestions.length > 0 || missingCriterion(task.intent, draft.contract.criteria, draft.scope)) return item;
 		return { ...item, quickConfirm: { expectedVersion: task.version, template: draft.origin.templateName ?? draft.origin.templateId, criteria: draft.contract.criteria.map((c) => c.text), constraints: draft.contract.constraints } };
 	}
 }

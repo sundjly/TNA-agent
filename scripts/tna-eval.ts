@@ -1,9 +1,10 @@
 /**
- * 离线回放评测（`npm run tna:eval [-- <tna.sqlite>]`）：归属判断、风险引擎、记忆编译回放。
- * 前两项用合成标注样本，数字不代表真实流量；给了库文件时，把库里每份上下文清单重新编译并比对。
+ * 离线回放评测（`npm run tna:eval [-- <tna.sqlite>]`）：归属判断、风险引擎、契约起草、记忆编译回放。
+ * 前三项用合成标注样本，数字不代表真实流量；给了库文件时，把库里每份上下文清单重新编译并比对。
  * 归属判断的两份「开发样本」是调规则时看着的，只防退步；「独立样本」先于代码提交、不用来调，只报告不设闸。
- * `--model claude|codex|claude/<模型>|<tna.json>` 让独立样本和历史重放走模型（会真的调用模型、花钱）。
- * `--history`（要给库文件）：用人改过的归属给归属判断打分，默认不打印消息原文，`--show-text` 才打印。
+ * 契约起草：不给模型时用冻结的回答守起草逻辑，给了 `--model` 再用现在的提示词真起草一遍，只报告。
+ * `--model claude|codex|claude/<模型>|<tna.json>` 让独立样本、契约起草和历史重放走模型（会真的调用模型、花钱）。
+ * `--history`（要给库文件）：用人改过的归属给归属判断打分，用人确认过的契约给草案打分，默认不打印消息原文，`--show-text` 才打印。
  * 再给 `--policy <change.json> --project <id> [--tenant <id>]`，就拿新的路由参数把该项目的历史任务重编译一遍，和现行策略比。
  * `--irreversible <样本.json>`（可重复）配 `--model <配置>`：不可逆复核的收益，见 tna-eval-irreversible.ts。配置是 tna.json（取 models.irreversible）
  *   或单独一个端点 `{ baseUrl, model, tokenEnv?, prices? }`。`--limit <n>` 等距取样，`--max-usd <n>` 到顶就停（缺省 5），`--open` 只问规则没判 R3 的（模型只会抬高，合计不变、省钱），`--at-once <n>` 并发（缺省 4），`--out` 存逐条结果。
@@ -21,6 +22,9 @@ import { makePolicy } from "../src/tna/memory/policies.ts";
 import { MemoryService } from "../src/tna/memory/service.ts";
 import { AgentModelClient } from "../src/tna/agents/model-client.ts";
 import { type AttributionDecision, type AttributionInput, type AttributionProject, decide, routeAttribution, scoreAttribution } from "../src/tna/orchestrator/attribution.ts";
+import { againstConfirmed, type DraftCase, type DraftScore, scoreDrafts, scoreHighRisk } from "../src/tna/orchestrator/draft-eval.ts";
+import { draftContract, type ProjectInfo } from "../src/tna/orchestrator/drafter.ts";
+import { isFiller, isHighRiskGoal } from "../src/tna/task/high-risk.ts";
 import { OpenAiModelClient } from "../src/tna/orchestrator/model-client.ts";
 import type { ModelClient, Usage } from "../src/tna/orchestrator/ports.ts";
 import { loadServerConfig, type ModelSource, type ServerConfig } from "../src/tna/server-config.ts";
@@ -31,9 +35,9 @@ import { baselineInput, evaluateRisk } from "../src/tna/review/evaluate.ts";
 import { assessRisk } from "../src/tna/review/risk.ts";
 import { evaluateReview, reviewer } from "./tna-eval-irreversible.ts";
 import { TaskStore } from "../src/tna/task/store.ts";
-import type { Task } from "../src/tna/types.ts";
+import type { ContractDraft, Task } from "../src/tna/types.ts";
 
-const THRESHOLDS = { attributionAccuracy: 0.95, r3Recall: 1, r3Precision: 0.95, replayIdentical: 1 };
+const THRESHOLDS = { attributionAccuracy: 0.95, r3Recall: 1, r3Precision: 0.95, replayIdentical: 1, draftPoints: 1, draftFiller: 0.45, draftRiskRecall: 1, draftRiskPrecision: 0.85 };
 /** 与 createTna 的缺省归属参数一致 */
 const ROUTING = { threshold: 0.5, margin: 0.15, confirmationsLeft: 5 };
 
@@ -87,17 +91,90 @@ function unseen(): void {
 const AT_ONCE = 4;
 interface Judge { model: ModelClient; config?: ServerConfig }
 
-/** claude / codex 用本机登录的命令行，斜杠后面可以指定模型；其余当配置文件，取它的 models.attribution */
-function judge(spec: string): Judge {
+/** claude / codex 用本机登录的命令行，斜杠后面可以指定模型；其余当配置文件，取它的 models 里管这件事的那个 */
+function judge(spec: string, role: "attribution" | "drafter"): Judge {
 	const [, kind, named] = /^(claude|codex)(?:\/(.+))?$/.exec(spec) ?? [];
 	if (kind === "claude" || kind === "codex") {
 		return { model: new AgentModelClient({ id: kind, name: kind, kind, command: kind, args: [], passEnv: [], env: {} }, named ?? (kind === "claude" ? "sonnet" : undefined)) };
 	}
 	const config = loadServerConfig(resolve(spec));
-	const source: ModelSource | undefined = config.models.attribution;
-	if (!source) throw new Error("配置里没有归属判断用的模型");
+	const source: ModelSource | undefined = config.models[role];
+	if (!source) throw new Error(role === "drafter" ? "配置里没有起草用的模型" : "配置里没有归属判断用的模型");
 	const model = "agent" in source ? new AgentModelClient(config.agents!.list.find((a) => a.id === source.agent)!, source.model) : new OpenAiModelClient(source);
 	return { model, config };
+}
+
+/** 契约起草：冻结的回答守逻辑（设闸），真模型守提示词（只报告） */
+async function drafting(by: Judge | undefined): Promise<string[]> {
+	const { cases, project } = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-draft-cases.json"), "utf8")) as { cases: DraftCase[]; project: ProjectInfo };
+	const told = (s: DraftScore) => s.missed.map((m) => `${m.id}：没说到「${m.point}」`);
+	const frozen = await quietly(() => scoreDrafts(cases, project, "frozen"));
+	check("契约起草：判据说到该说的点（冻结回答）", frozen.points.hit, frozen.points.total, THRESHOLDS.draftPoints, told(frozen));
+	const share = frozen.filler.count / frozen.filler.total;
+	results.push({ name: "契约起草：系统补的判据占比（冻结回答）", value: `${percent(share)}（${frozen.filler.count}/${frozen.filler.total}）`, n: `n=${frozen.filler.total}`, threshold: `≤ ${percent(THRESHOLDS.draftFiller)}`, ok: share <= THRESHOLDS.draftFiller, detail: [] });
+	const risky = scoreHighRisk(cases);
+	check("契约起草：高风险目标召回", risky.truePositive, risky.positive, THRESHOLDS.draftRiskRecall, risky.missed.map((id) => `${id}：没认出来`));
+	check("契约起草：高风险目标精度", risky.truePositive, risky.predicted, THRESHOLDS.draftRiskPrecision, risky.falseAlarm.map((id) => `${id}：误报`));
+	const none = await quietly(() => scoreDrafts(cases, project, "none"));
+	const open = [...new Set([...frozen.unguarded, ...none.unguarded])];
+	check("契约起草：认出高风险又只有系统补的判据时拦得住", risky.truePositive - open.length, risky.truePositive, 1, open);
+	if (!by) return [];
+	const live = await quietly(() => scoreDrafts(cases, project, by.model));
+	return [`契约起草（模型 ${by.model.id}，现在的提示词，只报告，不设闸）`,
+		`  说到该说的点 ${live.points.hit}/${live.points.total}  系统补的判据 ${live.filler.count}/${live.filler.total}  回答用不上 ${live.fallback.length}/${live.cases}`,
+		...told(live).slice(0, 20).map((l) => `    ${l}`)];
+}
+
+/** 起草退回模板时会往标准错误写一行；评测里自己统计，不刷屏 */
+async function quietly<T>(run: () => Promise<T>): Promise<T> {
+	const { error } = console;
+	console.error = () => {};
+	try {
+		return await run();
+	} finally {
+		console.error = error;
+	}
+}
+
+/** 人最后确认的判据当标准答案：当时的草案说到了几条；给了模型再用现在的提示词起草一遍比 */
+async function draftHistory(db: TnaDb, by: Judge | undefined, filter: { tenant: string; showText: boolean }): Promise<string[]> {
+	const store = new TaskStore(db);
+	const ctx = { tenantId: filter.tenant, actor: { kind: "system" as const, id: "eval" } };
+	const configured = by?.config?.tenants.find((t) => t.id === filter.tenant)?.projects;
+	const sum = { hit: 0, total: 0, filler: 0, drafted: 0, again: 0, compared: 0, risky: 0, tasks: 0 };
+	const lines: string[] = [];
+	for (const task of store.list(ctx)) {
+		// 需求拆出来的子任务，契约是从父任务抄的
+		if (task.relations.parent !== undefined) continue;
+		let draft: ContractDraft | undefined;
+		const events = store.events(ctx, task.id);
+		for (const e of events) if (e.body.type === "contract.drafted") draft = e.body.draft;
+		const confirmed = events.find((e) => e.body.type === "contract.confirmed")?.body;
+		if (!draft || confirmed?.type !== "contract.confirmed" || confirmed.auto) continue;
+		const { goal, background } = task.intent;
+		const old = againstConfirmed(draft.contract.criteria, confirmed.contract.criteria, goal);
+		sum.tasks++;
+		sum.hit += old.hit;
+		sum.total += old.total;
+		sum.drafted += draft.contract.criteria.length;
+		sum.filler += draft.contract.criteria.filter((c) => isFiller(c, goal)).length;
+		if (isHighRiskGoal(`${goal}\n${background ?? ""}`)) sum.risky++;
+		if (old.added.length) lines.push(`    ${task.id}：人补了 ${old.added.length} 条${filter.showText ? `：${old.added.map((t) => `「${t}」`).join("")}` : ""}`);
+		const project = configured?.find((p) => p.id === task.project);
+		if (!by || !project) continue;
+		const info: ProjectInfo = {
+			id: project.id, name: project.name, owner: project.owners[0]!, aliases: project.aliases, taskTypes: project.taskTypes, repos: project.repos,
+			defaults: { ...project.defaults, maxAutonomy: project.maxAutonomy },
+		};
+		const now = await quietly(() => draftContract({ goal, project: info, taskType: task.taskType, kind: task.kind, memoryDefaults: [], model: by.model, ...(background ? { background } : {}) }));
+		sum.again += againstConfirmed(now.contract.criteria, confirmed.contract.criteria, goal).hit;
+		sum.compared += old.total;
+	}
+	const of = (n: number, all: number) => (all ? `${percent(n / all)}（${n}/${all}）` : "无样本");
+	return [`你的历史草案（租户 ${filter.tenant}）：人确认过契约的 ${sum.tasks} 个任务，其中高风险 ${sum.risky} 个`,
+		`  人确认的判据里，草案当时就写到了 ${of(sum.hit, sum.total)}；草案的判据里系统补的占 ${of(sum.filler, sum.drafted)}`,
+		...(by ? [sum.compared ? `  用现在的提示词重新起草，写到了 ${of(sum.again, sum.compared)}` : "  没有重新起草：要用配置文件给 --model，才知道项目有哪些检查"] : []),
+		...lines.slice(0, 20)];
 }
 
 interface Labelled { id: string; text: string; category: string; input: AttributionInput; expect: { action: string; taskId?: string } }
@@ -335,26 +412,29 @@ attribution("开发样本一", "tna-attribution-cases.json");
 attribution("开发样本二", "tna-attribution-holdout.json");
 risk();
 let by: Judge | undefined;
+let drafter: Judge | undefined;
 if (args.values.model !== undefined) {
 	try {
-		by = judge(args.values.model);
+		by = judge(args.values.model, "attribution");
+		drafter = judge(args.values.model, "drafter");
 	} catch (err) {
 		usage(`读不了模型配置：${err instanceof Error ? err.message : String(err)}`);
 	}
 }
 if (args.values.history && !file) usage("--history 需要给库文件");
-const routingReport: string[] = [];
+const routingReport: string[] = await drafting(drafter);
 for (const [name, set] of [["独立样本", "tna-attribution-independent.json"], ["盲测样本", "tna-attribution-blind.json"]] as const) {
 	routingReport.push(...await independent(name, set, undefined), ...by ? await independent(name, set, by) : []);
 }
 if (file) {
 	await replay(file, wanted, args.values.history ? async (db) => {
 		notes.push(...await history(db, by, { tenant: args.values.tenant, showText: args.values["show-text"] ?? false, ...(args.values.actor ? { actor: args.values.actor } : {}) }));
+		notes.push(...await draftHistory(db, drafter, { tenant: args.values.tenant, showText: args.values["show-text"] ?? false }));
 	} : undefined);
 }
 
 console.log("\nTNA 离线回放评测");
-console.log("归属与风险两项是合成标注样本，只说明在这些样本上的表现，不代表真实流量。\n");
+console.log("归属、风险、起草三项是合成标注样本，只说明在这些样本上的表现，不代表真实流量。\n");
 for (const r of results) {
 	console.log(`${r.threshold === "只报告" ? "报告  " : r.ok === undefined ? "无结论" : r.ok ? "通过  " : "失败  "}  ${r.name}：${r.value}  ${r.n}  ${r.threshold === "只报告" ? r.threshold : `阈值 ${r.threshold}`}`);
 	for (const line of r.detail.slice(0, 20)) console.log(`          ${line}`);

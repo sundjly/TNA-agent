@@ -652,7 +652,9 @@ test("createTna：不给模型也能走完闭环，验证记为不可用", async
 	try {
 		const first = await h.app.postMessage(alice, { text: "修复结算页报错", project: "web" });
 		assert.equal(first.action, "created");
-		h.confirm(first.taskId!, { autonomy: "L3" });
+		// 「结算」算高风险：没有模型时起草出来的只有系统补的标准，要人写一条才能开工
+		assert.throws(() => h.confirm(first.taskId!, { autonomy: "L3" }), /还缺一条能判断做没做对的验收标准/);
+		h.confirm(first.taskId!, { autonomy: "L3", criteria: [...h.task(first.taskId!).draft!.contract.criteria, { text: "结算页能打开，不再报错", check: "human" }] });
 		await h.idle();
 		assert.equal(h.task(first.taskId!).state, "in_review", h.task(first.taskId!).failure?.reason);
 		assert.equal(h.task(first.taskId!).verifier!.conclusion, "unavailable");
@@ -911,6 +913,7 @@ it("大 diff 分批验证不会被单次时限掐断；超时后中止，不再�
 
 it("授权收紧立即作用到已开工与排队的任务；调高不抬已有任务", async (h) => {
 	h.executor.script = async (run) => {
+		if (run.spec.readOnly) return run.complete({ summary: "建议" });
 		await run.onAbort;
 		return { kind: "aborted" };
 	};
@@ -924,8 +927,9 @@ it("授权收紧立即作用到已开工与排队的任务；调高不抬已有�
 	for (const id of [running, queued]) assert.equal(h.task(id).contract!.autonomy, "L0");
 	assert.equal([...h.executor.runs.values()][0]!.run.aborted, true);
 	assert.equal(h.task(running).state, "waiting");
-	assert.equal(h.task(queued).state, "ready");
-	assert.equal(h.executor.starts.length, 1);
+	// 还没开过工的那个只读着看一遍，给完建议就停下等人
+	assert.equal(h.task(queued).state, "waiting");
+	assert.deepEqual(h.executor.specs.map((s) => s.readOnly), [false, true]);
 	const changed = h.events(queued).find((e) => e.body.type === "autonomy.changed")!.body as { reason: string };
 	assert.match(changed.reason, /授权收紧.*bug-fix.*site/);
 	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L3", sampleRate: 0 });

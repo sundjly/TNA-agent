@@ -1,5 +1,6 @@
 import { TnaError, type TnaErrorCode } from "../db.ts";
 import { IRREVERSIBLE_EFFECTS, TASK_STATES } from "../types.ts";
+import { missingCriterion } from "./high-risk.ts";
 import type {
 	Actor, BallHolder, Budget, DecisionRequest, Release, ResourceGrant, Scope, Task, TaskEvent, TaskEventBody, TaskEventType, TaskState,
 } from "../types.ts";
@@ -32,7 +33,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"contract.confirmed": { from: ["draft", "clarifying"], actors: HS, to: "ready" },
 	"run.started": { from: ["ready", "running", "changes_requested"], actors: ["agent", "system"], to: "running" },
 	"decision.requested": { from: ["running", "verifying", "waiting"], actors: HAS, to: "waiting" },
-	"waiting.entered": { from: ["ready", "running"], actors: HAS, to: "waiting" },
+	"waiting.entered": { from: ["ready", "running", "changes_requested"], actors: HAS, to: "waiting" },
 	"decision.resolved": { from: ["waiting"], actors: HS },
 	"waiting.left": { from: ["waiting"], actors: HS },
 	"work.submitted": { from: ["running"], actors: HAS, to: "verifying" },
@@ -49,6 +50,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"task.cancelled": { from: OPEN_STATES, actors: HS, to: "cancelled" },
 
 	"plan.updated": { from: OPEN_STATES, actors: HAS },
+	"advice.given": { from: ["running"], actors: ["agent"] },
 	"checkpoint.saved": { from: OPEN_STATES, actors: ["agent", "system"] },
 	"decision.recorded": { from: EVERY, actors: HAS },
 	"usage.recorded": { from: OPEN_STATES, actors: ["agent", "system", "verifier"] },
@@ -64,6 +66,8 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"autonomy.changed": { from: OPEN_STATES, actors: HS },
 	"executor.changed": { from: OPEN_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
+	"watcher.added": { from: EVERY, actors: H },
+	"watcher.removed": { from: EVERY, actors: H },
 	"comment.withdrawn": { from: OPEN_STATES, actors: HS },
 	// system：需求工具里改了正文，同步到还没确认的草案
 	"intent.revised": { from: ["draft", "clarifying"], actors: HS },
@@ -73,6 +77,8 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"comment.added": { from: EVERY, actors: ["human", "agent", "system", "verifier"] },
 	"relation.added": { from: EVERY, actors: HS },
 	"relation.removed": { from: EVERY, actors: HS },
+	"leftovers.listed": { from: ["cancelled"], actors: ["system"] },
+	"leftover.settled": { from: ["cancelled"], actors: H },
 	"effect.intended": { from: EVERY, actors: HS },
 	"effect.settled": { from: EVERY, actors: HS },
 	"delivery.recorded": { from: EVERY, actors: HS },
@@ -202,6 +208,8 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 			need(c.check !== "machine" || text(c.command), `机器判据缺少 command：${c.id}`);
 			need(c.status === "pending" && c.evidenceRefs?.length === 0, "确认时判据只能是 pending 且不带证据");
 		}
+		const missing = missingCriterion(t.intent, criteria, b.scope);
+		need(!missing, missing ?? "");
 		need(isBudget(b.contract.budget), "预算必须是非负数");
 		need(AUTONOMY.includes(b.contract.autonomy), "未知的自主等级");
 		assertScope(b.scope);
@@ -211,7 +219,8 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(!humanExecutor(t), "任务已由人接管，不再自动运行", "invalid_transition");
 		need(t.contractConfirmed && t.contract, "契约未确认，不能运行", "invalid_transition");
 		// 父任务自己不起 agent，它的 run.started 只是聚合
-		need(t.contract.autonomy !== "L0" || t.relations.children.length > 0, "L0 任务不允许 agent 执行", "invalid_transition");
+		need(t.contract.autonomy !== "L0" || b.advice === true || t.relations.children.length > 0, "L0 任务不允许 agent 执行", "invalid_transition");
+		need(!b.advice || (t.contract.autonomy === "L0" && t.relations.children.length === 0), "只有 L0 的任务才只出建议", "invalid_transition");
 	},
 	"decision.requested": (t, b, actor) => assertRequest(t, b.request, actor),
 	"decision.resolved": (t, b, actor) => {
@@ -231,13 +240,14 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	},
 	"waiting.entered": (_t, b) => need(text(b.on?.reason) && ["human", "dependency", "budget"].includes(b.on.kind), "等待必须说明类型与原因"),
 	"waiting.left": (t, b) => {
-		need(b.to === "ready" || b.to === "running", "waiting 只能回到 ready 或 running");
+		need(b.to === "ready" || b.to === "running" || (b.to === "verifying" && t.resumeTo === "verifying"), "waiting 只能回到 ready 或 running；从验证途中停下的可以回到 verifying");
 		need(!t.decisionRequests.some((r) => r.status === "open"), "还有未批复的决策", "invalid_transition");
 		// 否则 ready → waiting → running 会绕过 run.started 上的依赖与自主等级检查
-		need(b.to === "ready" || t.currentRunId || humanExecutor(t), "还没有运行过，只能回到 ready", "invalid_transition");
+		need(b.to !== "running" || t.currentRunId || humanExecutor(t), "还没有运行过，只能回到 ready", "invalid_transition");
 	},
 	"work.submitted": (t, b, actor) => {
 		need(text(b.runId) && Array.isArray(b.changeGroups) && b.notes, "提交内容不完整");
+		need(b.runId !== t.adviceRunId, "只出建议的运行不能提交结果", "forbidden");
 		need(!humanExecutor(t) || (actor.kind === "human" && t.ownership.executor === `human:${actor.id}`), "任务已被接管，只能由接管人提交", "forbidden");
 	},
 	"usage.recorded": (_t, b) => {
@@ -305,7 +315,10 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		}
 	},
 	"task.taken_over": (_t, b, actor) => need(b.by === actor.id, "只能以本人身份接管", "forbidden"),
-	"task.failed": (_t, b) => need(text(b.reason), "需要失败原因"),
+	"task.failed": (_t, b) => {
+		need(text(b.reason), "需要失败原因");
+		need(!b.report || (Array.isArray(b.report.tried) && Array.isArray(b.report.next)), "失败报告缺少字段");
+	},
 	// 契约确认前就失败的任务若回到 ready，既不能运行也不能再确认
 	"task.retried": (t) => need(t.contractConfirmed, "契约未确认，无法重试，请取消后重建", "invalid_transition"),
 	"task.cancelled": (_t, b) => need(text(b.reason), "需要取消原因"),
@@ -323,6 +336,8 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(o && text(o.delegator) && /^(agent|human):./.test(o.executor) && Array.isArray(o.reviewers) && Array.isArray(o.watchers), "归属信息不完整");
 		need(actor.kind === "human" || !humanExecutor(t) || o.executor === t.ownership.executor, "人接管后只有人能交还执行权", "forbidden");
 	},
+	"watcher.added": (t, b) => need(text(b.who) && !t.ownership.watchers.includes(b.who), "已经在关注了", "conflict"),
+	"watcher.removed": (t, b) => need(t.ownership.watchers.includes(b.who), "没有在关注", "conflict"),
 	"comment.added": (t, b, actor) => {
 		const c = b.comment;
 		need(c && text(c.id) && text(c.text) && !t.comments.some((x) => x.id === c.id), "评论缺少字段或 id 重复");
@@ -337,6 +352,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(present, "没有这条关系");
 	},
 	"attention.recorded": (_t, b) => need(amount(b.ms), "耗时必须是非负数"),
+	"advice.given": (t, b) => need(text(b.text) && b.runId === t.currentRunId && b.runId === t.adviceRunId, "只有出建议的运行能给建议"),
 	"plan.updated": (_t, b) => need(Array.isArray(b.plan), "计划必须是数组"),
 	"checkpoint.saved": (_t, b) => need(text(b.checkpoint?.id) && typeof b.checkpoint.summary === "string", "检查点缺少 id 或摘要"),
 	"decision.recorded": (t, b, actor) => {
@@ -345,6 +361,16 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need((t.state !== "accepted" && t.state !== "cancelled") || actor.kind === "human", "任务已结束", "invalid_transition");
 	},
 	"comment.withdrawn": (t, b) => need(t.comments.some((c) => c.id === b.commentId && c.status === "open"), "只能撤回未处理的评论", "invalid_transition"),
+	"leftovers.listed": (t, b) => {
+		need(!t.leftovers, "已经列过一次", "conflict");
+		need(Array.isArray(b.items) && b.items.length > 0 && b.items.every((l) => text(l.id) && text(l.what) && l.outcome === undefined) && new Set(b.items.map((l) => l.id)).size === b.items.length, "清单缺少字段或编号重复");
+	},
+	"leftover.settled": (t, b) => {
+		const item = t.leftovers?.find((l) => l.id === b.id);
+		need(item, "没有这一条", "not_found");
+		need(!item.outcome, "这一条已经处理过了", "conflict");
+		need(b.outcome === "undone" || b.outcome === "kept", "只能是已收拾或留着");
+	},
 	"effect.intended": (_t, b) => need(text(b.effect?.key) && EFFECTS.includes(b.effect.class) && text(b.effect.argsHash), "副作用登记缺少字段"),
 	"effect.settled": (_t, b) => need(["done", "failed", "not_executed"].includes(b.outcome), "未知的结算结果"),
 	"delivery.recorded": (_t, b) => need(text(b.delivery?.repo) && text(b.delivery.commit), "交付记录缺少仓库或提交"),
@@ -431,8 +457,11 @@ function ballOf(t: Task): BallHolder {
 		case "draft": return "agent";
 		case "clarifying": case "in_review": case "failed": return "human";
 		case "running": case "changes_requested": return humanExecutor(t) ? "human" : "agent";
-		case "waiting": return t.waitingOn?.kind === "dependency" ? "system" : "human";
-		case "ready": case "verifying": case "accepted": case "cancelled": return "system";
+		case "waiting": return t.waitingOn?.kind === "dependency" ? "external" : "human";
+		// 自检与独立验证都是 agent 在做，人提交的也一样
+		case "verifying": return "agent";
+		case "cancelled": return t.leftovers?.some((l) => !l.outcome) ? "human" : "system";
+		case "ready": case "accepted": return "system";
 	}
 }
 
@@ -492,15 +521,18 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			break;
 		case "run.started":
 			t.currentRunId = b.runId;
+			if (b.advice) t.adviceRunId = b.runId;
 			delete t.staleUpstream;
 			t.runs++;
 			t.manifests.push(b.manifestId);
 			break;
 		case "plan.updated": t.plan = b.plan; break;
+		case "advice.given": t.advice = { runId: b.runId, text: b.text, at: e.at }; break;
 		case "checkpoint.saved": t.checkpoints.push(b.checkpoint); break;
 		case "decision.recorded": t.decisions.push(b.decision); break;
 		case "decision.requested":
 			t.decisionRequests.push(b.request);
+			if (t.state === "verifying") t.resumeTo = "verifying";
 			t.interruptsUsed++;
 			// 已经在等别的决策时，先处理先到的那个
 			if (!t.waitingOn?.decisionId) t.waitingOn = { kind: b.request.kind === "budget" ? "budget" : "human", reason: b.request.question, decisionId: b.request.id };
@@ -589,7 +621,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			withdrawOpen(t, e.at, e.actor);
 			break;
 		case "task.failed":
-			t.failure = { reason: b.reason, at: e.at };
+			t.failure = { reason: b.reason, at: e.at, ...(b.report ? { report: b.report } : {}) };
 			delete t.reviewConfirmations;
 			withdrawOpen(t, e.at, e.actor);
 			break;
@@ -604,6 +636,8 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "autonomy.changed": t.contract!.autonomy = b.level; break;
 		case "executor.changed": t.contract!.executor = b.executor; assignAgent(t); break;
 		case "ownership.changed": t.ownership = b.ownership; break;
+		case "watcher.added": t.ownership = { ...t.ownership, watchers: [...t.ownership.watchers, b.who] }; break;
+		case "watcher.removed": t.ownership = { ...t.ownership, watchers: t.ownership.watchers.filter((w) => w !== b.who) }; break;
 		case "relation.added":
 			if (b.relation === "duplicateOf") t.relations.duplicateOf = b.taskId;
 			else if (b.relation === "rival") addUnique((t.relations.rivals ??= []), b.taskId);
@@ -618,6 +652,12 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			break;
 		case "utterance.attached": addUnique(t.intent.utteranceRefs, b.utteranceId); break;
 		case "utterance.detached": t.intent.utteranceRefs = t.intent.utteranceRefs.filter((id) => id !== b.utteranceId); break;
+		case "leftovers.listed": t.leftovers = b.items; break;
+		case "leftover.settled": {
+			const item = t.leftovers!.find((l) => l.id === b.id)!;
+			Object.assign(item, { outcome: b.outcome, by: e.actor.id, at: e.at, ...(b.note === undefined ? {} : { note: b.note }) });
+			break;
+		}
 		case "effect.intended": case "effect.settled": break;
 		case "delivery.recorded": t.delivery.push(b.delivery); break;
 		case "origin.linked": t.origin = b.origin; break;
@@ -675,7 +715,10 @@ export function applyEvent(task: Task | undefined, e: TaskEvent): Task {
 		// 接管的任务没有调度器会推进，回到 ready 就停死了
 		if (body.type === "task.retried" && humanExecutor(next)) next.state = "running";
 		if (next.state !== task.state) next.stateSince = e.at;
-		if (next.state !== "waiting") delete next.waitingOn;
+		if (next.state !== "waiting") {
+			delete next.waitingOn;
+			delete next.resumeTo;
+		}
 		next.enteredAt[next.state] ??= e.at;
 		next.updatedAt = e.at;
 		next.version = e.seq;

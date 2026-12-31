@@ -676,6 +676,11 @@ export class AgentExecutor implements Executor {
 		return this.git.withSnapshot(sessionRef, async (snapshot) => snapshot.diff);
 	}
 
+	/** 网关里的 agent 不认只读，只有本机和接入的机器做得到 */
+	readsOnly(agent = this.#config.defaultAgent): boolean {
+		return this.#config.remotes?.[agent] === undefined;
+	}
+
 	relays(repo: string): boolean {
 		return this.git.relays(repo);
 	}

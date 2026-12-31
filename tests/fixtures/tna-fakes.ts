@@ -82,6 +82,7 @@ export class FakeExecutor implements Executor {
 	truncated = false;
 	/** 哪些仓库能接力 */
 	relay = (_repo: string): boolean => true;
+	readsOnly = (_agent?: string): boolean => true;
 	rebases: { sessionRef: string; tree: string | null }[] = [];
 	conflicts: string[] = [];
 	/** 给了才做反证 */

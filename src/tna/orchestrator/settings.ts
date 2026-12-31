@@ -11,6 +11,9 @@ import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { ContractTemplate } from "./drafter.ts";
 import type { Deliverer, Executor } from "./ports.ts";
 import type { ReadRepo } from "./repo-scan.ts";
+import type { BatchVerdict } from "./verifier.ts";
+import type { ReviewedBatch } from "./irreversible.ts";
+import type { Admit } from "./purse.ts";
 
 export interface DraftRequest {
 	goal: string;
@@ -32,6 +35,8 @@ export interface DraftRequest {
 	template?: ContractTemplate;
 	relays?: (repo: string) => boolean;
 	agents?: { id: string; name: string }[];
+	/** 预算已经用完：不许再调用模型，按规则起草 */
+	noModel?: true;
 }
 export type DraftFn = (request: DraftRequest, meter: Meter) => Promise<ContractDraft>;
 
@@ -56,11 +61,15 @@ export interface VerifyRequest {
 	/** 只用同模型那一档（校准用） */
 	only?: "same";
 	signal?: AbortSignal;
+	/** 每次调用模型之前问一声还能不能花；不能就停，返回什么都不作数 */
+	admit?: Admit;
+	/** 验过的批次，按内容记：停下来之后再验时沿用 */
+	batches?: Record<string, BatchVerdict>;
 }
 export type VerifyFn = (request: VerifyRequest, meter: Meter) => Promise<VerifierReport>;
 
 /** 不可逆复核（技术方案 §6.4.2）：自己不抛错，没看成也给出写明原因的结论 */
-export type ReviewIrreversibleFn = (request: { diffs: { repo: string; text: string; truncated: boolean }[]; commands: string[]; executorModel: string; goal: string; signal: AbortSignal }, meter: Meter) => Promise<IrreversibleReview>;
+export type ReviewIrreversibleFn = (request: { diffs: { repo: string; text: string; truncated: boolean }[]; commands: string[]; executorModel: string; goal: string; signal: AbortSignal; admit?: Admit; reviewed?: Record<string, ReviewedBatch> }, meter: Meter) => Promise<IrreversibleReview>;
 
 /** 与 PolicyEngine 同形：可直接传入引擎实例 */
 export interface CommandPolicy {

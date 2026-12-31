@@ -74,6 +74,8 @@ export interface MessageResult {
 	reason: string;
 	/** 仅撤销：这句话可以一步另建任务（reassign newTask） */
 	canRecreate?: true;
+	/** 撤销、改归属时：由这句话记下、人确认过的记忆，退回待确认了 */
+	reconfirm?: string[];
 }
 
 export interface ConfirmInput {
@@ -158,9 +160,15 @@ export interface TnaCommands {
 	redraft(ctx: Ctx, taskId: string, input: { goal?: string; background?: string }): Promise<Task>;
 	confirmContract(ctx: Ctx, taskId: string, input: ConfirmInput): Task;
 	cancel(ctx: Ctx, taskId: string, reason: string): Task;
+	/** 取消前做过的对外动作，人说这一条怎么处理了 */
+	settleLeftover(ctx: Ctx, taskId: string, id: string, outcome: "undone" | "kept", note: string): Task;
 	retry(ctx: Ctx, taskId: string, reason: string): Task;
 	takeOver(ctx: Ctx, taskId: string): Task;
 	submitManual(ctx: Ctx, taskId: string, summary: string): Task;
+	/** 关注或取消关注；不给 who 就是自己。替别人加减要能操作这个任务 */
+	setWatcher(ctx: Ctx, taskId: string, who: string | undefined, on: boolean): Task;
+	/** 接管的人不做了，交还给 agent：原来的工作区，带上简报。只有接管人或项目负责人能做 */
+	handBack(ctx: Ctx, taskId: string, note: string): Task;
 	handoff(ctx: Ctx, taskId: string, to: string, note: string): Task;
 	setAutonomy(ctx: Ctx, taskId: string, level: AutonomyLevel, reason: string): Task;
 	/** 换一个 agent 接着做：正在跑的先停下，工作区与历史决定带过去 */

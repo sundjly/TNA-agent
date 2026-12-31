@@ -277,10 +277,13 @@ function parseVerdict(text: string, tasks: readonly Task[], projects: readonly A
 export interface Routed { decision: AttributionDecision; scores: AttributionScores; byModel: boolean }
 
 /** 线上与离线评测走同一条路 */
-export async function routeAttribution(input: AttributionInput, options: DecideOptions & { model?: ModelClient; timeoutMs?: number }): Promise<Routed> {
+/** affordable：这个任务还有没有余额。最像的那个用完了就不再为它花钱，按规则来 */
+export async function routeAttribution(input: AttributionInput, options: DecideOptions & { model?: ModelClient; timeoutMs?: number; affordable?: (taskId: string) => boolean }): Promise<Routed> {
 	const scores = scoreAttribution(input);
 	const rules: Routed = { decision: decide(scores, options), scores, byModel: false };
 	if (!options.model || scores.certain) return rules;
+	const likeliest = scores.candidates[0]?.taskId;
+	if (likeliest !== undefined && options.affordable?.(likeliest) === false) return rules;
 	const tasks = shortlist(input, scores);
 	const history = input.history;
 	try {

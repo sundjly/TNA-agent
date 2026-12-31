@@ -3,7 +3,7 @@ import { hashOf, TnaError } from "../db.ts";
 import { localDay } from "../review/focus.ts";
 import type { InboxDraft } from "../review/inbox.ts";
 import type { Span } from "../trace/store.ts";
-import type { AutonomyLevel, Contract, ContractDraft, Ctx, Scope, Task, Usage } from "../types.ts";
+import type { AutonomyLevel, Contract, ContractDraft, Criterion, Ctx, Scope, Task, Usage } from "../types.ts";
 import type { RouteHistory } from "./attribution.ts";
 import { INPUT_LIMITS } from "./commands.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
@@ -11,7 +11,8 @@ import { clip, type Core, errorText, humanExecuted, isParent } from "./context.t
 import { childrenOf, liveChildren } from "./acceptance.ts";
 import { attachedMessages, sameMessages } from "./run-loop.ts";
 import { consumed, retract } from "./rerun.ts";
-import { isHighRiskGoal } from "./drafter.ts";
+import { listLeftovers } from "./leftovers.ts";
+import { goalCriterion, isHighRiskGoal, missingCriterion } from "../task/high-risk.ts";
 import type { DraftRequest, Meter, RouteResult } from "./settings.ts";
 import { reopenParent } from "./subtasks.ts";
 
@@ -45,6 +46,22 @@ interface MessageRecord {
 	/** 问过一次，占当天一个名额；人答完这条记录的 action 会变，这个不变 */
 	asked?: true;
 	pending?: { options: string[]; project: string; taskType?: string };
+	/** 判断归属花掉的、还没有任务可记的钱 */
+	spent?: Usage[];
+}
+
+/** 话最后落到了哪个任务，判断它花的钱就记在哪个任务上 */
+function bill(core: Core, tenantId: string, record: MessageRecord, taskId: string): void {
+	record.spent?.forEach(core.meter(tenantId, taskId));
+	delete record.spent;
+}
+
+/** 还没有契约时按草案、再按项目默认的额度看；返回写进草案的说明 */
+function draftShortfall(task: Task, project: ProjectConfig): string | undefined {
+	const budget = task.contract?.budget ?? task.draft?.contract.budget ?? project.defaults.budget;
+	const { costUsd, activeMs } = task.usage;
+	if (costUsd < budget.costUsd && activeMs / 60_000 < budget.timeMin) return undefined;
+	return `起草之前预算已经用完（已花 $${costUsd.toFixed(2)}，上限 $${budget.costUsd}），没有再调用模型。下面是通用模板：请补充验收标准，并把预算调高再确认`;
 }
 
 function save(core: Core, ctx: Ctx, id: string, record: MessageRecord): void {
@@ -79,17 +96,18 @@ export function createTask(core: Core, ctx: Ctx, delegator: string, project: Pro
 /** 起草失败时的最简契约：只有一条人判据，系统降级而不停摆 */
 function fallbackDraft(project: ProjectConfig, goal: string): ContractDraft {
 	const { budget, autonomy } = project.defaults;
+	const criteria: Criterion[] = [{ id: "c1", text: goalCriterion(clip(goal, 200)), check: "human", filler: true, status: "pending", evidenceRefs: [] }];
+	const missing = missingCriterion({ goal }, criteria);
 	return {
 		contract: {
-			criteria: [{ id: "c1", text: `结果符合目标：${clip(goal, 200)}`, check: "human", status: "pending", evidenceRefs: [] }],
-			constraints: [], budget, autonomy: lowestAutonomy(autonomy, project.maxAutonomy, "L2"),
+			criteria, constraints: [], budget, autonomy: lowestAutonomy(autonomy, project.maxAutonomy, "L2"),
 		},
 		scope: {
 			resources: project.repos.map((r) => ({ kind: "repo", id: r.id, access: "write" })),
 			memoryNamespaces: ["org", `project:${project.id}`, `procedural:${project.id}`],
 			effects: ["repo_write", "branch_push"], credentialTtlMin: 60,
 		},
-		subtasks: [], origin: { kind: "fallback" }, openQuestions: ["自动起草失败，请补充验收标准"],
+		subtasks: [], origin: { kind: "fallback" }, openQuestions: ["自动起草失败，请补充验收标准", ...(missing ? [missing] : [])],
 	};
 }
 
@@ -124,6 +142,7 @@ function autoConfirm(core: Core, task: Task, project: ProjectConfig): boolean {
 			resources: repos.map((repo) => ({ kind: "repo", id: repo, access: "write" })), memoryNamespaces: ["org", `project:${project.id}`, `procedural:${project.id}`],
 			effects: ["repo_write", "branch_push"], credentialTtlMin: Math.min(60, Math.max(1, Math.ceil(budget.timeMin))),
 		};
+		if (missingCriterion({ goal: `${task.intent.goal}\n${task.title}`, background: task.intent.background ?? "" }, contract.criteria, scope)) return false;
 		const name = clip(`${rule.template.name}（${source}）`, 80);
 		core.append(tenantId, ctx.actor, id,
 			// 事件标题是外人写的：没人看过就不能当目标
@@ -162,6 +181,8 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 				memoryDefaults: project.repos.flatMap((r) => core.autonomy.defaultCriteria(ctx, task.taskType, r.id).map((c) => ({ ...c, repo: c.repo ?? r.id }))),
 			};
 			let draft: ContractDraft;
+			const short = draftShortfall(task, project);
+			if (short) request.noModel = true;
 			const span = core.trace.begin(task, { kind: "draft", name: "起草契约" });
 			try {
 				draft = await span.run(() => core.withTimeout(core.settings.draft(request, core.meter(tenantId, taskId))),
@@ -170,6 +191,7 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 				console.error("[tna] 契约起草失败", errorText(err));
 				draft = fallbackDraft(project, goal);
 			}
+			if (short) draft = { ...draft, openQuestions: [short, ...draft.openQuestions] };
 			if (core.stopped) return;
 			const fresh = core.store.get(ctx, taskId);
 			if (fresh.state !== "draft" && fresh.state !== "clarifying") return;
@@ -386,8 +408,10 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 			record.action = "ask";
 			record.asked = true;
 			record.pending = { options: routed.options.map((o) => o.taskId), project: input.project ?? routed.project!, ...(routed.taskType ? { taskType: routed.taskType } : {}) };
+			if (spent.length) record.spent = spent;
 			result = { messageId, action: "ask", options: routed.options, reason: routed.reason };
 		} else if (routed?.action === "chat") {
+			if (spent.length) record.spent = spent;
 			result = { messageId, action: "chat", reason: routed.reason };
 		} else {
 			created = newTaskFromMessage(core, plain, messageId, record, projects, routed?.action === "new" ? routed : undefined);
@@ -406,28 +430,52 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 	return result;
 }
 
-/** 撤掉因某条消息（或某个任务）而写下、还没有人确认过的记忆 */
-function dropLearned(core: Core, tenantId: string, where: { message: string } | { task: string }): void {
+interface Dropped { withdrawn: number; reconfirm: string[] }
+
+/** 话归错了，由它记下的也不可靠：没人确认过的撤掉；确认过的退回待确认，列给人看，不直接删 */
+function dropLearned(core: Core, tenantId: string, where: { message: string } | { task: string }): Dropped {
+	const out: Dropped = { withdrawn: 0, reconfirm: [] };
 	const [column, value] = "message" in where ? ["message_id", where.message] : ["task_id", where.task];
 	const rows = core.settings.db.all<{ memory_id: string }>(`SELECT DISTINCT memory_id FROM tna_orch_learned WHERE tenant_id=? AND ${column}=?`, tenantId, value);
 	for (const { memory_id: id } of rows) {
 		const entry = core.memory.store.get(core.sys(tenantId), id);
-		// 人确认过的记忆有人为它背书，不随消息撤销
-		if (entry?.status !== "proposed") continue;
-		// 以提议归属人的身份撤回系统替他提的议
-		core.memory.reject({ tenantId, actor: { kind: "human", id: entry.proposedBy } }, id);
+		if (entry?.status === "active") {
+			core.memory.suspect(core.sys(tenantId), id);
+			out.reconfirm.push(id);
+		} else if (entry?.status === "proposed") {
+			// 以提议归属人的身份撤回系统替他提的议
+			core.memory.reject({ tenantId, actor: { kind: "human", id: entry.proposedBy } }, id);
+			out.withdrawn++;
+		}
 	}
+	return out;
+}
+
+/** 接在「已撤销」「已改归属」后面的一句；没牵连到记忆就不说 */
+function droppedNote({ withdrawn, reconfirm }: Dropped): string {
+	const back = reconfirm.length ? `由它记下、确认过的 ${reconfirm.length} 条记忆退回待确认，请看一下还对不对` : "";
+	return [...(withdrawn ? [`由它记下、没人确认过的 ${withdrawn} 条记忆一并撤掉`] : []), ...(back ? [back] : [])].join("；");
+}
+
+/** 只记编号：任务和记忆的可见范围不一样 */
+function recordDropped(core: Core, ctx: Ctx, taskId: string, dropped: Dropped): void {
+	if (dropped.reconfirm.length === 0) return;
+	core.append(ctx.tenantId, ctx.actor, taskId, {
+		type: "decision.recorded",
+		decision: { id: core.newId("dec"), at: core.now(), by: ctx.actor, question: "归错的话记下的记忆怎么办", choice: `${dropped.reconfirm.length} 条退回待确认`, rationale: dropped.reconfirm.join("、"), alternatives: [] },
+	});
 }
 
 export function cancelTask(core: Core, ctx: Ctx, task: Task, reason: string): void {
 	core.store.append(ctx, task.id, [{ type: "task.cancelled", reason }]);
 	core.update(task.tenantId, task.id, (s) => { delete s.activeRun; });
+	listLeftovers(core, task.tenantId, task.id);
 }
 
 const isOwnTask = (record: MessageRecord): boolean => record.createdTaskId !== undefined && record.createdTaskId === record.taskId;
 
 /** 解除消息与任务的关系；为它新建的任务一并取消 */
-function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord): void {
+function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord): Dropped {
 	if (record.taskId) {
 		const primary = core.actable(ctx, record.taskId);
 		const others = primary.intent.utteranceRefs.filter((id) => id !== messageId);
@@ -455,19 +503,22 @@ function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord):
 			}
 		}
 	}
-	dropLearned(core, ctx.tenantId, { message: messageId });
+	const dropped = dropLearned(core, ctx.tenantId, { message: messageId });
+	if (record.taskId) recordDropped(core, ctx, record.taskId, dropped);
+	return dropped;
 }
 
 export function undoMessage(core: Core, ctx: Ctx, messageId: string): MessageResult {
 	return core.once(ctx, "undoMessage", messageId, (plain) => {
 		const record = load(core, plain, messageId);
 		if (record.action === "undone") throw new TnaError("conflict", "已经撤销过了");
-		detach(core, plain, messageId, record);
+		const dropped = detach(core, plain, messageId, record);
 		save(core, plain, messageId, { ...record, action: "undone", corrected: true });
 		// 撤掉的只是归属：话里的要求如果不是某个任务本身，别让它悄悄丢了
 		const loose = !isOwnTask(record);
 		return {
-			messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason: "已撤销", ...(loose ? { canRecreate: true as const } : {}),
+			messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason: ["已撤销", droppedNote(dropped)].filter(Boolean).join("；"), ...(loose ? { canRecreate: true as const } : {}),
+			...(dropped.reconfirm.length ? { reconfirm: dropped.reconfirm } : {}),
 		} satisfies MessageResult;
 	});
 }
@@ -487,18 +538,20 @@ function reassign(core: Core, ctx: Ctx, messageId: string, to: Destination): { r
 		if (record.action === "undone" && ("taskId" in to || isOwnTask(record))) throw new TnaError("conflict", "消息已经撤销");
 		const projects = requireSpeaker(core, plain);
 		let created: string | undefined;
+		let dropped: Dropped = { withdrawn: 0, reconfirm: [] };
 		if ("taskId" in to) {
 			if (to.taskId === record.taskId) return { result: { messageId, action: "attached", taskId: to.taskId, reason: "归属未变化" } satisfies MessageResult, created };
 			const target = core.actable(plain, to.taskId);
 			if (terminal(target)) throw new TnaError("invalid_transition", "任务已经结束，不能再补充");
-			detach(core, plain, messageId, record);
-			const { placed, effect } = place(core, plain, target, messageId, record.text);
+			const dropped = detach(core, plain, messageId, record);
+			bill(core, plain.tenantId, record, target.id);
+			const { placed, effect } = place(core, plain, core.store.get(plain, target.id), messageId, record.text);
 			save(core, plain, messageId, { ...record, action: "attached", taskId: target.id, placed, corrected: true });
-			return { result: { messageId, action: "attached", taskId: target.id, reason: `已改归属；${effect}` } satisfies MessageResult, created };
+			return { result: { messageId, action: "attached", taskId: target.id, reason: [`已改归属；${effect}`, droppedNote(dropped)].filter(Boolean).join("；"), ...(dropped.reconfirm.length ? { reconfirm: dropped.reconfirm } : {}) } satisfies MessageResult, created };
 		}
 		if (record.action !== "undone") {
 			if (isOwnTask(record)) throw new TnaError("conflict", "这条消息已经是独立任务");
-			detach(core, plain, messageId, record);
+			dropped = detach(core, plain, messageId, record);
 		}
 		// 聊天消息可能没带项目：用调用方给的，否则用这个人最近一个任务的项目
 		const project = to.project ?? record.project ?? record.pending?.project
@@ -507,8 +560,9 @@ function reassign(core: Core, ctx: Ctx, messageId: string, to: Destination): { r
 		const task = newTaskFromMessage(core, plain, messageId, { ...record, ...(project ? { project } : {}) }, projects,
 			record.pending?.taskType ? { action: "new", taskType: record.pending.taskType, reason: "" } : undefined);
 		created = task.id;
+		bill(core, plain.tenantId, record, task.id);
 		save(core, plain, messageId, { ...record, action: "created", taskId: task.id, createdTaskId: task.id, placed: [{ taskId: task.id }], corrected: true });
-		return { result: { messageId, action: "created", taskId: task.id, reason: "已改为新任务" } satisfies MessageResult, created };
+		return { result: { messageId, action: "created", taskId: task.id, reason: ["已改为新任务", droppedNote(dropped)].filter(Boolean).join("；"), ...(dropped.reconfirm.length ? { reconfirm: dropped.reconfirm } : {}) } satisfies MessageResult, created };
 	});
 }
 
@@ -575,6 +629,7 @@ export function expireAsks(core: Core): void {
 					kind: record.kind ?? "task", goal: record.text, utteranceRefs: [id],
 					...(record.background ? { background: record.background } : {}), ...(record.pending.taskType ? { taskType: record.pending.taskType } : {}),
 				});
+				bill(core, tenantId, record, task.id);
 				save(core, person, id, { ...record, action: "created", taskId: task.id, createdTaskId: task.id, placed: [{ taskId: task.id }] });
 				return task;
 			});
@@ -613,7 +668,7 @@ export function mergeTask(core: Core, ctx: Ctx, taskId: string, into: string): T
 		core.store.append(plain, target.id, [{ type: "relation.added", relation: "related", taskId: source.id }]);
 		core.store.append(plain, source.id, [{ type: "relation.added", relation: "duplicateOf", taskId: target.id }]);
 		cancelTask(core, plain, source, `已并入任务 ${target.id}`);
-		dropLearned(core, plain.tenantId, { task: source.id });
+		recordDropped(core, plain, target.id, dropLearned(core, plain.tenantId, { task: source.id }));
 		return core.store.get(plain, target.id);
 	});
 }

@@ -55,10 +55,11 @@ MessageResult = {
   options?: { taskId: string, title: string, confidence: number, reason: string }[],  // ask
   reason: string,                     // 一句话：为什么这样归
   canRecreate?: true,                 // 仅 undo：可直接 reassign { newTask: true } 另建任务
+  reconfirm?: string[],               // undo / reassign：由这句话记下、人确认过的记忆编号，已退回待确认
 }
 ```
 
-撤销或改归属时，照这句话做过事的任务会回到执行中把那部分拿掉（已验收、已取消的不动）。撤销后的消息只能再 `reassign { newTask: true }`。
+撤销或改归属时，照这句话做过事的任务会回到执行中把那部分拿掉（已验收、已取消的不动）。由它记下的记忆：没人确认过的撤掉，确认过的退回待确认、列在 `reconfirm` 里，不直接删。撤销后的消息只能再 `reassign { newTask: true }`。
 
 `taskId` 给定时直接归入，不做判断。`action=ask` 时前端让人在 `options` 与「新任务」之间选，再调 `reassign`。
 
@@ -87,10 +88,13 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | `POST /tasks/:id/cancel` | `{ reason }` | `{ task }` |
 | `POST /tasks/:id/retry` | `{ reason }` | `{ task }` |
 | `POST /tasks/:id/takeover` | — | `{ task }` |
+| `POST /tasks/:id/watch`、`POST /tasks/:id/unwatch` | `{ who? }`：关注、取消关注。不给 `who` 是自己，看得到任务就行；替别人加减要能操作这个任务，对方得是同项目成员。停下来等人、待审阅、被要求修改、失败、验收、取消时，关注者的收件箱多一条通知（`watch:<taskId>`，看过任务就消失），开了推送的也推 | `{ task }` |
+| `POST /tasks/:id/handback` | `{ note? }`；接管之后交还给 agent，用原来的工作区，带上简报。只有接管人或项目负责人能做，提交之后、L0、契约没确认过的不行（409） | `{ task }` |
 | `POST /tasks/:id/submit` | `{ summary }`（接管人提交） | `{ task }` |
 | `POST /tasks/:id/handoff` | `{ to, note }` | `{ task }` |
 | `POST /tasks/:id/executor` | `{ executor: { agent, model? }, reason }`；换 agent 或模型，从现有改动接着做 | `{ task }` |
 | `POST /tasks/:id/autonomy` | `{ level, reason }` | `{ task }` |
+| `POST /tasks/:id/leftovers/:leftoverId` | `{ outcome: "undone"\|"kept", note? }`：`task.leftovers` 是取消前已经做过、碰到工作区以外的事（`certain: false` = 说不清做没做成），系统不自动撤销；人说这一条已经收拾了还是留着。处理过的再处理返回 409 | `{ task }` |
 | `POST /tasks/:id/steps/:stepId/flag` | —：`card.stepReview` 里的这一步不该自动放行（只限本人）。过滤 agent 放的：关掉这个项目的过滤 agent；人允许过的：收回这个任务里的允许 | `{ task }` |
 | `POST /projects/:id/step-filter` | `{ on: boolean }`：过滤 agent 开关（只限项目负责人本人） | `{ on }` |
 | `POST /tasks/:id/findings/dismiss` | `{ expectedVersion, evidenceId, reason }`：把验证方的一条阻断意见，或 `card.evidence` 里 `kind: "irreversible"` 的一条（模型认为不可逆）标为误报（只限本人）。风险等级不降 | `{ task }` |

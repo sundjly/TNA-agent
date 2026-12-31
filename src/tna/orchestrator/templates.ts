@@ -3,6 +3,7 @@
  * 来源有三种：项目配置、人保存、系统从连续几次相似的契约里提议。提议只有负责人确认后才生效。
  */
 import { TnaError } from "../db.ts";
+import { isFiller } from "../task/high-risk.ts";
 import type { AutonomyLevel, Budget, Contract, Ctx, ExecutorChoice, Task } from "../types.ts";
 import type { ProjectConfig } from "./commands.ts";
 import type { Core } from "./context.ts";
@@ -78,8 +79,6 @@ export const SIMILAR_RUN = 3;
 const SIMILARITY = 0.6;
 const MAX_CRITERIA = 12;
 
-/** 系统给每份草案都加的「符合目标」判据只对那一个任务有意义 */
-const GOAL_CRITERION = /^结果符合目标：/;
 const norm = (s: string): string => s.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
 
 interface Row extends Record<string, unknown> {
@@ -276,7 +275,7 @@ export class Templates {
 		const index = new Map<string, number>();
 		const criteria: TemplateCriterion[] = [];
 		for (const c of contract.criteria) {
-			if (GOAL_CRITERION.test(c.text)) continue;
+			if (c.check === "human" && isFiller(c, task.intent.goal)) continue;
 			const owner = c.command === undefined ? undefined : project.repos.filter((r) => c.repo === undefined || r.id === c.repo).find((r) => r.checks.some((k) => k.command === c.command));
 			const check = owner?.checks.find((k) => k.command === c.command);
 			index.set(c.id, criteria.length);

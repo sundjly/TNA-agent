@@ -34,7 +34,7 @@ type Ids = Omit<Seeded, "run"> & { run: string; version: string };
 /** 路径里的每个参数指的是哪一类东西：「前一段/参数名」→ 编号。找不到就红 */
 const PARAMS: Readonly<Record<string, keyof Ids | readonly [exact: string]>> = {
 	"tasks/:id": "review", "decisions/:taskId": "deciding", ":taskId/:requestId": "request", "decisions/:requestId": "request", "options/:option": ["0"],
-	"artifacts/:artifactId": "artifact", "evidence/:evidenceId": "evidence", "comments/:commentId": "comment", "steps/:stepId": "step", "messages/:id": "message",
+	"artifacts/:artifactId": "artifact", "evidence/:evidenceId": "evidence", "comments/:commentId": "comment", "steps/:stepId": "step", "leftovers/:leftoverId": ["l1"], "messages/:id": "message",
 	"memories/:id": "memory", "notices/:id": "notice", "recalls/:id": "recall", "manifests/:id": "manifest", "open/:cite": ["M1"], "why/:memoryId": "memory",
 	"projects/:id": "project", "templates/:taskType": ["bug-fix"], "template-proposals/:id": "templateProposal", "skills/:id": "skill", "proposals/:id": "proposal",
 	"spot-checks/:taskId": "accepted", "size-reviews/:taskId": "accepted", "sessions/:id": "note", "tokens/:id": "token", "devices/:id": "device", "outside-time/:id": "outside", "webhooks/:id": "webhook", "deliveries/:id": "delivery",
@@ -45,7 +45,7 @@ const PATHS: Readonly<Record<string, Partial<Record<string, keyof Ids>>>> = {
 	"GET /tasks/:id/decisions/:requestId/options/:option": { ":id": "deciding" }, "POST /tasks/:id/decisions/:requestId/options/:option/open": { ":id": "deciding" },
 	"POST /tasks/:id/confirm": { ":id": "draft" }, "POST /tasks/:id/redraft": { ":id": "draft" }, "POST /tasks/:id/template": { ":id": "accepted" },
 	"POST /memories/:id/confirm": { ":id": "proposed" }, "POST /memories/:id/reject": { ":id": "proposed" },
-	"POST /tasks/:id/delivery/retry": { ":id": "accepted" }, "POST /tasks/:id/delivery/abandon": { ":id": "accepted" }, "POST /tasks/:id/release/record": { ":id": "accepted" },
+	"POST /tasks/:id/leftovers/:leftoverId": { ":id": "cancelled" }, "POST /tasks/:id/delivery/retry": { ":id": "accepted" }, "POST /tasks/:id/delivery/abandon": { ":id": "accepted" }, "POST /tasks/:id/release/record": { ":id": "accepted" },
 };
 /** 请求体和查询串里，这些字段名装的是编号 */
 const FIELDS: Readonly<Record<string, keyof Ids>> = {
@@ -61,6 +61,10 @@ const VALUES: Readonly<Record<string, (ids: Ids) => unknown>> = {
 const BODIES: Readonly<Record<string, (ids: Ids) => unknown>> = {
 	"POST /messages/:id/reassign": (i) => ({ taskId: i.accepted }),
 	"POST /tasks/:id/handoff": () => ({ to: "alice", note: "" }),
+	"POST /tasks/:id/handback": () => ({ note: "" }),
+	"POST /tasks/:id/watch": () => ({}),
+	"POST /tasks/:id/unwatch": () => ({}),
+	"POST /tasks/:id/leftovers/:leftoverId": () => ({ outcome: "kept" }),
 	"POST /grants/rollback": (i) => ({ by: "unit", taskType: "feature", repo: i.repo, reason: "x" }),
 	"POST /push/subscriptions": () => ({ endpoint: "https://fcm.googleapis.com/fcm/send/mine", keys: { p256dh: VapidKeys.publicKey, auth: Buffer.alloc(16, 1).toString("base64url") }, lang: "zh" }),
 	"POST /recalls/:id": (i) => ({ taskId: i.recallTask, action: "fine" }),

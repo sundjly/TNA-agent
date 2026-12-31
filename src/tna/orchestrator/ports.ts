@@ -41,7 +41,7 @@ export interface RunSpec {
 	agent?: string;
 	/** 该 agent 用哪个模型，缺省用它自己的设置 */
 	agentModel?: string;
-	/** 只出计划：不许改动任何东西 */
+	/** 只出计划或建议：不许改动任何东西 */
 	readOnly?: boolean;
 	/** 每个会改东西的动作都要人批 */
 	stepApproval?: boolean;
@@ -175,6 +175,8 @@ export interface Executor {
 	/** 不经过执行端的策略引擎：命令只能来自人确认过的契约（技术方案 §6.3） */
 	exec(sessionRef: string, command: string, timeoutMs: number): Promise<ExecResult>;
 	diff(sessionRef: string): Promise<WorkspaceDiff>;
+	/** 能不能保证 readOnly 的运行什么都动不了；没有这个方法 = 不能，L0 就不让它出建议 */
+	readsOnly?(agent: string | undefined): boolean;
 	/** 能不能让后一个子任务从前一个的成果起步；没有这个方法 = 不能 */
 	relays?(repo: string): boolean;
 	/** 把工作区里的改动搬到新起点上，返回有冲突的文件（里面留着冲突标记） */

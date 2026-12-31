@@ -156,6 +156,21 @@ export function buildPlanPrompt(input: Omit<RunPromptInput, "reason">): string {
 	return buildRunPrompt({ ...input, reason: "first" }, PROMPT_MAX_BYTES - Buffer.byteLength(ask)) + ask;
 }
 
+/** 等级调高之后：同一件事，这回可以动手 */
+export const adviceFeedback = (advice: string): string => `之前只让你给建议，现在可以动手了。你当时的建议：\n${advice}`;
+
+export const handBackFeedback = (by: string, note: string, brief: string): string => [
+	`${by} 接管过这个任务，现在交还给你接着做。工作区还是原来那个，里面有人的改动：先看 git status 和 git diff，在它上面接着做，不要重做或回退人改过的地方；觉得有问题就写进报告的 uncertainties。`,
+	...(note ? [`交还时说：${note}`] : []),
+	`任务现在的简报：\n${brief}`,
+].join("\n");
+
+/** L0：只出建议，不会有后续执行，也没有人在等着回答问题 */
+export function buildAdvicePrompt(input: Omit<RunPromptInput, "reason">): string {
+	const ask = "\n\n本轮只给建议：可以阅读代码，但不要修改任何文件，也不要执行会改变任何东西的命令。这件事由人来做，把你的建议写在报告的 summary 里：该怎么做、要动哪些地方、要当心什么；分步做法写在 plan 里。拿不准、要人决定的也写进 summary，不要提问。status 用 done。";
+	return buildRunPrompt({ ...input, reason: "first" }, PROMPT_MAX_BYTES - Buffer.byteLength(ask)) + ask;
+}
+
 export function buildFormatRepairPrompt(reason: string): string {
 	return `上一条消息的报告块无法解析：${user(reason).slice(0, 300)}。
 不要改动任何文件，只重新输出一个合法的报告块作为消息结尾：

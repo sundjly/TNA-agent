@@ -3,6 +3,7 @@
  * 没有模型或模型输出不可用时给确定性模板，系统降级而不停摆。
  */
 import type { AutonomyLevel, Budget, ContractDraft, Criterion, RequirementSize, Scope, SubtaskPlan, Task, GrantRef } from "../types.ts";
+import { goalCriterion, isHighRiskGoal, missingCriterion } from "../task/high-risk.ts";
 import { ModelError, parseJsonObject } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import { neutralizeUserText } from "./prompt.ts";
@@ -52,9 +53,6 @@ export interface DraftInput {
 }
 
 const AUTONOMY: readonly AutonomyLevel[] = ["L0", "L1", "L2", "L3", "L4"];
-const HIGH_RISK = /删除|删掉|清空|销毁|生产环境|上生产|线上|上线|发布|部署|迁移|支付|扣款|退款|结算|权限|鉴权|密钥|凭据|密码|群发|发邮件|发短信|\b(drop|delete|truncate|wipe|prod|production|deploy\w*|release|publish|migrat\w*|payments?|billing|refunds?|auth\w*|secrets?|credentials?|passwords?|tokens?|send (e-?mail|sms))\b/i;
-
-export const isHighRiskGoal = (text: string): boolean => HIGH_RISK.test(text);
 
 const minLevel = (a: AutonomyLevel, b: AutonomyLevel): AutonomyLevel => AUTONOMY[Math.min(AUTONOMY.indexOf(a), AUTONOMY.indexOf(b))]!;
 const clamp = (v: unknown, max: number): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(v, max) : max);
@@ -257,14 +255,16 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 
 	const criteria: Criterion[] = [];
 	const idMap = new Map<string, string>();
-	const add = (c: { text: string; check: "machine" | "human"; command?: string; repo?: string }, proposedId?: string) => {
+	const add = (c: { text: string; check: "machine" | "human"; command?: string; repo?: string; filler?: true }, proposedId?: string) => {
 		const repo = multi ? c.repo : undefined;
 		const same = criteria.find((x) => x.repo === repo && (c.command ? x.command === c.command : x.check === c.check && x.text === c.text));
 		const id = same?.id ?? `c${criteria.length + 1}`;
 		if (proposedId) idMap.set(proposedId, id);
 		// 几条要求由同一个检查证明：并成一条，不能丢掉后面的说法
 		if (same && same.text !== c.text && `${same.text}；${c.text}`.length <= 600) same.text += `；${c.text}`;
-		if (!same) criteria.push({ id, text: c.text, check: c.check, ...(c.command ? { command: c.command } : {}), ...(repo ? { repo } : {}), status: "pending", evidenceRefs: [] });
+		// 有人或模型也点了名的，就不只是系统补的
+		if (same && !c.filler) delete same.filler;
+		if (!same) criteria.push({ id, text: c.text, check: c.check, ...(c.filler ? { filler: true } : {}), ...(c.command ? { command: c.command } : {}), ...(repo ? { repo } : {}), status: "pending", evidenceRefs: [] });
 		return id;
 	};
 	const inScope = (repo: string | undefined) => !repo || repos.some((r) => r.id === repo);
@@ -278,7 +278,7 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	// 范围内每个仓库至少跑一遍检查：模型一条都没挑时全部带上
 	for (const repo of repos) {
 		if (proposed && criteria.some((c) => c.check === "machine" && (!multi || c.repo === repo.id))) continue;
-		for (const check of repo.checks) add({ text: `${check.label}通过`, check: "machine", command: check.command, repo: repo.id });
+		for (const check of repo.checks) add({ text: `${check.label}通过`, check: "machine", command: check.command, repo: repo.id, filler: true });
 	}
 	// 记忆里的默认判据可能来自推断：命令不在配置或模板里的一律降为人判断
 	for (const c of input.memoryDefaults) {
@@ -287,7 +287,7 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 		if (c.command && trusted.has(c.command)) add({ text: c.text, check: "machine", command: c.command, ...repo });
 		else add({ text: c.text, check: "human", ...repo });
 	}
-	if (!proposed) add({ text: `结果符合目标：${cleanText(input.goal, 200) ?? input.taskType}`, check: "human" });
+	if (!proposed) add({ text: goalCriterion(cleanText(input.goal, 200) ?? input.taskType), check: "human", filler: true });
 
 	const limit = template?.budget ?? project.defaults.budget;
 	const budget: Budget = {
@@ -304,6 +304,8 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	if (isHighRiskGoal(text)) {
 		autonomy = minLevel(autonomy, "L2");
 		openQuestions.push("目标涉及高风险操作，执行前需要人看一眼范围与计划");
+		const missing = missingCriterion({ goal: text }, criteria);
+		if (missing) openQuestions.push(missing);
 	}
 
 	const constraints = [...(input.template?.constraints ?? []), ...(proposed?.constraints ?? [])];

@@ -122,8 +122,19 @@ function taskText({ task, progress, children }: TaskReply): string {
 	if (task.intent.goal !== task.title) lines.push("", clean(task.intent.goal));
 	if (task.waitingOn && !asked(task)) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
 	if (task.state === "failed" && task.failure) lines.push("", `${red("✗")} ${text(task.failure.reason)}`);
+	const report = task.state === "failed" ? task.failure?.report : undefined;
+	if (report) {
+		lines.push(...report.tried.map((t) => `  ${ts("之前没通过")}  ${text(t.text)}${t.times > 1 ? ` ×${t.times}` : ""}`));
+		lines.push(`  ${ts(`跑了 ${report.runs} 次，花了 ${formatUsd(report.costUsd)}，用时 ${Math.round(report.activeMs / 60_000)} 分钟`)}`, ...report.next.map((n) => `→ ${ts(n)}`));
+	}
 	for (const r of openDecisions(task)) lines.push("", decisionText(task, r));
 	if (task.state === "clarifying" && task.draft) lines.push(contractText(task));
+	if (task.leftovers) {
+		const todo = task.leftovers.find((l) => !l.outcome);
+		lines.push(heading("取消前已经做了的（没有自动撤销）"), table(task.leftovers.map((l) => [`  ${l.outcome ? green("✓") : yellow("!")} ${l.id}`, clean(l.what), dim(ts(l.outcome === "undone" ? "已经收拾了" : l.outcome === "kept" ? "留着" : l.certain ? "" : "说不清做没做成"))])));
+		if (todo) lines.push("", `→ ${cyan(`tna task leftover ${shortId(task.id)} ${todo.id} undone|kept`)}`);
+	}
+	if (task.advice) lines.push(heading("agent 的建议"), clean(task.advice.text).split("\n").map((l) => `  ${ts(l)}`).join("\n"));
 	if (task.plan.length && task.state !== "clarifying") lines.push(heading("计划"), ...task.plan.map((s) => `  ${s.status === "done" ? green("✓") : s.status === "active" ? cyan("▸") : " "} ${text(s.text)}`));
 	if (progress) lines.push(heading("子任务"), `  ${progressText(progress)}`);
 	if (children.length) lines.push(table(children.map((c) => [`  ${shortId(c.id)}`, stateLabel(c.state), c.title, dim(clean(executorName([], c.executor)))])));
@@ -342,14 +353,17 @@ const confirm: Handler = async (c) => {
 	if (task.state !== "clarifying" || !task.draft) throw new UsageError(`现在不需要确认契约（${stateLabel(task.state)}）`);
 	const missing = body.budget !== undefined && BUDGET.filter((k) => !Object.hasOwn(Object(body.budget), k));
 	if (missing && missing.length) throw new UsageError(`--budget 的三项要一起给，还缺 ${missing.join("、")}。例如 --budget '${JSON.stringify(Object.fromEntries(BUDGET.map((k) => [k, (body.budget as Record<string, number>)?.[k] ?? task.draft!.contract.budget[k]])))}'`);
+	const added = (typeof globals.add === "string" ? globals.add.split("\n") : []).map((x) => x.trim()).filter(Boolean).map((text) => ({ text, check: "human" as const }));
+	if (added.length && body.criteria) throw new UsageError("--add 和 --criteria 不能一起用：--criteria 已经是整份标准");
 	const form = contractForm(task);
+	form.criteria.push(...added.map((x, i) => ({ key: `new-${i}`, ...x })));
 	form.size = String(body.size ?? "");
 	divide(task, form, globals);
-	if (!globals.json) console.log(`${bold(clean(task.title))}\n${contractText(amended(task, body), form.subtasks)}\n`);
+	if (!globals.json) console.log(`${bold(clean(task.title))}\n${contractText(amended(task, added.length ? { ...body, criteria: [...task.draft.contract.criteria, ...added] } : body), form.subtasks)}\n`);
 	if (task.kind === "requirement" && !form.size && interactive()) form.size = (await ask("需求规模（S、M、L）：")).toUpperCase();
 	const problem = contractProblem(task, form);
 	if (problem) throw new UsageError(task.kind === "requirement" && !form.size ? `${problem}：--size S|M|L` : problem);
-	if (interactive() && !globals.yes && !await yes("按这份契约开始？")) return say("没有确认；改契约用 --criteria、--constraints、--budget，或 tna task redraft"), 1;
+	if (interactive() && !globals.yes && !await yes("按这份契约开始？")) return say("没有确认；补一条标准用 --add，改契约用 --criteria、--constraints、--budget，或 tna task redraft"), 1;
 	const reply = await c.client.json("POST", taskPath(params.id!, "/confirm"), { body: { ...confirmRequest(task, form, Date.now() - started), ...body } }) as { task: Task };
 	if (raw(c, reply)) return;
 	say(`已开始：${stateLabel(reply.task.state)}`);
@@ -611,9 +625,10 @@ async function pairDevice(c: Context): Promise<number | void> {
 }
 
 const undo: Handler = async (c) => {
-	const out = await c.client.json("POST", `/messages/${encodeURIComponent(c.call.params.id!)}/undo`) as { messageId: string; reason: string; canRecreate?: true };
+	const out = await c.client.json("POST", `/messages/${encodeURIComponent(c.call.params.id!)}/undo`) as { messageId: string; reason: string; canRecreate?: true; reconfirm?: string[] };
 	if (raw(c, out)) return;
 	say(out.reason);
+	for (const id of out.reconfirm ?? []) console.log(`  ${ts("还对就重新确认")}  ${cyan(`tna memory confirm ${id}`)}  ${ts("不对就否决")}  ${cyan(`tna memory reject ${id}`)}`);
 	if (out.canRecreate) console.log(`  ${ts("另建新任务")}  ${cyan(`tna message reassign ${out.messageId} --new-task`)}`);
 };
 
@@ -625,4 +640,4 @@ const brief: Handler = async (c) => {
 
 export const HANDLERS: Record<string, Handler> = { "task brief": brief, "message undo": undo, "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events, "memory recall": recall, "recall show": recallShow, "memory correct": retire("correct"), "memory stale": retire("stale") };
 /** 命令自己加的旗标 */
-export const EXTRA: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = { confirm: { step: { type: "string", multiple: true }, assign: { type: "string", multiple: true } }, wait: { timeout: { type: "string" } } };
+export const EXTRA: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = { confirm: { add: { type: "string", multiple: true }, step: { type: "string", multiple: true }, assign: { type: "string", multiple: true } }, wait: { timeout: { type: "string" } } };

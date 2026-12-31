@@ -273,6 +273,16 @@ describe("契约起草", () => {
 		assert.deepEqual(d.subtasks, []);
 	});
 
+	test("高风险目标：没有模型时写明还缺一条标准；模型写了就不提", async () => {
+		const missing = (d: Awaited<ReturnType<typeof draft>>) => d.openQuestions.some((q) => /还缺一条能判断做没做对的验收标准/.test(q));
+		const bare = await draft("删除过期的用户数据");
+		assert.ok(missing(bare));
+		assert.ok(bare.contract.criteria.every((c) => c.filler));
+		assert.equal(missing(await draft("优化首页")), false);
+		const model = fake("drafter", JSON.stringify({ criteria: [{ id: "x", text: "只剩最近 90 天的数据", check: "human" }] }));
+		assert.equal(missing(await draft("删除过期的用户数据", { model })), false);
+	});
+
 	test("模型不能引入命令、放大预算、抬高自主级别或扩大范围", async () => {
 		const model = fake("drafter", JSON.stringify({
 			criteria: [
