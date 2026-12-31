@@ -142,6 +142,7 @@ export interface TnaCommands {
 	idle(timeoutMs?: number): Promise<void>;
 	/** used 只数这个租户的；不给租户 = 全部署 */
 	slots(tenantId?: string): { used: number; total: number };
+	stepsUnfiltered(tenantId: string): boolean;
 
 	/** 该 actor 可见的项目；看不见的与不存在的不区分 */
 	projects(ctx: Ctx): ProjectConfig[];

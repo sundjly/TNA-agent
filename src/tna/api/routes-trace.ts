@@ -89,6 +89,7 @@ export function traceRoutes(app: TnaAppPort, db: TnaDb, stats: RequestStats, now
 				slots: app.slots(r.ctx.tenantId),
 				queue: { waiting: queued.length, oldestSince: queued.length ? Math.min(...queued.map((t) => t.updatedAt)) : null },
 				...(failures >= REVIEWS_FAILING ? { reviewer: { model: failing[0]!.model, failed: failures, why: failing[0]!.why ?? "" } } : {}),
+				...(app.stepsUnfiltered(r.ctx.tenantId) ? { stepFilter: "none" as const } : {}),
 				...summarize(spans, from, at, BUCKETS),
 				running: spans.filter((s) => s.status === "running" && (s.kind === "run" || s.kind === "verify" || s.kind === "draft" || s.kind === "deliver")).slice(0, LISTED).map(brief),
 				failures: spans.filter((s) => s.startedAt >= from && isFailure(s)).slice(0, LISTED).map(brief),

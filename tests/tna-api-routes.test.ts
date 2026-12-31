@@ -666,6 +666,24 @@ describe("接真实编排器", () => {
 		return { h, call, async close() { await server.close(); await h.close(); } };
 	}
 
+	test("运行观测：有本机 agent 而没配过滤模型就说出来；配了、只有网关或接入的机器时不说", async () => {
+		const local = { id: "claude", name: "Claude Code" };
+		const far = { id: "gateway", name: "网关", remote: true };
+		const triage = { id: "local/haiku", timeoutMs: 1000, judge: async () => ({ allow: true, reason: "" }) };
+		const said = async (options: Parameters<typeof realHarness>[0]) => {
+			const w = await real(options);
+			try {
+				return (await w.call("alice", "GET", "/observability")).body.stepFilter;
+			} finally {
+				await w.close();
+			}
+		};
+		assert.equal(await said({ agents: { default: "gateway", list: [far, local] } }), "none");
+		assert.equal(await said({ agents: { default: "claude", list: [local] }, triage }), undefined);
+		assert.equal(await said({ agents: { default: "gateway", list: [far] } }), undefined);
+		assert.equal(await said({}), undefined);
+	});
+
 	test("确认契约核对草案标识：判据 id 相同的另一版草案不会被当成看过的那版", async () => {
 		const w = await real();
 		try {

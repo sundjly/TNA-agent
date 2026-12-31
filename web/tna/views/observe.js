@@ -87,6 +87,7 @@ export const observeView = {
 				}, name)))),
 			data.truncated && h("p", { className: "notice" }, tr`这段时间的步骤太多，只统计了最近的一部分。缩短时间范围可以看全。`),
 			data.reviewer && h("p", { className: "notice" }, tr`最近 ${data.reviewer.failed} 次不可逆复核都没有看成（模型 ${data.reviewer.model || "—"}：${ts(data.reviewer.why)}）。这些任务到不了自动验收；换一个 models.irreversible，或者写 off 关掉它。`),
+			data.stepFilter === "none" && h("p", { className: "notice" }, tr`没配过滤模型：说不清的命令只记录、不拦。规则看不出做什么、策略名单也没管的命令会直接执行，审阅卡上能看到是哪几条。要先有模型看一眼，在配置里写 models.approvals。`),
 			h("div", { className: "stats" },
 				tile(tr`执行槽`, `${slots.used}/${slots.total}`, h("progress", { max: slots.total || 1, value: slots.used, ariaLabel: tr`执行槽占用` })),
 				tile(tr`排队`, queue.waiting, h("span", { className: "hint" }, queue.waiting ? tr`最久等了 ${formatSpan(now - queue.oldestSince)}` : tr`没有任务在等`)),

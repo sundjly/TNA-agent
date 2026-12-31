@@ -180,8 +180,12 @@ export function acceptState(card, inspected, actor) {
 	};
 }
 
+/** 要在电脑上接受的：手机只接受 R0、R1，认不出的风险档也不行 */
+export const needsComputer = (risk) => risk !== "R0" && risk !== "R1";
+
 /** 批量接受只收「没有必看区块且不是 R3」的；其余要逐个看 */
-export function batchEligibility(card) {
+export function batchEligibility(card, phone = false) {
+	if (phone && needsComputer(card.risk)) return tr`风险较高，请到电脑上看过再接受`;
 	if (card.risk === "R3") return tr`R3 只能单独审阅`;
 	if (card.sampled) return tr`抽中复核，要单独审阅`;
 	if (!card.actions.includes("accept")) return tr`当前状态不能接受`;

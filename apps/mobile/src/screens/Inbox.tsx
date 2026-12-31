@@ -1,7 +1,7 @@
 import { useIsFocused } from "@react-navigation/native";
 import { useEffect, useState } from "react";
 import { AppState, RefreshControl, SectionList, View } from "react-native";
-import { categoryLabel, formatDuration, formatTime } from "../../../../web/tna/model.js";
+import { categoryLabel, formatDuration, formatTime, needsComputer } from "../../../../web/tna/model.js";
 import { tr, ts } from "../../../../web/tna/i18n.js";
 import type { Snapshot } from "../core/connection.ts";
 import type { InboxItem } from "../core/types.ts";
@@ -48,7 +48,7 @@ export function ItemRow({ snapshot, item, last }: { snapshot: Snapshot; item: In
 				</View>
 				<T weight="strong" numberOfLines={3}>{lead}</T>
 				<T size="aux" tone="muted" numberOfLines={2}>{sub}</T>
-				<T size="meta" tone="muted">{[project, tr`已等 ${formatDuration(Date.now() - item.since)}`, (item.points ?? 0) > 0 && tr`关系到 ${item.points} 个需求点`, item.blocking > 0 && tr`阻塞 ${item.blocking} 个任务`].filter(Boolean).join(" · ")}</T>
+				<T size="meta" tone="muted">{[project, tr`已等 ${formatDuration(Date.now() - item.since)}`, (item.points ?? 0) > 0 && tr`关系到 ${item.points} 个需求点`, item.blocking > 0 && tr`阻塞 ${item.blocking} 个任务`, item.category === "review" && item.risk && needsComputer(item.risk) && tr`要到电脑上接受`].filter(Boolean).join(" · ")}</T>
 			</View>
 			<Icon name="next" size={14} color={theme.muted} />
 		</Row>

@@ -145,6 +145,12 @@ export class TnaApp implements TnaCommands {
 		return { used: this.#core.usedSlots(tenantId), total: this.#core.settings.slots };
 	}
 
+	/** 有本机 agent 却没配过滤模型：说不清的一步只记录、不拦（triage.ts）。网关和接入的机器不走这条路 */
+	stepsUnfiltered(tenantId: string): boolean {
+		const { triage, agents } = this.#core.settings;
+		return !triage && agents !== undefined && this.#core.agents(tenantId).some((a) => !a.remote);
+	}
+
 	#sweep(): void {
 		const core = this.#core;
 		if (core.stopped) return;

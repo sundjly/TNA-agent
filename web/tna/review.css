@@ -184,7 +184,6 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 @media (pointer: coarse), (max-width: 600px) { .review-keys { display: none; } }
 @media (max-width: 640px) {
 	.phone-only { display: revert; }
-	p.notice.phone-only { display: flex; }
 	.facts-strip { gap: var(--s2); }
 	.rival { grid-template-columns: minmax(0, 1fr) auto; padding: var(--s2) 0; }
 	.rival-facts { grid-column: 1; grid-row: 2; }

@@ -1,7 +1,8 @@
 import { writeClipboard } from "../browser.js";
 import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
-import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, formatTime, inboxRoute, toneOf, verdictView } from "../model.js";
+import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, formatTime, inboxRoute, needsComputer, toneOf, verdictView } from "../model.js";
+import { onPhone } from "../native.js";
 import { button, empty, field, input, riskChip } from "../ui.js";
 import { batchId } from "./batch.js";
 import { decisionPanel } from "./decision.js";
@@ -97,7 +98,7 @@ function row(ctx, item) {
 				item.points > 0 && h("strong", null, tr`关系到 ${item.points} 个需求点`),
 				item.blocking > 0 && h("strong", null, tr`阻塞 ${item.blocking} 个任务`),
 				h("span", null, tr`已等 ${formatDuration(Date.now() - item.since)}`),
-				item.category === "review" && ["R2", "R3"].includes(item.risk) && h("span", { className: "phone-only" }, tr`建议到电脑上审`))),
+				item.category === "review" && item.risk && needsComputer(item.risk) && onPhone() && h("span", null, tr`要到电脑上接受`))),
 		item.decision && decisionPanel(ctx, item.taskId, item.decision),
 		item.quickConfirm && quickConfirm(ctx, item),
 		item.delivery && deliveryActions(ctx, item),
@@ -124,7 +125,7 @@ function batchPanel(ctx, group) {
 		h("span", null, tr`${ctx.project(group.project)?.name ?? group.project} · ${group.taskIds.length} 个同类任务（${group.taskType}）`),
 		h("span", { className: "row" }, group.taskIds.length > 1 && !batch?.results && button(ctx, tr`合成一张卡审`, () => ctx.go({ view: "batch", id: batchId(group.taskIds) }), { kind: "primary" }), !batch?.cards && button(ctx, batch?.loading ? tr`读取中` : tr`一起看结论`, () => loadBatch(ctx, key, group), { disabled: batch?.loading })));
 	if (!batch?.cards) return h("li", { className: "batch" }, head);
-	const eligible = batch.cards.filter((c) => !batchEligibility(c.card));
+	const eligible = batch.cards.filter((c) => !batchEligibility(c.card, onPhone()));
 	const accept = () => ctx.act(`batch:${key}`, async () => {
 		// 能进批量的卡片没有必看区块，inspected 如实为空
 		const items = eligible.map((c) => ({ taskId: c.card.taskId, expectedVersion: c.version, inspected: [] }));
@@ -134,7 +135,7 @@ function batchPanel(ctx, group) {
 	});
 	const list = h("ul", { className: "batch-list" }, batch.cards.map(({ card }) => {
 		const result = batch.results?.find((r) => r.taskId === card.taskId);
-		const why = batchEligibility(card);
+		const why = batchEligibility(card, onPhone());
 		const verdict = verdictView(card);
 		return h("li", null,
 			h("button", { type: "button", className: "link", on: { click: () => ctx.go({ view: "review", id: card.taskId }) } }, card.title),

@@ -484,6 +484,8 @@ details[open] > summary::after { transform: rotate(45deg); }
 .panel-wrap { flex-basis: 100%; }
 .second-step { flex-basis: 100%; border: 1px solid var(--r3); border-radius: var(--radius); padding: var(--s3) var(--s4); }
 .second-step h3 { color: var(--r3); }
+.on-computer { flex-basis: 100%; }
+.on-computer p { margin: 0 0 var(--s1); }
 .second-step .irreversible { font-weight: var(--fw-strong); }
 .withdrawn { color: var(--muted); }
 .add-panel { max-width: 860px; }

@@ -204,8 +204,8 @@ export function lastReturn(events) {
 // ── 批量卡 ────────────────────────────────────────────
 
 /** 必看区块在单独审阅里都看过了，也算能进批量 */
-export function batchBlocker(card, inspected) {
-	return batchEligibility(missingBlocks(card, inspected).length === 0 ? { ...card, mustInspect: [] } : card);
+export function batchBlocker(card, inspected, phone) {
+	return batchEligibility(missingBlocks(card, inspected).length === 0 ? { ...card, mustInspect: [] } : card, phone);
 }
 
 /**

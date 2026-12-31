@@ -47,7 +47,8 @@ export function createInspection(): { record(card: object, block: string): void;
 export function missingBlocks(card: { mustInspect: string[] }, inspected: string[]): string[];
 export function verdictView(card: object): { text: string; tone: Tone };
 export function acceptState(card: object, inspected: string[], actor: string): { offered: boolean; missing: string[]; step: 1 | 2; required: number; confirmedByMe: boolean; ready: boolean };
-export function batchEligibility(card: object): string;
+export function needsComputer(risk: string | undefined): boolean;
+export function batchEligibility(card: object, phone?: boolean): string;
 export function describeChanges(before: object | undefined, after: object | undefined): string[];
 export interface FormCriterion { key: string; id?: string; text: string; check: "machine" | "human"; checkId?: string; repo?: string; command?: string }
 export interface ContractForm {

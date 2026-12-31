@@ -73,6 +73,7 @@ export function makeApp(db: TnaDb) {
 		writeMemory: (ctx, input) => ({ memory: memory.write(ctx, input).entry, rerun: false }),
 		async start() {}, async stop() {}, async idle() {},
 		slots: () => ({ used: 1, total: 8 }),
+		stepsUnfiltered: () => false,
 		sessionMemory: () => ({}),
 		reportSession: () => ({}),
 		// 这份假的编排器里一条会话记录都没有

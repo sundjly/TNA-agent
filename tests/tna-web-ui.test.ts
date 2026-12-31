@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, describe, test } from "node:test";
+import { placed } from "./fixtures/web-placed.ts";
 
 let chromium: any;
 try {
@@ -152,7 +153,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator(".delegate-result", { hasText: "新建了任务" }).waitFor();
 
 		await go(page, "#/contract/t-contract");
-		assert.ok((await page.locator(".questions").boundingBox()).y < (await page.locator(".criteria-edit").boundingBox()).y, "待澄清问题排在最前");
+		assert.ok((await placed(page.locator(".questions"))).y < (await placed(page.locator(".criteria-edit"))).y, "待澄清问题排在最前");
 		assert.equal(await page.locator(".criterion-edit code").first().isVisible(), false);
 		await page.locator(".criterion-edit textarea").first().fill("导出金额与订单一致");
 		await page.getByLabel("新的验收标准").fill("导出有审计记录");
@@ -331,12 +332,11 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.equal(await page.locator(".verdict", { hasText: "R3：" }).count(), 0, "不是 R3 的不写");
 		await go(page, "#/review/t-purge");
 		const why = page.locator(".verdict .phone-only");
-		await why.waitFor();
-		assert.match(await why.innerText(), /^R3：接受后会在生产库删除约 120 万行记录/);
-		const box = (await why.boundingBox())!;
+		const box = await placed(why);
+		assert.match(box.text, /^R3：接受后会在生产库删除约 120 万行记录/);
 		assert.ok(box.y + box.height < 844 && box.x + box.width <= 390, JSON.stringify(box));
 		await page.setViewportSize({ width: 1280, height: 800 });
-		assert.equal(await why.isVisible(), false, "宽屏右边就有风险块，不重复写");
+		assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll(".verdict .phone-only")].map((el) => el.getClientRects().length)), [0], "宽屏右边就有风险块，不重复写");
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});
@@ -485,7 +485,9 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.match(await row.innerText(), /你留了话，请点一个选项，或让它按你的话重新来/);
 		assert.match(await row.innerText(), /有人留了话，不会自动处理/);
 		assert.doesNotMatch(await row.innerText(), /不回应，按/);
-		assert.ok(reads.length > 0 && reads.every((q) => q === "?viewing=1"), JSON.stringify(reads));
+		// 打开时那次读的结果里可能已经有它了；改动引起的重读一定会来
+		await until(() => reads.length > 0, "改动之后重读");
+		assert.ok(reads.every((q) => q === "?viewing=1"), JSON.stringify(reads));
 		await go(page, "#/task/t-auth");
 		reads.length = 0;
 		fx.touch("t-login", () => {});
@@ -500,6 +502,18 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.deepEqual([...new Set(reads)], [""], "人不在看，自己重读的不算");
 		await page.evaluate(() => { delete (document as any).hasFocus; window.dispatchEvent(new Event("focus")); });
 		await until(() => reads.some((q) => q === "?viewing=1"), "回到眼前再读一次");
+		// 不在眼前时发出的那次还没读完，人就回来了
+		await page.waitForTimeout(300);
+		let free = () => {};
+		const gate = new Promise<void>((r) => (free = r));
+		await page.route(/\/inbox$/, async (route: any) => { await gate; await route.continue(); });
+		await page.evaluate(() => { Object.defineProperty(document, "hasFocus", { value: () => false, configurable: true }); });
+		reads.length = 0;
+		fx.touch("t-login", () => {});
+		await until(() => reads.length > 0, "后台又读一次");
+		await page.evaluate(() => { delete (document as any).hasFocus; window.dispatchEvent(new Event("focus")); });
+		free();
+		await until(() => reads.some((q) => q === "?viewing=1"), "读到一半回来的也补读");
 		await row.getByText("按留言重新来", { exact: true }).click();
 		await until(() => state(fx, "t-decide") === "running", "按留言重来");
 		assert.deepEqual(writes(fx, "/follow").map((e: any) => e.path), ["/decisions/t-decide/decision_1/follow"]);
@@ -642,20 +656,23 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		}
 		assert.deepEqual(await smallTargets(page), []);
 
+		// R3 看得全、能要求修改，就是不能在手机上接受；电脑上做过第一次确认的也一样
 		await go(page, "#/review/t-purge");
-		assert.equal(await acceptButton(page).isDisabled(), true);
+		await page.locator(".on-computer", { hasText: "风险较高，请到电脑上看过再接受" }).waitFor();
 		assert.equal(await page.locator(".block-changes .line").count(), 0);
 		await expand(page, "risk");
 		await expand(page, "changes");
-		await until(async () => !(await acceptButton(page).isDisabled()), "手机第一步");
 		assert.deepEqual(await smallTargets(page), []);
-		await acceptButton(page).tap();
-		await page.locator(".second-step input").check();
-		const final = page.getByRole("button", { name: "确认并验收" });
-		await until(async () => !(await final.isDisabled()), "手机第二步");
+		assert.equal(await acceptButton(page).count(), 0);
+		fx.touch("t-purge", (t: any) => (t.reviewConfirmations = ["zhao"]));
+		await page.locator(".on-computer", { hasText: "已确认过一次" }).waitFor();
+		assert.equal(await page.locator(".second-step").count(), 0);
 		assert.equal(await overflow(page), 0);
-		await final.tap();
-		await until(() => state(fx, "t-purge") === "accepted", "手机 R3");
+		await page.locator('[data-key="do-changes"]').tap();
+		await page.locator(".panel textarea").fill("先备份再删");
+		await page.getByRole("button", { name: "提交修改要求" }).tap();
+		await until(() => writes(fx, "t-purge/request-changes").length === 1, "手机上要求修改");
+		assert.equal(writes(fx, "/accept").length, 0);
 
 		assert.deepEqual(s.problems, []);
 		await s.close();
@@ -1070,11 +1087,11 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		const { page, fx } = s;
 		const rows = page.locator(".criterion-edit");
 		await rows.first().waitFor();
-		for (let i = 0; i < 3; i++) assert.ok((await rows.nth(i).boundingBox()).height < 60, `第 ${i + 1} 条应是一行`);
+		for (let i = 0; i < 3; i++) assert.ok((await placed(rows.nth(i))).height < 60, `第 ${i + 1} 条应是一行`);
 		const box = rows.first().locator("textarea");
-		const before = (await box.boundingBox()).height;
+		const before = (await placed(box)).height;
 		await box.fill("很长的验收标准".repeat(30));
-		assert.ok((await box.boundingBox()).height > before, "写长了就长高");
+		assert.ok((await placed(box)).height > before, "写长了就长高");
 
 		const scope = page.locator(".scope");
 		await page.locator('.subtasks-edit li', { has: page.getByLabel("子任务 api 的目标") }).getByRole("button", { name: "不做" }).click();
@@ -1286,9 +1303,9 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 
 		await view.getByRole("button", { name: "全部" }).click();
 		const human = row("确认契约").locator(".bar");
-		const before = (await human.boundingBox())!.width;
+		const before = (await placed(human)).width;
 		await view.getByRole("button", { name: "按真实比例" }).click();
-		await until(async () => ((await human.boundingBox())?.width ?? 0) > before * 3, "真实比例下等人占大头");
+		await until(async () => (await placed(human)).width > before * 3, "真实比例下等人占大头");
 
 		await view.getByRole("button", { name: "导出" }).click();
 		const text = await view.locator(".export textarea").inputValue();
@@ -1352,10 +1369,12 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator('.chip[aria-pressed="true"]', { hasText: "7 天" }).waitFor();
 		await page.route(/\/observability\?/, async (route: any) => {
 			const response = await route.fetch();
-			await route.fulfill({ response, json: { ...await response.json(), reviewer: { model: "local/haiku", failed: 3, why: "模型的回答不合格式" } } });
+			await route.fulfill({ response, json: { ...await response.json(), reviewer: { model: "local/haiku", failed: 3, why: "模型的回答不合格式" }, stepFilter: "none" } });
 		});
+		assert.equal(await page.getByText("没配过滤模型").count(), 0);
 		await page.getByRole("button", { name: "24 小时" }).click();
 		await page.locator(".notice", { hasText: "最近 3 次不可逆复核都没有看成（模型 local/haiku：模型的回答不合格式）" }).waitFor();
+		await page.locator(".notice", { hasText: "没配过滤模型：说不清的命令只记录、不拦" }).waitFor();
 
 		fx.trace.chains.set("t-purge", { ok: false, brokenAt: 3 });
 		await page.getByRole("button", { name: "校验一遍" }).click();

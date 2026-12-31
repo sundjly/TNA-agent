@@ -331,7 +331,7 @@ data: { "gseq", "taskId", "type", "state", "version", "at" }
 |---|---|
 | `GET /tasks/:id/trace` | 这个任务（含看得见的子任务）从提问到交付的每一步 |
 | `GET /tasks/:id/trace?format=otlp` | 同样的内容，OTLP/JSON 格式；进行中的步骤不导出 |
-| `GET /observability?project&hours` | 一段时间内的汇总，`hours` 1–168，缺省 24。只统计本人看得见的任务。不可逆复核最近连续 3 次以上没看成时多一个 `reviewer: { model, failed, why }`；没轮到问模型的不算，同一父任务的算一次，有一次成功就没有这个字段 |
+| `GET /observability?project&hours` | 一段时间内的汇总，`hours` 1–168，缺省 24。只统计本人看得见的任务。不可逆复核最近连续 3 次以上没看成时多一个 `reviewer: { model, failed, why }`；没轮到问模型的不算，同一父任务的算一次，有一次成功就没有这个字段。有本机 agent 而没配过滤模型时多一个 `stepFilter: "none"`：规则说不清、名单没管的命令只记录、不拦 |
 | `GET /observability/integrity?project` | 重算事件日志的哈希链。一次最多查 500 个任务，`total` 大于 `checked` 说明没查全 |
 | `GET /me/preferences` | `{ preferences }`；没设过为 `null` |
 | `POST /me/preferences` | `{ theme, mode, glass, lang?, notify? }`，整份覆盖。`lang` 为 `auto` / `zh` / `en`，`notify` 为是否弹系统提醒；不传的按 `auto` 和开处理 |

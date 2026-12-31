@@ -40,6 +40,9 @@ test("R3：第一次确认后进入第二步", () => {
 	assert.equal(batchEligibility(r3([])), "R3 只能单独审阅");
 	assert.match(batchEligibility(card()), /要先查看/);
 	assert.equal(batchEligibility(card({ mustInspect: [] })), "");
+	const onPhone = (risk?: string) => batchEligibility(card({ risk, mustInspect: [] }), true);
+	assert.deepEqual([onPhone("R0"), onPhone("R1")], ["", ""]);
+	for (const risk of ["R2", "R3", undefined]) assert.equal(onPhone(risk), "风险较高，请到电脑上看过再接受", `${risk} 不在手机上接受`);
 });
 
 test("有未验证项时结论不能是通过色，且一定写出未验证", () => {

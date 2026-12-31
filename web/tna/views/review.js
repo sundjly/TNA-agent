@@ -2,8 +2,9 @@
 import { h, icon } from "../dom.js";
 import { tr, ts } from "../i18n.js";
 import {
-	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
+	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, needsComputer, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
+import { onPhone } from "../native.js";
 import { anchorLabel, answer, cardFacts, deepReview, lastReturn, quoteFate, reviewQueue, stoppers, testsWanted } from "../review-model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
@@ -494,9 +495,16 @@ function actionBar(ctx, card, version, task) {
 			h("div", { className: "actions" }, others, button(ctx, tr`回收件箱`, () => ctx.go({ view: "inbox" }), { kind: "primary" })));
 	}
 	const waiting = Date.now() < held;
+	const elsewhere = onPhone() && needsComputer(card.risk);
+	const firstDone = state.confirmedByMe ? tr`第 1 次确认是你做的。任务还没有验收。` : tr`${card.confirmations.by.join(tr`、`)} 已确认过一次。任务还没有验收。`;
 	let second = null;
 	let primary = null;
-	if (state.step === 2) {
+	if (elsewhere) {
+		second = h("div", { className: "on-computer", role: "note" },
+			state.step === 2 && h("p", null, firstDone),
+			h("p", null, h("strong", null, tr`风险较高，请到电脑上看过再接受`), " ", h("span", { className: "hint" }, tr`电脑上的收件箱里也有这一件。`)),
+			button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { key: "copy-link" }));
+	} else if (state.step === 2) {
 		const ackKey = `ack:${card.taskId}:${version}`;
 		if (!armed.has(ackKey)) {
 			armed.set(ackKey, Date.now() + ARM_MS);
@@ -504,7 +512,7 @@ function actionBar(ctx, card, version, task) {
 		}
 		second = h("div", { className: "second-step", role: "group", ariaLabel: tr`第二次确认` },
 			h("h3", null, tr`第 2 步：核对不可逆内容`),
-			h("p", null, state.confirmedByMe ? tr`第 1 次确认是你做的。任务还没有验收。` : tr`${card.confirmations.by.join(tr`、`)} 已确认过一次。任务还没有验收。`),
+			h("p", null, firstDone),
 			card.irreversible.length > 0 && h("ul", { className: "irreversible", ariaLabel: tr`不可逆操作` }, card.irreversible.map((e) => h("li", null, label(EFFECT_LABELS, e)))),
 			h("ul", null, [...card.riskReasons, ...card.evidence.filter((e) => e.kind === "irreversible" && !e.dismissed).map((e) => e.title)].map((r) => h("li", null, ts(r)))),
 			h("p", { className: "hint" }, tr`在这里验收只会推送分支，不会替你执行这些操作。`),
@@ -519,7 +527,7 @@ function actionBar(ctx, card, version, task) {
 	return h("div", { className: "action-bar" },
 		which && h("div", { className: "panel-wrap" }, panelFor(ctx, card, version, which, () => ctx.setDraft(panelKey, ""))),
 		second,
-		state.missing.length > 0 && h("div", { className: "missing", role: "status" }, tr`接受前还要看 ${state.missing.length} 项：`,
+		!elsewhere && state.missing.length > 0 && h("div", { className: "missing", role: "status" }, tr`接受前还要看 ${state.missing.length} 项：`,
 			state.missing.map((id) => button(ctx, BLOCK_LABELS[id] ?? id, () => jump(ctx, card, id), { kind: "link", key: `need:${id}` }))),
 		h("div", { className: "actions" }, primary, others, h("span", { className: "keys review-keys" }, KEYS().map(([key, text]) => h("span", null, h("kbd", null, key), text)))));
 }
@@ -761,7 +769,7 @@ export const reviewView = {
 			verdictHero(ctx, card),
 			stoodIn(card),
 			rivalsView(ctx, card),
-			card.state === "in_review" && deepReview(card) && h("p", { className: "notice phone-only" }, tr`这件要细看，建议到电脑上审。`, " ", button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { kind: "link" })),
+			card.state === "in_review" && deepReview(card) && !needsComputer(card.risk) && onPhone() && h("p", { className: "notice" }, tr`这件要细看，建议到电脑上审。`, " ", button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { kind: "link" })),
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, describe, test } from "node:test";
+import { placed } from "./fixtures/web-placed.ts";
 
 let chromium: any;
 try {
@@ -15,11 +16,11 @@ let WORKSPACE: string;
 let browser: any;
 const fixtures = new Set<any>();
 
-async function open(options: { fixture?: Record<string, unknown>; hash?: string; phone?: boolean; allow?: RegExp; locale?: string; init?: () => void } = {}) {
+async function open(options: { narrow?: boolean;  fixture?: Record<string, unknown>; hash?: string; phone?: boolean; allow?: RegExp; locale?: string; init?: () => void } = {}) {
 	const fx = await startFixture({ review: true, ...options.fixture });
 	fixtures.add(fx);
 	const context = await browser.newContext({
-		viewport: options.phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, hasTouch: Boolean(options.phone), isMobile: Boolean(options.phone),
+		viewport: options.phone ? { width: 390, height: 844 } : { width: options.narrow ? 420 : 1280, height: 800 }, hasTouch: Boolean(options.phone), isMobile: Boolean(options.phone),
 		locale: options.locale ?? "zh-CN", permissions: ["clipboard-read", "clipboard-write"],
 	});
 	context.setDefaultTimeout(6000);
@@ -118,8 +119,7 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		assert.equal(await at(), "52%");
 		assert.equal(await range.inputValue(), "52");
 		// 拖到一半后台刷新：不断开，松手后才重绘，停在拖到的位置
-		await range.evaluate((e: HTMLElement) => e.scrollIntoView({ block: "center" }));
-		const box = await range.boundingBox();
+		const box = await placed(range, { center: true });
 		const drag = (x: number) => page.mouse.move(box.x + box.width * x, box.y + box.height / 2);
 		await drag(0.52);
 		await page.mouse.down();
@@ -149,8 +149,7 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		const pair = wide(page);
 		await pair.getByRole("button", { name: "框选留言" }).click();
 		const layer = page.locator(".region-layer");
-		await layer.evaluate((e: HTMLElement) => e.scrollIntoView({ block: "center" }));
-		const box = await layer.boundingBox();
+		const box = await placed(layer, { center: true });
 		await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5);
 		await page.mouse.down();
 		await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.3, { steps: 4 });
@@ -492,13 +491,104 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		await bare.done();
 	});
 
-	test("手机：深度审阅提示去电脑；diff 行点一下就能留言；没有横向溢出，按钮够大", async () => {
+	test("手机上 R2 不能接受、批量也不收它；R1 照旧；横过来一样；电脑上拉窄的窗口不受影响", async () => {
 		const s = await open({ phone: true, hash: "#/review/t-auth" });
 		const { page, fx } = s;
-		await page.locator(".phone-only", { hasText: "建议到电脑上审" }).waitFor();
+		const note = page.locator(".action-bar .on-computer");
+		await note.waitFor();
+		assert.match(await note.innerText(), /风险较高，请到电脑上看过再接受[\s\S]*复制链接/);
+		await page.setViewportSize({ width: 844, height: 390 });
+		await page.waitForTimeout(100);
+		assert.deepEqual([await note.count(), await page.locator(".btn.accept").count()], [1, 0], "横过来还是手机");
+		await page.setViewportSize({ width: 390, height: 844 });
+		await note.getByRole("button", { name: "复制链接" }).tap();
+		await page.locator(".flash", { hasText: "已复制" }).waitFor();
+		await page.keyboard.press("a");
+		for (const name of ["要求修改", "接管", "拒绝"]) assert.equal(await page.locator(".action-bar").getByRole("button", { name }).isEnabled(), true, name);
+
+		await go(page, "#/inbox");
+		await page.locator('li[data-id="review:t-auth"]', { hasText: "要到电脑上接受" }).waitFor();
+		assert.doesNotMatch(await page.locator('li[data-id="review:t-pages"]').innerText(), /到电脑上/);
+		fx.touch("t-bug3", (t: any) => (t.risk.level = "R2"));
+		await page.getByRole("button", { name: "一起看结论" }).tap();
+		await page.locator(".batch-list li", { hasText: "不在本批：风险较高，请到电脑上看过再接受" }).waitFor();
+		await page.getByRole("button", { name: "接受这 2 个" }).waitFor();
+		await go(page, "#/batch/t-bug1,t-bug2,t-bug3");
+		await page.locator('[data-task="t-bug3"]', { hasText: "不在本批：风险较高" }).waitFor();
+		await page.getByRole("button", { name: "接受选中的 2 件" }).tap();
+		await until(() => fx.db.tasks.get("t-bug1").state === "accepted", "R1 照旧能批量接受");
+		assert.deepEqual(last(fx, "/batch/accept").items.map((i: any) => i.taskId), ["t-bug1", "t-bug2"]);
+		await s.done();
+
+		const desk = await open({ narrow: true, hash: "#/review/t-auth" });
+		await desk.page.locator(".action-bar .btn.accept").waitFor();
+		assert.equal(await desk.page.locator(".on-computer").count(), 0);
+		await go(desk.page, "#/inbox");
+		await desk.page.locator('li[data-id="review:t-auth"]').waitFor();
+		assert.equal(await desk.page.getByText("要到电脑上接受").count(), 0);
+		await desk.done();
+
+		// 手机应用里打开的一律算，平板也算
+		const app = await open({ hash: "#/review/t-auth", init: () => { (window as any).tnaHost = { kind: "phone", platform: "ios", tell() {} }; } });
+		await app.page.locator(".action-bar .on-computer").waitFor();
+		assert.equal(await app.page.locator(".btn.accept").count(), 0);
+		await app.done();
+	});
+
+	test("diff 后到：正在看的那块停在原处；刚好按着的那一下不丢，松手后补画", async () => {
+		const s = await open({ phone: true, hash: "#/inbox" });
+		const { page } = s;
+		let free = () => {};
+		const hold = () => {
+			const gate = new Promise<void>((r) => (free = r));
+			return page.route(/\/artifacts\//, async (route: any) => {
+				await gate;
+				await route.continue();
+			});
+		};
+		const height = () => page.evaluate(() => document.documentElement.scrollHeight);
+		await hold();
+		await go(page, "#/review/t-auth");
+		const reading = page.locator('[data-block="unverified"]');
+		await reading.waitFor();
+		await page.waitForTimeout(300);
+		await reading.evaluate((e: HTMLElement) => window.scrollBy(0, e.getBoundingClientRect().top - 200));
+		const before = await placed(reading);
+		const short = await height();
+		free();
+		await until(async () => (await height()) > short + 300, "diff 出来了");
+		assert.ok(Math.abs((await placed(reading)).y - before.y) < 2, `${before.y} → ${(await placed(reading)).y}`);
+
+		await go(page, "#/inbox");
+		await page.locator(".item-row").first().waitFor();
+		await page.unroute(/\/artifacts\//);
+		await hold();
+		await go(page, "#/review/t-auth");
+		await reading.waitFor();
+		await page.waitForTimeout(300);
+		const at = await placed(page.locator('[data-key="do-changes"]'));
+		await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+		await page.mouse.down();
+		const loading = await height();
+		free();
+		await page.waitForTimeout(300);
+		assert.equal(await height(), loading, "按着的时候不换元素");
+		await page.mouse.up();
+		await page.locator(".panel textarea").waitFor();
+		await until(async () => (await height()) > loading + 300, "松手后补上");
+		await s.done();
+	});
+
+	test("手机：要细看的提示去电脑；diff 行点一下就能留言；没有横向溢出，按钮够大", async () => {
+		const s = await open({ phone: true, hash: "#/review/t-auth" });
+		const { page, fx } = s;
+		await page.locator(".on-computer").waitFor();
+		assert.equal(await page.getByText("建议到电脑上审").count(), 0, "已经写明不能接受，不再说一遍");
 		await go(page, "#/review/t-pages");
 		await page.locator(".doc").waitFor();
-		assert.equal(await page.locator(".phone-only", { hasText: "建议到电脑上审" }).count(), 0);
+		assert.equal(await page.getByText(/到电脑上/).count(), 0);
+		await page.locator(".btn.accept").waitFor();
+		fx.touch("t-pages", (t: any) => (t.risk.sensitiveSurfaces = ["鉴权"]));
 		await page.locator(".line.add", { hasText: "CaptchaSlider" }).tap();
 		await page.getByLabel("对第 23 行的意见").fill("少个占位");
 		await page.locator(".comment-form").getByRole("button", { name: "添加评论" }).tap();

@@ -6,7 +6,7 @@ import { createAttention, createInspection, createLatest, isStale } from "./mode
 import { createAppearance, MODES, THEMES } from "./appearance.js";
 import { createDevices } from "./devices.js";
 import { createFocus } from "./focus.js";
-import { markHost, tellHost } from "./native.js";
+import { markHost, onPhoneChange, tellHost } from "./native.js";
 import { createReminders } from "./notify.js";
 import { createPush } from "./push.js";
 import { createPalette } from "./palette.js";
@@ -86,6 +86,11 @@ let stream;
 let composing = false;
 /** 正拖着滑杆或在截图上框选：这时换掉元素，拖动就断了 */
 let dragging = false;
+/** 按下还没松开：这时换掉元素，这一下点按就丢了。攒下的重绘松开后补上 */
+let pressing = 0;
+let missed = false;
+/** 这次重绘是数据到了引起的，不是人点的：正在看的地方不能动 */
+let holdPlace = false;
 let frame = 0;
 let reloadTimer;
 let refreshTimer;
@@ -169,7 +174,7 @@ const ctx = {
 			load().then(
 				(value) => Object.assign(res, { state: "ok", value }),
 				(err) => Object.assign(res, { state: "error", error: err.message }),
-			).then(render);
+			).then(arrived);
 		}
 		return res;
 	},
@@ -228,12 +233,14 @@ async function reload() {
 		const next = await view.load(ctx, forRoute);
 		if (!current()) return;
 		readInView = looking;
+		// 读到一半人回来了：那时还不知道这次没算看过，在这里补
+		if (!looking && viewing()) void reload();
 		if (isStale(data?.version, next?.version)) return;
 		const changed = JSON.stringify(next) !== JSON.stringify(data) || loadError !== "";
 		if (data !== undefined && changed) view.changed?.(ctx, data, next, own);
 		data = next;
 		loadError = "";
-		if (changed) render();
+		if (changed) arrived();
 	} catch (err) {
 		if (!current() || err.status === 401) return;
 		// 已经有内容时，刷新失败不清空屏幕
@@ -251,19 +258,49 @@ function scheduleReload() {
 	reloadTimer = setTimeout(() => (composing ? scheduleReload() : void reload()), 150);
 }
 
-/** 下一帧重绘；输入法组字、拖动期间不动 DOM */
+/** 下一帧重绘；输入法组字、拖动、按着的时候不动 DOM */
 function render() {
-	if (frame || composing || dragging) return;
+	if (pressing) missed = true;
+	if (frame || composing || dragging || pressing) return;
 	frame = requestAnimationFrame(() => {
 		frame = 0;
-		if (!composing && !dragging) paint();
+		if (pressing) missed = true;
+		else if (!composing && !dragging) paint();
 	});
+}
+
+function arrived() {
+	holdPlace = true;
+	render();
+}
+
+function lifted() {
+	clearTimeout(pressing);
+	pressing = 0;
+	if (!missed) return;
+	missed = false;
+	render();
+}
+
+/** 人正看着哪：点过还在眼前的那个控件，不然是占着屏幕上部的那一块。操作条贴在屏幕底部，自己不会动，不算 */
+function readingAt() {
+	if (window.scrollY === 0) return undefined;
+	const top = document.querySelector("header").offsetHeight;
+	const at = (el) => el.getBoundingClientRect();
+	const focused = document.activeElement?.closest("#view [data-key]");
+	const seen = focused && !focused.closest(".action-bar") && at(focused).bottom > top && at(focused).top < window.innerHeight;
+	const el = seen ? focused : [...document.querySelectorAll("#view [data-block]")].find((b) => at(b).bottom > window.innerHeight / 3 && at(b).top < window.innerHeight);
+	if (!el) return undefined;
+	const [name, value] = seen ? ["key", el.dataset.key] : ["block", el.dataset.block];
+	return { selector: `#view [data-${name}="${CSS.escape(value)}"]`, top: at(el).top };
 }
 
 function paint() {
 	const active = document.activeElement;
 	const focusKey = active?.dataset?.key;
 	const caret = focusKey && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : undefined;
+	const place = holdPlace ? readingAt() : undefined;
+	holdPlace = false;
 	const scrolls = new Map([...document.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, [el.scrollLeft, el.scrollTop]]));
 
 	$("shell").hidden = !me;
@@ -314,6 +351,8 @@ function paint() {
 			if (caret && target.setSelectionRange && target.type !== "number") target.setSelectionRange(...caret);
 		}
 	}
+	const moved = place && document.querySelector(place.selector);
+	if (moved) window.scrollBy(0, moved.getBoundingClientRect().top - place.top);
 	for (const fn of after.splice(0)) fn();
 	tip.refresh();
 
@@ -466,6 +505,7 @@ const push = createPush({ api, onOpen(category) {
 } });
 bindStatic(document.documentElement);
 markHost(document.documentElement);
+onPhoneChange(() => me && render());
 const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install, push, focus: createFocus({ api, say: ctx.say }), devices: createDevices({ api, say: ctx.say, me: () => me, isOpen: () => $("appearance").open }) });
 if (pickedLang) appearance.preview(pickedLang);
 
@@ -653,6 +693,15 @@ document.addEventListener("compositionend", () => {
 	render();
 });
 document.addEventListener("pointerdown", (e) => (dragging = Boolean(e.target.closest?.(".compare-range, .region-layer"))), true);
+// 触屏上 click 比 pointerup 晚一点到；按住不放也不能一直不画
+const pressFor = (ms) => {
+	clearTimeout(pressing);
+	pressing = setTimeout(lifted, ms);
+};
+window.addEventListener("pointerdown", () => pressFor(1000), true);
+window.addEventListener("pointerup", () => pressing && pressFor(80), true);
+// blur 不能在捕获阶段听：按下时别的控件失焦也会到这里
+for (const [type, early] of [["click", true], ["pointercancel", true], ["blur", false]]) window.addEventListener(type, lifted, early);
 for (const type of ["pointerup", "pointercancel", "blur"]) {
 	window.addEventListener(type, () => {
 		if (!dragging) return;
