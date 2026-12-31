@@ -7,7 +7,7 @@ import { unaccounted } from "./accounted.ts";
 import { definiteHits } from "./content.ts";
 import { MAX_SCRIPTS, type RepoFiles } from "./scripts.ts";
 import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql, destructiveSqlAll } from "./commands.ts";
-import { counterGaps, type CounterInfo, isCode, vouches } from "../evidence/counter.ts";
+import { counterGaps, type CounterInfo, isCode, unproven, vouches } from "../evidence/counter.ts";
 import { type DiffFile, parseDiff } from "./diff.ts";
 
 export const ENGINE_VERSION = "risk-3";
@@ -93,8 +93,9 @@ function exercise(file: DiffFile, live: string[], repo: string, counter: Counter
 	}
 	const proof = counter?.repo === repo && counter.skipped === undefined && counter.live && counter.tried > 0 ? counter.proof?.find((p) => p.path === path) : undefined;
 	if (!proof) {
-		raise(`没有检查实际跑到过这处改动：${path}`);
-		out.unverified.add(`没有检查实际跑到过这处改动：${path}`);
+		const what = unproven(counter?.repo === repo ? counter : undefined, path);
+		raise(what);
+		out.unverified.add(what);
 	} else if (proof.open) {
 		out.unverified.add(`这处改动有的行改坏了没被发现，或没来得及试：${path}`);
 	} else if (proof.blind.length > 0) {

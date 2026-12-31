@@ -60,6 +60,8 @@ export interface ApprovalRequest {
 	path?: string;
 	reason: string;
 	expiresAt: number;
+	/** 这一步的调用编号。只有保证「没收到放行就绝不执行」的执行端才给：等批复时中断的，就能算没执行 */
+	callId?: string;
 	/** 有它才能选「这个任务里同一步都允许」；不可逆的没有 */
 	grantKey?: string;
 }
@@ -85,20 +87,28 @@ export interface StepRequest {
 /** by：过滤 agent 的模型、grant:<人>，或 none（没有过滤 agent，照名单放行） */
 export type StepVerdict = { allow: true; by: string } | { allow: false; reason: string; grantKey?: string };
 
+/** 比命令文字用：空格多一个少一个算同一条。换行会改变意思，不动 */
+export const sameText = (command: string): string => command.trim().replace(/[ \t]+/g, " ");
+
 export interface ToolDenial {
 	tool: string;
 	command?: string;
 	path?: string;
 	rule: string;
 	reason: string;
+	/** 问过人、没批下来；没有 by = 时限内没人答复；stopped = 还没等到答复，运行就停了。没有这一项 = 策略直接拒的 */
+	approval?: { by?: string; stopped?: true };
+	/** 从输出文字里认出来的，不是执行端报的：agent 自己也打得出那行字，不能当作没执行 */
+	inferred?: true;
 }
 
 /**
  * 运行里的一步，只供链路追踪。callId / id 在一次运行内稳定：重连、接回之后同一步会再报一遍，按它去重。
+ * ran 只在没放行的调用又来了结果时给：真跑过、确实没跑；不给 = 只知道报了失败，分不清。
  * 事件不带时间：执行端与编排器的时钟不保证一致，由收到的一方计时。
  */
 export type RunStep =
-	| { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; command?: string; path?: string; ok?: boolean; replayed?: boolean }
+	| { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; command?: string; path?: string; ok?: boolean; replayed?: boolean; ran?: boolean }
 	| { kind: "denied"; callId?: string; denial: ToolDenial }
 	/** first = 开始收到回复；end = 这一轮回复收完 */
 	| { kind: "model"; phase: "first" }
@@ -109,8 +119,9 @@ export type RunStep =
 export interface RunHooks {
 	/** 自上次回调以来的增量，不是累计值 */
 	onUsage(delta: Usage): void;
-	/** agent 发起过的命令（含被拒的）：风险判定宁可高估 */
+	/** agent 提出的命令，裁决之前就报；没有别的消息就算执行过。同一次调用的 onStep 紧跟着报 */
 	onCommand(command: string): void;
+	/** 策略拒绝的；人拒绝的、没人批的只走 onStep */
 	onToolDenied(denial: ToolDenial): void;
 	/** 重连或进程重启后同一审批可能再次上报，按 approvalId 去重 */
 	onApproval(request: ApprovalRequest): void;

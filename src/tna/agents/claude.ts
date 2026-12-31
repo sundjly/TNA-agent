@@ -23,6 +23,13 @@ const changeOf = ({ file_path: _f, path: _p, notebook_path: _n, ...change }: Rec
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
 
+/** 命令真跑过，失败结果以退出码开头；被钩子拦下的，前面有这么一句（Claude Code 2.1.358 实测）。别的开头分不清 */
+export function ranOf(content: unknown): boolean | undefined {
+	const said = Array.isArray(content) ? (content as { text?: unknown }[]).map((c) => c?.text).find((t) => typeof t === "string") : content;
+	if (typeof said !== "string") return undefined;
+	return /^(?:Error: )?Exit code \d+\b/.test(said) ? true : /^(?:Error: )?PreToolUse:\S+ hook error: /.test(said) ? false : undefined;
+}
+
 export function claudeAction(tool: string, input: Record<string, unknown>, cwd?: string): ToolAction {
 	const at = cwd ? { cwd } : {};
 	const path = text(input.file_path) ?? text(input.notebook_path) ?? text(input.path);
@@ -55,7 +62,7 @@ interface Line {
 	errors?: string[];
 	total_cost_usd?: number;
 	modelUsage?: Record<string, ModelUsage>;
-	message?: { id?: string; content?: { type: string; text?: string; tool_use_id?: string; is_error?: boolean }[] | string };
+	message?: { id?: string; content?: { type: string; text?: string; tool_use_id?: string; is_error?: boolean; content?: unknown }[] | string };
 	event?: { type: string; message?: { id?: string }; usage?: StreamUsage };
 }
 
@@ -169,7 +176,7 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 			} else if (line.type === "assistant" && Array.isArray(line.message?.content)) {
 				for (const block of line.message.content) if (block.type === "text" && block.text?.trim() && !thread) context.onText(block.text);
 			} else if (line.type === "user" && Array.isArray(line.message?.content)) {
-				for (const block of line.message.content) if (block.type === "tool_result" && block.tool_use_id) context.onToolEnd(block.tool_use_id, block.is_error !== true);
+				for (const block of line.message.content) if (block.type === "tool_result" && block.tool_use_id) context.onToolEnd(block.tool_use_id, block.is_error !== true, ranOf(block.content));
 			} else if (line.type === "result") {
 				final = line;
 				const totals = Object.values(line.modelUsage ?? {}).reduce<{ input: number; output: number; cacheRead: number }>((sum, u) => ({

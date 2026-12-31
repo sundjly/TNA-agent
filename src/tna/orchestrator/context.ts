@@ -10,6 +10,7 @@ import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
 import type { Actor, Ctx, DecisionRequest, InboxItem, Task, TaskEventBody, Usage, MemoryEntry } from "../types.ts";
 import { looksLikeRunnerAgent } from "../agents/runner-types.ts";
+import { COMMAND_FATE } from "./command-log.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { RunHandle, WorkBase, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
@@ -47,6 +48,8 @@ export interface Held {
 	report: AgentReport;
 	reportMissing: boolean;
 	operations: string[];
+	/** 批准过、说不清执行了没有的 */
+	unsure?: string[];
 	diff?: Omit<WorkspaceDiff, "text"> & { blob: string };
 }
 
@@ -123,7 +126,10 @@ export interface OrchState {
 	/** 当前契约草案考虑过的补充消息 */
 	drafted?: string[];
 	progress?: string;
-	commandsDropped?: boolean;
+	/** 超出上限没记下的条数；true = 以前没数过 */
+	commandsDropped?: number | true;
+	/** 执行端报的命令状态前后矛盾过 */
+	commandsContradicted?: true;
 }
 
 export interface Driver {
@@ -272,7 +278,7 @@ export class Core {
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE]);
 		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));

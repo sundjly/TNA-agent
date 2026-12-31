@@ -78,7 +78,7 @@ export async function runCodex(context: AgentRunContext): Promise<AgentResult> {
 						context.onText(item.text);
 					}
 					if (item.type === "commandExecution" || item.type === "fileChange") {
-						if (asked.has(item.id)) context.onToolEnd(item.id, item.status === "completed" && !item.exitCode);
+						if (asked.has(item.id)) context.onToolEnd(item.id, item.status === "completed" && !item.exitCode, item.status === "declined" ? false : item.status === "completed" || item.status === "failed" ? true : undefined);
 						// 没问过就做了：策略形同虚设，立即停
 						else if (item.status === "completed") settle({ kind: "failed", reason: "Codex 没有先请求许可就执行了操作，已停止；请检查它的审批设置" });
 					}

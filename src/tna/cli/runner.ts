@@ -59,7 +59,7 @@ const refused = (err: unknown): boolean => {
 };
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 /** 那台有的字段上限；超过的截断，否则整批会被拒 */
-const CAPS: Record<string, number> = { command: LIMITS.command, action: LIMITS.command, path: LIMITS.path, tool: LIMITS.name, rule: LIMITS.name, callId: LIMITS.name, reason: LIMITS.reason, message: LIMITS.reason, summary: LIMITS.text, text: LIMITS.text };
+const CAPS: Record<string, number> = { command: LIMITS.command, action: LIMITS.command, path: LIMITS.path, tool: LIMITS.name, by: LIMITS.name, rule: LIMITS.name, callId: LIMITS.name, reason: LIMITS.reason, message: LIMITS.reason, summary: LIMITS.text, text: LIMITS.text };
 const fit = <T>(value: T, key = ""): T => {
 	if (typeof value === "string") return clip(value.replaceAll("\0", "␀"), CAPS[key] ?? LIMITS.text) as T;
 	if (value === null || typeof value !== "object") return value;
@@ -213,8 +213,8 @@ class LocalRun {
 			onUsage: (usage) => this.#push({ kind: "usage", usage }),
 			onCommand: (command) => this.#push({ kind: "command", command }),
 			onToolDenied: (denial) => this.#push({ kind: "denied", denial }),
-			// 截断过的命令要让批的人知道后面还有
-			onApproval: (request) => this.#push({ kind: "approval", request: (request.command?.length ?? 0) > LIMITS.command ? { ...request, reason: `命令共 ${request.command!.length} 字，这里只显示开头 ${LIMITS.command} 字，剩下的到那台机器上看：${request.reason}` } : request }),
+			// 截断过的命令要让批的人知道后面还有。编号不带过去：隔着网络，那边说不准放行到没到，中断了照旧按执行过算
+			onApproval: ({ callId: _, ...request }) => this.#push({ kind: "approval", request: (request.command?.length ?? 0) > LIMITS.command ? { ...request, reason: `命令共 ${request.command!.length} 字，这里只显示开头 ${LIMITS.command} 字，剩下的到那台机器上看：${request.reason}` } : request }),
 			onProgress: (text) => this.#push({ kind: "progress", text }),
 			onEffect: (effect) => this.#push({ kind: "effect", effect }),
 			onStep: (step) => this.#push({ kind: "step", step }),

@@ -9,6 +9,7 @@ import { counterFeedback } from "./prompt.ts";
 import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
 import { autoDecide } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
+import { commandsOf, refusedNotes } from "./command-log.ts";
 import { evidenceConfig, type Gathered, gatherEvidence } from "./evidence.ts";
 import type { WorkspaceDiff } from "./ports.ts";
 import { diffArtifact, repoOf, sameMessages } from "./run-loop.ts";
@@ -183,8 +184,12 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		evidence: [...task.evidence.filter((e) => e.runId === undefined || e.runId === submission.runId), ...evidence],
 		contract: task.contract && { ...task.contract, criteria: task.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) },
 	};
-	const input = { ...riskInput(core, assessed, submission.repo, diff), ...(counter ? { counter } : {}) };
-	input.scripts = await commandScripts(core, driver, submission.repo, input.commands);
+	const { ran, refused } = commandsOf(core, tenantId, taskId);
+	const input: RiskInput = { ...riskInput(core, assessed, submission.repo, diff, ran), ...(counter ? { counter } : diff && noCounter(core, submission.repo, diff, checks)) };
+	input.scripts = await commandScripts(core, driver, submission.repo, ran);
+	if (!current(core, driver)) return;
+	// 分开读：没执行的脚本不占执行过的那些的名额
+	const attempts = refused.length ? refusedNotes(refused, await commandScripts(core, driver, submission.repo, refused.map((r) => r.command))) : undefined;
 	if (!current(core, driver)) return;
 	// 大 diff 的分析是同步计算，前后各让一次事件循环
 	await new Promise<void>((r) => setImmediate(r));
@@ -217,7 +222,11 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	const blind = !!diff && touchesUi(diff.files) && !evidenceConfig(core, tenantId, submission.repo)?.preview && !gathered.evidence.some((e) => e.kind === "screenshot");
 	if (blind) unverified.push(NO_PREVIEW);
 	const judged = { ...assessed, contract: assessed.contract && { ...assessed.contract, criteria: assessed.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) } };
-	const risk = harden(assessRisk({ ...input, task: judged, verifier: report }), diff, unverified, [...gathered.failures, ...broken], state.commandsDropped ?? false, blind);
+	if (attempts?.irreversible) unverified.push("agent 想执行不可逆命令但没让，请确认它没有换别的办法做成");
+	if (state.commandsContradicted) unverified.push("执行端上报的命令状态前后矛盾，按执行过处理");
+	const risk = harden(assessRisk({ ...input, task: judged, verifier: report }), diff, unverified, [...gathered.failures, ...broken], Number(state.commandsDropped ?? 0), blind);
+	// 只是告知：没发生的事不抬等级
+	risk.reasons.push(...attempts?.notes ?? []);
 	span.set({ risk: risk.level, verifier: report.conclusion });
 	core.tx(() => {
 		const fresh = current(core, driver);
@@ -309,12 +318,21 @@ const worthCounter = (core: Core, diff: WorkspaceDiff, checks: Check[]): boolean
 	core.settings.executor.fork !== undefined && core.settings.counterMs > 0 && !diff.truncated && checks.length > 0 && checks.every((c) => c.status === "pass")
 	&& diff.files.some((p) => classifyFile(p) !== "doc");
 
+const notRun = (repo: string, why: string): CounterInfo => ({ repo, checks: [], dropped: [], idle: [], unreached: [], tried: 0, caught: 0, missed: [], left: 0, held: [], live: false, skipped: clip(why, 300) });
+
+/** 压根没做反证的，只告诉风险引擎为什么，不当证据存。没有机器检查时不必说：那就是没有检查跑到 */
+function noCounter(core: Core, repo: string, diff: WorkspaceDiff, checks: Check[]): { counter: CounterInfo } | undefined {
+	if (checks.length === 0) return undefined;
+	const { executor, counterMs } = core.settings;
+	return { counter: notRun(repo, !executor.fork ? "执行端没有能拿来改坏的副本" : counterMs <= 0 ? "反证关掉了" : diff.truncated ? "改动太大，没有取全" : "检查没有全部通过") };
+}
+
 /** 做不成的写明原因，风险照旧按「没有证明」算 */
 async function counterReport(core: Core, driver: Driver, submission: Submission, diff: WorkspaceDiff, checks: Check[]): Promise<CounterInfo | undefined> {
 	const { executor, counterMs, checkTimeoutMs } = core.settings;
 	if (!executor.fork) return undefined;
 	const { repo } = submission;
-	const skipped = (why: string): CounterInfo => ({ repo, checks: [], dropped: [], idle: [], unreached: [], tried: 0, caught: 0, missed: [], left: 0, held: [], live: false, skipped: clip(why, 300) });
+	const skipped = (why: string) => notRun(repo, why);
 	const commands = [...new Set(checks.map((c) => c.criterion.command!))];
 	driver.busy = true;
 	try {
@@ -379,10 +397,9 @@ function strengthen(core: Core, tenantId: string, taskId: string, checks: Check[
 	});
 }
 
-function riskInput(core: Core, task: Task, repo: string, diff: WorkspaceDiff | undefined): RiskInput {
+function riskInput(core: Core, task: Task, repo: string, diff: WorkspaceDiff | undefined, commands: string[]): RiskInput {
 	const { db } = core.settings;
 	const { tenantId, id, taskType } = task;
-	const commands = db.all<{ command: string }>("SELECT command FROM tna_orch_commands WHERE tenant_id=? AND task_id=? ORDER BY seq", tenantId, id).map((r) => r.command);
 	const count = (outcomes: string[]) => db.get<{ n: number }>(
 		`SELECT COUNT(DISTINCT task_id) AS n FROM tna_orch_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN (${outcomes.map(() => "?").join(",")})`,
 		tenantId, taskType, repo, ...outcomes)!.n;
@@ -442,7 +459,7 @@ function contradict(core: Core, submission: Submission, report: VerifierReport, 
 }
 
 /** 编排器自己知道的缺口并进风险结论：只能抬高 */
-function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], failures: string[], commandsDropped: boolean, blind: boolean): RiskAssessment {
+function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], failures: string[], commandsDropped: number, blind: boolean): RiskAssessment {
 	const reasons = [...risk.reasons];
 	const gaps = [...unverified];
 	let level = risk.level;
@@ -469,8 +486,10 @@ function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverifie
 	}
 	if (blind) atLeast("R2");
 	if (commandsDropped) {
-		atLeast("R2");
-		gaps.push("执行过的命令超出记录上限，之后的命令没有参与风险判断");
+		atLeast("R3");
+		const gap = `命令超出记录上限，至少 ${commandsDropped} 条没有记下，分析不了它们做了什么`;
+		reasons.push(`分析失败：${gap}`);
+		gaps.push(gap);
 	}
 	if (gaps.length > 0) atLeast("R1");
 	return { ...risk, level, reasons, unverified: [...new Set([...risk.unverified.filter((u) => u !== MISSING_SHOTS || !gaps.some((g) => g.startsWith(SHOTS_GAP))), ...gaps])] };

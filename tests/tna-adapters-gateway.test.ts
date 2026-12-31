@@ -171,6 +171,7 @@ const RULES = {
 		{ match: "CASE-HAPPY", steps: [write("src/a.txt", "alpha\n"), bash("echo beta >> README.md"), done("改好了")] },
 		{ match: "CASE-SLOW", steps: [bash("echo one >> slow.txt"), { ...done("慢任务完成"), delayMs: 1500 }] },
 		{ match: "CASE-APPROVAL", steps: [write("package.json", "{\"name\":\"x\"}\n"), done("审批流程结束")] },
+		{ match: "CASE-PUSH", steps: [bash("git push origin main"), done("推送流程结束")] },
 		{ match: "CASE-HANG", steps: [{ text: "永远等不到", delayMs: 30_000 }] },
 		{ match: "CASE-DIFF", steps: [
 			bash("echo committed > committed.txt && git add committed.txt && git -c commit.gpgsign=false -c user.name=a -c user.email=a@localhost commit -q -m wip && echo loose > untracked.txt && echo changed >> kept.log && rm gone.txt"),
@@ -346,6 +347,20 @@ describe("GatewayExecutor 对真实网关", { concurrency: false }, () => {
 			assert.equal(seen.approvals.length, 1);
 		});
 	}
+
+	test("命令没被批准：说得出是哪一次调用、谁拒的", async () => {
+		const executor = rig.executor();
+		const steps: RunStep[] = [];
+		const { seen, hooks } = collect({ onStep: (s) => steps.push(s) });
+		const handle = executor.start(spec("push", "CASE-PUSH", { approvers: ["alice"] }), hooks);
+		await waitFor(() => seen.approvals.length === 1);
+		await handle.resolveApproval(seen.approvals[0]!.approvalId, false, "alice");
+		assert.equal((await handle.result).kind, "completed");
+		const start = steps.find((s) => s.kind === "tool");
+		const denied = steps.flatMap((s) => (s.kind === "denied" && !s.denial.inferred ? [s] : []));
+		assert.deepEqual(denied.map((s) => [s.callId, s.denial.command, s.denial.approval]), [[start?.kind === "tool" && start.callId, "git push origin main", { by: "alice" }]]);
+		assert.deepEqual(seen.commands, ["git push origin main"]);
+	});
 
 	test("中止：结果为 aborted，之后用同一 runId 也不会重新开跑", async () => {
 		const run = spec("abort", "CASE-HANG");
@@ -587,6 +602,50 @@ describe("不经真实网关的执行端边界", () => {
 			assert.equal(outcome.kind, "failed");
 			assert.equal((outcome as { sessionGone?: boolean }).sessionGone, true, JSON.stringify(outcome));
 		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("同样的命令一条没批、一条开始过又失败：被拒的只算没开始过的那一条", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "tna-blocked-"));
+		const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+		await new Promise<void>((r) => server.once("listening", () => r()));
+		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
+		const user = { id: "u", order: 1, role: "user", text: "x\n\n[tna-run:r1]", thinking: "" };
+		const action = { tool: "bash", kind: "shell", command: "git push origin main" };
+		const view = (text: string, streaming: boolean) => ({ type: "session.snapshot", view: { messages: [user, { id: "live", order: 2, role: "assistant", text, thinking: "" }], tools: [], approvals: [], streaming, usage, role: "owner" } });
+		let connections = 0;
+		server.on("connection", (ws) => {
+			const send = (event: unknown) => ws.send(JSON.stringify({ event }));
+			if (++connections > 1) return send(view("做完了", false));
+			send(view("", true));
+			setTimeout(() => {
+				send({ type: "tool.start", callId: "ran", action, summary: "push" });
+				send({ type: "approval.request", approvalId: "a1", action, reason: "r", expiresAt: Date.now() + 60_000 });
+				send({ type: "approval.resolved", approvalId: "a1", decision: "deny", actor: "alice" });
+				send({ type: "tool.end", callId: "ran", action, ok: false, output: "" });
+				send({ type: "tool.end", callId: "blocked", action, ok: false, output: "" });
+				send({ type: "policy.denied", callId: "denied", action, rule: "r", reason: "x" });
+				send({ type: "tool.end", callId: "denied", action, ok: false, output: "" });
+				// 开始之后才报的拒绝：跑没跑说不清
+				send({ type: "tool.start", callId: "late", action, summary: "push" });
+				send({ type: "policy.denied", callId: "late", action, rule: "r", reason: "x" });
+				send({ type: "tool.end", callId: "late", action, ok: false, output: "" });
+				ws.close(1012);
+			}, 100);
+		});
+		try {
+			mkdirSync(join(dir, "state", "runs"), { recursive: true });
+			writeFileSync(join(dir, "state", "runs", "r1.json"), JSON.stringify({ sessionRef: "s1", submitted: true, aborted: false, calls: [] }));
+			record(dir, { base: null, opened: true });
+			const executor = new GatewayExecutor(config(dir, { url: `ws://127.0.0.1:${(server.address() as { port: number }).port}` }));
+			const steps: RunStep[] = [];
+			await executor.start(spec("r1", "x", { runId: "r1", sessionRef: "s1", taskId: "t1" }), collect({ onStep: (s) => steps.push(s) }).hooks).result;
+			assert.deepEqual(steps.flatMap((s) => (s.kind === "denied" ? [[s.callId, s.denial.approval]] : [])), [["blocked", { by: "alice" }], ["denied", undefined], ["late", undefined]]);
+			assert.deepEqual(steps.flatMap((s) => (s.kind === "tool" && s.phase === "end" ? [[s.callId, s.ran]] : [])), [["ran", undefined], ["blocked", false], ["denied", false], ["late", undefined]]);
+		} finally {
+			for (const client of server.clients) client.terminate();
+			server.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

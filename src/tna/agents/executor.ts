@@ -13,7 +13,7 @@ import type { AuditInput } from "../../audit/log.ts";
 import { TnaError } from "../db.ts";
 import { costOf } from "../orchestrator/model-client.ts";
 import type { Fork } from "../evidence/counter.ts";
-import type { ExecResult, Executor, RunHandle, RunHooks, RunOutcome, RunSpec, StepVerdict, WorkBase, WorkspaceDiff } from "../orchestrator/ports.ts";
+import { type ExecResult, type Executor, type RunHandle, type RunHooks, type RunOutcome, type RunSpec, sameText, type StepVerdict, type WorkBase, type WorkspaceDiff } from "../orchestrator/ports.ts";
 import type { CommandPolicy } from "../orchestrator/settings.ts";
 import { mask } from "../trace/store.ts";
 import { ID, SessionGone, type SessionRecord, Store, sweepOnce, WorkspaceGit } from "../orchestrator/workspace-git.ts";
@@ -94,7 +94,7 @@ interface RunRecord {
 const boxKey = (sessionRef: string, use: string): string => `${sessionRef}/${use}`;
 const CHECKS = "checks";
 
-interface Pending { finish(allow: boolean, actor: string | undefined): void }
+interface Pending { finish(allow: boolean, actor: string | undefined, stopped?: boolean): void }
 
 interface RunDeps {
 	config: AgentExecutorConfig; stateDir: string; store: Store; git: WorkspaceGit; bridge: Bridge;
@@ -133,6 +133,8 @@ class AgentRun implements RunHandle {
 	/** 来问过策略的调用，不论放没放行 */
 	readonly #asked = new Set<string>();
 	readonly #tools = new Map<string, ToolAction>();
+	/** 没放行的命令 */
+	readonly #refused = new Map<string, string>();
 	/** 本次运行里人已经批准过改的文件，不必每改一次问一次 */
 	readonly #granted = new Set<string>();
 	#stop: StopReason | undefined;
@@ -152,7 +154,7 @@ class AgentRun implements RunHandle {
 			.catch((err): RunOutcome => ({ kind: "failed", reason: errorText(err), ...(err instanceof SessionGone ? { sessionGone: true } : {}) }))
 			.then((outcome) => {
 				this.#settled = true;
-				for (const pending of [...this.#pending.values()]) pending.finish(false, undefined);
+				for (const pending of [...this.#pending.values()]) pending.finish(false, undefined, true);
 				return outcome;
 			});
 	}
@@ -164,7 +166,7 @@ class AgentRun implements RunHandle {
 	#halt(why: StopReason): void {
 		this.#stop ??= why;
 		this.#cancel.abort();
-		for (const pending of [...this.#pending.values()]) pending.finish(false, undefined);
+		for (const pending of [...this.#pending.values()]) pending.finish(false, undefined, true);
 	}
 
 	#call(hook: () => void): void {
@@ -299,9 +301,16 @@ class AgentRun implements RunHandle {
 			onUsage: (delta) => this.#usage(agent, delta),
 			onText: (text) => this.#call(() => this.#hooks.onProgress(text.slice(0, 500))),
 			onModel: (phase) => this.#call(() => this.#hooks.onStep?.({ kind: "model", phase })),
-			onToolEnd: (callId, ok) => {
+			onToolEnd: (callId, ok, ran) => {
 				// 没来问过就执行成功了：钩子被别处的设置关掉了，策略与审计都落空，不能接着跑
 				if (ok && !this.#asked.has(callId)) this.#fail(`${agent.name ?? agent.id} 没有经过策略检查就执行了操作，已停止。检查它的设置里是否关掉了钩子`);
+				const refused = this.#refused.get(callId);
+				if (refused !== undefined && (ok || ran)) {
+					// 没放行却真跑了：拒绝没拦住，成没成都按执行过算
+					this.#refused.delete(callId);
+					this.#call(() => this.#hooks.onCommand(refused));
+					this.#call(() => this.#hooks.onStep?.({ kind: "tool", phase: "end", callId, tool: "bash", command: refused, ok, ...(ok ? {} : { ran: true }) }));
+				} else if (refused !== undefined && ran === undefined) this.#call(() => this.#hooks.onStep?.({ kind: "tool", phase: "end", callId, tool: "bash", command: refused, ok }));
 				this.#toolEnd(callId, ok);
 			},
 			touch: () => this.#touch(),
@@ -438,6 +447,8 @@ class AgentRun implements RunHandle {
 		const label = clip(`${shown.tool}: ${shown.command ?? shown.path ?? ""}`, 300);
 		if (action.kind !== "meta" && action.kind !== "tna") {
 			this.#tools.set(callId, action);
+			// 同一次调用又问一遍：看这一遍的答复
+			if (action.kind === "bash" && action.command && sameText(this.#refused.get(callId) ?? "") === sameText(action.command)) this.#refused.delete(callId);
 			// 审计写不进去就不许执行
 			this.#audit({ kind: "tool.call", callId, summary: label, tool: shown.tool, ...(shown.command ? { command: shown.command } : {}), ...(shown.path ? { path: shown.path } : {}), verdict: verdict.decision, ...(verdict.decision === "allow" ? {} : { rule: verdict.rule }) });
 			if (action.kind === "bash" && action.command) this.#call(() => this.#hooks.onCommand(action.command!));
@@ -448,6 +459,7 @@ class AgentRun implements RunHandle {
 		if (verdict.decision === "deny") {
 			const denial = { ...shown, rule: verdict.rule, reason: verdict.reason };
 			this.#tools.delete(callId);
+			if (action.kind === "bash" && action.command) this.#refused.set(callId, action.command);
 			this.#call(() => this.#hooks.onStep?.({ kind: "denied", callId, denial }));
 			this.#call(() => this.#hooks.onToolDenied(denial));
 			return { allow: false, message: `策略拒绝（${verdict.rule}）：${verdict.reason}。不要换写法重试；确实需要的话，在最终报告里说明原因交给人决定。` };
@@ -493,14 +505,14 @@ class AgentRun implements RunHandle {
 		this.#call(() => this.#hooks.onEffect?.({ callId, command, action: command ? action.command! : `${action.tool}: ${(action.paths ?? []).join("、")}`, ...(ok === undefined ? {} : { ok }) }));
 	}
 
-	#ask(callId: string, shown: { command?: string; path?: string }, label: string, reason: string, rule: string, grantKey: string | undefined): Promise<Authorization> {
+	#ask(callId: string, shown: { tool: string; command?: string; path?: string }, label: string, reason: string, rule: string, grantKey: string | undefined): Promise<Authorization> {
 		const { approvalTimeoutMs } = this.#deps.config;
 		const approvalId = `${this.spec.runId}-${++this.#approvals}`;
 		const expiresAt = Date.now() + approvalTimeoutMs;
 		this.#audit({ kind: "approval.request", callId, summary: label, rule });
 		return new Promise((done) => {
 			const timer = setTimeout(() => finish(false, undefined), approvalTimeoutMs);
-			const finish = (allow: boolean, actor: string | undefined) => {
+			const finish = (allow: boolean, actor: string | undefined, stopped = false) => {
 				if (!this.#pending.delete(approvalId)) return;
 				clearTimeout(timer);
 				this.#tick = Date.now();
@@ -510,12 +522,16 @@ class AgentRun implements RunHandle {
 				} catch {
 					allow = false; // 留不下痕就不放行
 				}
-				if (!allow) this.#tools.delete(callId);
+				if (!allow) {
+					this.#tools.delete(callId);
+					if (shown.tool === "bash" && shown.command) this.#refused.set(callId, shown.command);
+					this.#call(() => this.#hooks.onStep?.({ kind: "denied", callId, denial: { ...shown, rule, reason: actor ? `${actor} 拒绝了这一步` : stopped ? "还没等到批复，运行就停了" : "没有人在时限内批准", approval: actor ? { by: actor } : stopped ? { stopped: true } : {} } }));
+				}
 				done(allow ? { allow: true } : { allow: false, message: actor ? `${actor} 拒绝了这一步，请换别的做法，或在最终报告里说明` : "没有人在时限内批准这一步，按拒绝处理；跳过它，并在最终报告里说明" });
 			};
 			// 先登记再通知：答复可能在通知的回调里就来了
 			this.#pending.set(approvalId, { finish });
-			this.#call(() => this.#hooks.onApproval({ approvalId, summary: label, ...(shown.command ? { command: shown.command } : {}), ...(shown.path ? { path: shown.path } : {}), reason, expiresAt, ...(grantKey ? { grantKey } : {}) }));
+			this.#call(() => this.#hooks.onApproval({ approvalId, callId, summary: label, ...(shown.command ? { command: shown.command } : {}), ...(shown.path ? { path: shown.path } : {}), reason, expiresAt, ...(grantKey ? { grantKey } : {}) }));
 		});
 	}
 
@@ -535,7 +551,8 @@ class AgentRun implements RunHandle {
 		const pending = this.#pending.get(approvalId);
 		if (!pending) throw new TnaError("conflict", "审批不存在或已经处理");
 		if (allow && !(this.spec.approvers ?? []).includes(actor)) throw new TnaError("forbidden", `${actor} 不在这次运行的审批人里`);
-		pending.finish(allow, actor);
+		// 编排器那边决策超时，也是走到这里来拒绝的：那不是哪个人拒绝的
+		pending.finish(allow, this.spec.approvers?.includes(actor) === false ? undefined : actor);
 	}
 
 	async abort(): Promise<void> {

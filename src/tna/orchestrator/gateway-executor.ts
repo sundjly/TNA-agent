@@ -224,6 +224,14 @@ class Run implements RunHandle {
 	#commandError: string | undefined;
 	#agentEnded = false;
 	#announced = new Set<string>();
+	/** 开始了还没有结果的命令，按调用编号 */
+	#open = new Map<string, string>();
+	/** 网关说没让的调用 */
+	readonly #refused = new Set<string>();
+	/** 每个审批问的是哪条命令 */
+	#asked = new Map<string, string>();
+	/** 没批下来、还没对上是哪次调用的命令 */
+	#unapproved: { command: string; actor: string }[] = [];
 	#pending = new Set<string>();
 	#tick = 0;
 	#activeMs = 0;
@@ -434,11 +442,16 @@ class Run implements RunHandle {
 		for (const tool of this.#ownTools(link)) {
 			this.#command(tool.callId, tool.action.command);
 			this.#toolStep("start", tool.callId, tool.action, { replayed: true });
+			// 断线期间结束的不再等
+			if (tool.ok !== undefined) this.#open.delete(tool.callId);
+			else if (tool.action.command) this.#open.set(tool.callId, tool.action.command);
 			const denied = tool.ok === false ? DENIED.exec(tool.output) : null;
 			if (tool.ok !== undefined && !denied) this.#toolStep("end", tool.callId, tool.action, { ok: tool.ok, replayed: true });
-			if (denied) this.#denied(tool.callId, { tool: tool.action.tool, command: tool.action.command, path: tool.action.path }, denied[1]!, denied[2]!);
+			if (denied) this.#denied(tool.callId, { tool: tool.action.tool, command: tool.action.command, path: tool.action.path }, denied[1]!, denied[2]!, { inferred: true });
 		}
 		this.#pending.clear();
+		// 断线前没对上的，接回来以后也对不上了
+		this.#unapproved = [];
 		for (const approval of link.view.approvals) {
 			this.#approval({ approvalId: approval.approvalId, action: approval.action, reason: approval.reason, expiresAt: approval.expiresAt });
 		}
@@ -535,7 +548,11 @@ class Run implements RunHandle {
 				this.#toolStep("start", event.callId, event.action);
 				this.#call(() => this.#hooks.onProgress(event.summary.slice(0, 500)));
 				break;
-			case "tool.end": this.#toolStep("end", event.callId, event.action ?? { tool: "" }, { ok: event.ok }); break;
+			case "tool.end":
+				if (!event.ok) this.#blocked(event.callId, event.action);
+				// 没开始过、又明确没让的，以失败结束就是没跑
+				this.#toolStep("end", event.callId, event.action ?? { tool: "" }, { ok: event.ok, ...(!event.ok && this.#refused.has(event.callId) && !this.#open.has(event.callId) ? { ran: false } : {}) });
+				break;
 			case "message.start": if (event.role === "assistant") this.#step({ kind: "model", phase: "first" }); break;
 			case "policy.denied":
 				this.#denied(event.callId ?? `${event.rule}:${event.action.command ?? event.action.path ?? ""}`, event.action, event.rule, event.reason);
@@ -543,6 +560,8 @@ class Run implements RunHandle {
 			case "approval.request": this.#approval(event); break;
 			case "approval.resolved":
 				this.#pending.delete(event.approvalId);
+				if (event.decision === "deny" && this.#asked.has(event.approvalId)) this.#unapproved.push({ command: this.#asked.get(event.approvalId)!, actor: event.actor });
+				this.#asked.delete(event.approvalId);
 				if (event.actor !== "system") this.#call(() => this.#hooks.onApprovalAnswered?.(event.approvalId));
 				break;
 			case "agent.end": if (!event.willRetry) this.#agentEnded = true; break;
@@ -578,19 +597,35 @@ class Run implements RunHandle {
 		this.#call(() => this.#hooks.onStep?.(step));
 	}
 
-	#toolStep(phase: "start" | "end", callId: string, action: { tool: string; command?: string; path?: string }, extra: { ok?: boolean; replayed?: boolean } = {}): void {
+	#toolStep(phase: "start" | "end", callId: string, action: { tool: string; command?: string; path?: string }, extra: { ok?: boolean; replayed?: boolean; ran?: boolean } = {}): void {
 		const { tool, command, path } = action;
+		if (phase === "end") this.#open.delete(callId);
+		else if (command && !extra.replayed) this.#open.set(callId, command);
 		this.#step({ kind: "tool", phase, callId, tool, ...(command ? { command } : {}), ...(path ? { path } : {}), ...extra });
 	}
 
-	#denied(callId: string, action: { tool: string; command?: string; path?: string }, rule: string, reason: string): void {
+	#denied(callId: string, action: { tool: string; command?: string; path?: string }, rule: string, reason: string, extra: { inferred?: true } = {}): void {
 		const { tool, command, path } = action;
-		const denial = { tool, ...(command ? { command } : {}), ...(path ? { path } : {}), rule, reason };
+		const denial = { tool, ...(command ? { command } : {}), ...(path ? { path } : {}), rule, reason, ...extra };
+		if (!extra.inferred) this.#refused.add(callId);
 		this.#step({ kind: "denied", callId, denial });
 		const key = `denied:${callId}`;
 		if (this.#record.calls.includes(key)) return;
 		this.#call(() => this.#hooks.onToolDenied(denial));
 		this.#remember(key);
+	}
+
+	/**
+	 * 网关的审批不带调用编号，没让执行的调用也没有 tool.start：它直接以失败结束。
+	 * 刚有同样的命令没批下来、这次调用又从没开始过，才说得准是它；对不上的照旧算执行过
+	 */
+	#blocked(callId: string, action: { tool: string; command?: string; path?: string } | undefined): void {
+		const at = this.#unapproved.findIndex((u) => u.command === action?.command);
+		if (!action?.command || at < 0 || this.#open.has(callId)) return;
+		const { actor } = this.#unapproved.splice(at, 1)[0]!;
+		const { tool, command } = action;
+		this.#refused.add(callId);
+		this.#step({ kind: "denied", callId, denial: { tool, command, rule: "approval", ...(actor === "system" ? { reason: "没有人在时限内批准", approval: {} } : { reason: `${actor} 拒绝了这一步`, approval: { by: actor } }) } });
 	}
 
 	#remember(key: string): void {
@@ -604,6 +639,7 @@ class Run implements RunHandle {
 		if (this.#announced.has(a.approvalId)) return;
 		this.#announced.add(a.approvalId);
 		const { tool, command, path } = a.action;
+		if (command) this.#asked.set(a.approvalId, command);
 		const request: ApprovalRequest = {
 			approvalId: a.approvalId,
 			summary: `${tool}: ${(command ?? path ?? "").slice(0, 200)}`,

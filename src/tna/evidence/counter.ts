@@ -13,6 +13,7 @@ import { type BentKind, bentTests, isAssert, isCase } from "./bent.ts";
 import { hazardLines } from "./hazard.ts";
 import { C_LIKE, maskCode } from "./mask.ts";
 import { narrow } from "./quick.ts";
+import { parserFor } from "./syntax.ts";
 
 /** 工作区的一份副本 */
 export interface Fork {
@@ -48,6 +49,12 @@ export interface CounterInfo {
 	idle: string[];
 	/** 整份弄坏了检查照样过的源码文件 */
 	unreached: string[];
+	/** 整份弄坏检查就挂、却一处也没证明到的源码：有检查用到它，不等于有检查盯着这处改动。不算证明，只为把话说准 */
+	reached?: string[];
+	/** reached 里，只有 lint、格式或类型检查用到的 */
+	linted?: string[];
+	/** 时间用完了、一处也没轮到的源码：不知道有没有检查盯着 */
+	untried?: string[];
 	/**
 	 * 改坏了至少一处、确实有检查发现的源码文件。open = 还有改坏没被发现或没来得及试的；blind 是改坏不了、因而没被证明过的行。
 	 * 「这处改动有检查盯着」只认它：没有这一项（旧结果、没跑成）就是没有证明
@@ -59,7 +66,7 @@ export interface CounterInfo {
 	missed: Missed[];
 	/** 时间用完、没来得及试的处数 */
 	left: number;
-	/** 到了总时限，除了 left 之外还有整步没做（新测试跑旧代码，或看测试文件跑没跑到） */
+	/** 到了总时限，除了 left 之外还有整步没做（新测试跑旧代码，看测试文件跑没跑到，或看改不坏的文件有没有检查用到） */
 	cut?: true;
 	/** 有些行会删东西、起进程、连外网（或和这样的代码有牵连），没有沙箱时没故意改坏的源码 */
 	held: string[];
@@ -127,8 +134,36 @@ const balanced = (s: string): boolean => {
 	return depth === 0;
 };
 
-/** 一行能怎么改坏，最可能露馅的排前面；不改动格式，不产生语法错误 */
-export function breakLine(line: string, masked: string, path: string): string[] {
+/** 三种括号都对得上：换掉它不会剩半截语句 */
+const whole = (s: string): boolean => {
+	const open: string[] = [];
+	for (const c of s) {
+		if ("([{".includes(c)) open.push(c);
+		else if (")]}".includes(c) && "([{".indexOf(open.pop() ?? "") !== ")]}".indexOf(c)) return false;
+	}
+	return open.length === 0;
+};
+/** 跨行的值只看得到开头 */
+const cutOff = (s: string): boolean => /[[{(,=&|?:+\-\\]$|=>$/.test(s.trim()) || openTag(s);
+/** 括号外面还有逗号：后面是另一个声明，不能一起换掉 */
+const several = (s: string): boolean => {
+	let depth = 0;
+	for (const c of s) {
+		if ("([{".includes(c)) depth++;
+		else if (")]}".includes(c)) depth--;
+		else if (c === "," && depth === 0) return true;
+	}
+	return false;
+};
+/** JSX 的标签没在这一行里合上：标签自己还没写完，或者有开没有关。标签可以在 && 之类的后面 */
+const openTag = (s: string): boolean => /(?:^|[\s&|?:(,={[>])<[A-Za-z][^<>]*$/.test(s) || /(?:^|[&|?:(,={[])\s*<[A-Za-z>]/.test(s) && (s.match(/<(?:[A-Za-z][^<>]*)?(?<!\/)>/g)?.length ?? 0) !== (s.match(/<\/[\w.]*>/g)?.length ?? 0);
+/** 返回值；后一种是 `{ return x; }` 写在一行里的 */
+const JS_RETURNS = [/^(\s*(?:.*\s)?return\s+)(?!undefined\b|null\b|;)(\S.*?)(;?\s*)$/, /^(\s*(?:.*\s)?return\s+)(?!undefined\b|null\b|;)(\S.*?)(;?\s*(?:\}\s*)+;?\s*)$/];
+/** 有名字的箭头函数，返回值写在同一行 */
+const JS_ARROW = /^(\s*(?:export\s+(?:default\s+)?)?(?:(?:const|let|var)\s+)?(?:[\w$.]+\s*(?::[^=]*)?=\s*)?(?:async\s+)?(?:[\w$]+|\([^()]*\))\s*(?::[^=]*)?=>\s*)(?!\{|undefined\b|null\b)(\S.*?)(;?\s*)$/;
+
+/** 一行能怎么改坏，最可能露馅的排前面；不改动格式，尽量不产生语法错误，真解析一遍在 counterCheck 里。solid：字符串处留着占位的那一行（见 maskCode） */
+export function breakLine(line: string, masked: string, path: string, solid = maskCode(line, path, "solid")): string[] {
 	if (!masked.trim() || INERT.test(masked) || CONSTANT.some((r) => r.test(masked))) return [];
 	const out: string[] = [];
 	for (const [pattern, to] of PYTHON.test(path) ? [...SWAPS, ...PYTHON_SWAPS] : SWAPS) {
@@ -137,9 +172,11 @@ export function breakLine(line: string, masked: string, path: string): string[] 
 		out.push(line.slice(0, m.index) + (to === "+1" ? String(Number(m[0]) + 1) : to) + line.slice(m.index + m[0].length));
 	}
 	const js = /\.[mc]?[jt]sx?$/i.test(path);
-	const ret = js ? /^(\s*(?:.*\s)?return\s+)(?!undefined\b|null\b|;)(\S.*?)(;?\s*)$/.exec(masked) : PYTHON.test(path) ? /^(\s*return\s+)(?!None\b)(\S.*?)(\s*)$/.exec(masked) : null;
-	// 跨行的返回值只看得到开头，换掉它会剩半截
-	if (ret && balanced(ret[2]!) && !/[[{(,=&|?:+-]$|=>/.test(ret[2]!.trim()) && balanced(ret[1]!)) out.push(line.slice(0, ret[1]!.length) + (js ? "undefined" : "None") + ret[3]!.trimEnd());
+	const ret = (js ? JS_RETURNS : PYTHON.test(path) ? [/^(\s*return\s+)(?!None\b)(\S.*?)(\s*)$/] : []).map((r) => r.exec(solid)).find((m) => m && whole(m[2]!) && !cutOff(m[2]!) && !/=>/.test(m[2]!) && balanced(m[1]!));
+	const arrow = js && !ret ? JS_ARROW.exec(solid) : null;
+	// 前面得有个等号：不然是类型标注、接口成员、参数里的函数类型
+	const value = ret ?? (arrow && /=(?!>)|^\s*export\s+default\b/.test(arrow[1]!) && whole(arrow[2]!) && !cutOff(arrow[2]!) && !several(arrow[2]!) ? arrow : undefined);
+	if (value) out.push(line.slice(0, value[1]!.length) + (js ? "undefined" : "None") + value[3]!.trimEnd());
 	const cond = js ? /^(\s*(?:\}\s*else\s+)?if\s*\()(.*)(\)\s*(?:\{|return\b.*|continue;|break;|throw\b.*)\s*)$/.exec(masked) : PYTHON.test(path) ? /^(\s*(?:el)?if\s+)(.*)(:\s*)$/.exec(masked) : null;
 	if (cond && balanced(cond[2]!)) {
 		const at = cond[1]!.length;
@@ -159,11 +196,12 @@ const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#)/;
 function blindLines(file: DiffFile, after: string): number[] {
 	const lines = after.split("\n");
 	const masked = maskCode(after, file.newPath!).split("\n");
+	const solid = maskCode(after, file.newPath!, "solid").split("\n");
 	const does = (text: string, code: string) => text.trim() !== "" && !COMMENT_LINE.test(text) && !STRUCTURAL.test(code);
 	return file.hunks.flatMap((h) => {
 		const added = h.lines.filter((l) => l.kind === "add");
 		const gone = h.lines.filter((l) => l.kind === "del" && does(l.text, l.text)).length;
-		const blind = added.map((l) => l.newLine).filter((n) => does(lines[n - 1] ?? "", masked[n - 1] ?? "") && breakLine(lines[n - 1]!, masked[n - 1]!, file.newPath!).length === 0);
+		const blind = added.map((l) => l.newLine).filter((n) => does(lines[n - 1] ?? "", masked[n - 1] ?? "") && breakLine(lines[n - 1]!, masked[n - 1]!, file.newPath!, solid[n - 1]!).length === 0);
 		return gone > added.filter((l) => does(l.text, l.text)).length ? [...blind, h.newStart] : blind;
 	});
 }
@@ -189,8 +227,9 @@ export function mutantsOf(file: DiffFile, after: string, held?: ReadonlySet<numb
 	if (!isCode(path)) return [];
 	const lines = after.split("\n");
 	const masked = maskCode(after, path).split("\n");
+	const solid = maskCode(after, path, "solid").split("\n");
 	const added = spread(file.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.newLine)));
-	const options = added.map((n) => ({ n, texts: breakLine(lines[n - 1] ?? "", masked[n - 1] ?? "", path).slice(0, 2) }));
+	const options = added.map((n) => ({ n, texts: breakLine(lines[n - 1] ?? "", masked[n - 1] ?? "", path, solid[n - 1] ?? "").slice(0, 2) }));
 	return [0, 1].flatMap((round) => options.flatMap(({ n, texts }) => (texts[round] === undefined || held?.has(n) ? [] : [{
 		path, line: n, from: lines[n - 1]!.trim(), to: texts[round]!.trim(),
 		text: [...lines.slice(0, n - 1), texts[round]!, ...lines.slice(n)].join("\n"),
@@ -301,6 +340,9 @@ function gained(files: DiffFile[]): boolean {
 const MAX_MISSED = 20;
 /** 全套不到这么久，就不值得去猜哪些测试相关 */
 const SLOW_MS = 1500;
+/** 只看代码不跑代码的命令，按名字认；每一段都是才算 */
+const STATIC = /(^|[\s:/])(lint|eslint|tslint|biome|prettier|format|fmt|stylelint|tsc|vue-tsc|type-?check|mypy|pyright|ruff|flake8|pylint|black|clippy|golangci-lint|vet)([\s:]|$)/;
+const isStatic = (command: string): boolean => command.split(/&&|\|\||[;|\n]/).map((part) => part.trim()).filter((part) => part !== "" && !/^cd\s/.test(part)).every((part) => STATIC.test(part) && !/test|spec/i.test(part));
 /** 哪种语言都解析不了 */
 const GARBAGE = ")]}>> tna <<{[(\n";
 
@@ -432,7 +474,11 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		if (result === "fail") out.live = true;
 		return result;
 	};
-	const queues: { path: string; mutants: Mutant[]; reached: boolean; caught: boolean; blind: number[]; open: boolean }[] = [];
+	/** 没有一处改得坏的 */
+	const plain: string[] = [];
+	const reached: string[] = [];
+	const untried: string[] = [];
+	const queues: { path: string; mutants: Mutant[]; reached: boolean; caught: boolean; blind: number[]; open: boolean; late: boolean; broken: Map<number, boolean>; parses?: ((mutant: string) => Promise<boolean>) | undefined }[] = [];
 	for (const f of source) {
 		if (f.newPath === null || !isCode(f.newPath)) continue;
 		const text = await fork.read(f.newPath);
@@ -441,19 +487,19 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		const mutants = fork.sandboxed || all.length === 0 ? all : mutantsOf(f, text, hazardLines(text, f.newPath));
 		const some = mutants.length < all.length;
 		if (mutants.length > 0) {
-			queues.push({ path: f.newPath, mutants, reached: false, caught: false, blind: blindLines(f, text), open: some });
+			queues.push({ path: f.newPath, mutants, reached: false, caught: false, blind: blindLines(f, text), open: some, late: false, broken: new Map(), parses: await parserFor(f.newPath, text) });
 			if (some) out.held.push(f.newPath);
 		} else if (some) {
 			// 一处都不能改，至少看看有没有检查碰到它
-			if (!time()) out.left += all.length;
-			else {
-				const path = f.newPath;
-				const hit = await inTime(async () => ({ result: await ruin(path, look) }));
-				if (hit === undefined) out.left += all.length;
-				else if (hit.result === "pass") out.unreached.push(path);
-				else out.held.push(path);
-			}
-		}
+			const path = f.newPath;
+			const hit = time() ? await inTime(async () => ({ result: await ruin(path, look) })) : undefined;
+			if (hit === undefined) {
+				out.left += all.length;
+				untried.push(path);
+			} else if (hit.result === "pass") out.unreached.push(path);
+			else out.held.push(path);
+			if (hit?.result === "fail") reached.push(path);
+		} else plain.push(f.newPath);
 	}
 	const seen = new Set<string>();
 	for (let i = 0; queues.some((q) => i < q.mutants.length); i++) {
@@ -462,16 +508,20 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 			// 一行已经露馅了，再换个法子改坏它没有新消息；整份都没跑到的，逐行试也没有
 			if (!m || seen.has(`${m.path}:${m.line}`) || out.unreached.includes(m.path)) continue;
 			if (!time() || out.missed.length >= MAX_MISSED) {
-				q.open = true;
+				q.open = q.late = true;
 				out.left++;
 				continue;
 			}
+			// 编译不过、或运行起来没有区别的改法：不算试过
+			const sound = await q.parses?.(m.text) ?? true;
+			q.broken.set(m.line, sound || q.broken.get(m.line) === true);
+			if (!sound) continue;
 			const caught = await inTime(async () => {
 				const failed = await withFiles(new Map([[m.path, m.text]]), limit, look) === "fail";
 				return !failed && !q.reached && await ruin(q.path, look) === "pass" ? "unreached" as const : failed;
 			});
 			if (caught === undefined) {
-				q.open = true;
+				q.open = q.late = true;
 				out.left++;
 				continue;
 			}
@@ -493,6 +543,11 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 			}
 		}
 	}
+	for (const q of queues) {
+		// 哪种改法都作不了数的行，等于没有被证明过
+		q.blind = [...new Set([...q.blind, ...[...q.broken].filter(([, sound]) => !sound).map(([line]) => line)])].sort((a, b) => a - b);
+		if (!q.reached && !q.late && !out.unreached.includes(q.path)) plain.push(q.path);
+	}
 	// 只动了一份测试、它又认得出这次改动：一定跑到了
 	for (const path of testFiles.length === 1 && out.fresh === "fail" ? [] : testFiles) {
 		if (!isCode(path) || !/[._-](test|spec)\.|(^|\/)test_[^/]+\.py$/i.test(path)) continue;
@@ -502,6 +557,24 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		if (hit === undefined) out.cut = true;
 		else if (hit.result === "pass") out.idle.push(path);
 	}
+	for (const path of plain) {
+		const hit = time() ? await inTime(async () => ({ result: await ruin(path, look) })) : undefined;
+		if (hit === undefined) {
+			untried.push(path);
+			if (now() >= deadline) out.cut = true;
+		}
+		else if (hit.result === "fail") reached.push(path);
+	}
+	reached.push(...queues.filter((q) => q.reached && !q.caught).map((q) => q.path));
+	if (reached.length > 0) out.reached = reached;
+	const running = input.commands.filter((c) => !isStatic(c));
+	const linted: string[] = [];
+	for (const path of running.length < input.commands.length ? reached : []) {
+		if (running.length === 0 || (time() && await inTime(() => ruin(path, () => run(limit, running))) === "pass")) linted.push(path);
+	}
+	if (linted.length > 0) out.linted = linted;
+	untried.push(...queues.filter((q) => !q.reached && q.late && !out.unreached.includes(q.path)).map((q) => q.path));
+	if (untried.length > 0) out.untried = untried;
 	if (out.caught > 0) out.live = true;
 	out.proof = queues.filter((q) => q.caught).map(({ path, blind, open }) => ({ path, blind, ...(open ? { open: true as const } : {}) }));
 	out.held = out.held.filter((p) => !out.unreached.includes(p));
@@ -515,6 +588,13 @@ export const vouches = (c: Finding | undefined): boolean => c !== undefined && c
 /** 还能过却被动了的旧断言 */
 export const loosened = (c: Finding): Missed[] => (c.old === "pass" ? c.dropped : []);
 const every = (c: CounterInfo): boolean => c.tried > 0 && c.caught === c.tried && c.left === 0 && c.unreached.length === 0;
+/** 一处也没证明到的文件，照实说是哪一种；都不算证明 */
+export function unproven(c: CounterInfo | undefined, path: string): string {
+	const why = c?.skipped ?? (c?.untried?.includes(path) ? "时间用完了，没轮到它" : undefined);
+	if (why !== undefined) return `反证没跑成：${why}，不知道有没有检查盯着这处改动：${path}`;
+	if (c?.linted?.includes(path)) return `用到这处改动的只有 lint 或类型检查，没有检查实际跑到过它：${path}`;
+	return c?.reached?.includes(path) ? `有检查用到了这处改动，但没能证明它盯着：${path}` : `没有检查实际跑到过这处改动：${path}`;
+}
 /** 值得让 agent 自己先补一轮的缺口。整份没跑到的只告诉人：给没有测试习惯的仓库硬补一套，是没人要的改动 */
 export const fixable = (c: CounterInfo): boolean => c.skipped === undefined && (c.missed.length > 0 || c.idle.length > 0 || loosened(c).length > 0);
 

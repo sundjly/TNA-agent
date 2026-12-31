@@ -18,7 +18,16 @@ interface ToolCall {
 	status?: string;
 	rawInput?: Record<string, unknown>;
 	locations?: { path: string }[];
+	rawOutput?: unknown;
+	_meta?: { terminal_exit?: unknown } | null;
 	content?: { type: string; path?: string; oldText?: string | null; newText?: string }[];
+}
+
+/** 协议只有「完成」和「失败」；带了退出码的才说得清真跑过（被拒的有的填 -1） */
+export function exitedOf({ rawOutput, _meta }: ToolCall): true | undefined {
+	const metadata = (rawOutput as { metadata?: unknown } | null | undefined)?.metadata;
+	const codes = [rawOutput, metadata, _meta?.terminal_exit].flatMap((o) => (o && typeof o === "object" ? ["exitCode", "exit_code", "exit"].map((k) => (o as Record<string, unknown>)[k]) : []));
+	return codes.some((c) => typeof c === "number" && c >= 0) || undefined;
 }
 
 export function acpAction(call: ToolCall, name: string): ToolAction {
@@ -109,7 +118,7 @@ export async function runAcp(context: AgentRunContext): Promise<AgentResult> {
 					}
 					const call = merge(update as ToolCall);
 					if (call.status !== "completed" && call.status !== "failed") break;
-					if (asked.has(call.toolCallId)) context.onToolEnd(call.toolCallId, call.status === "completed");
+					if (asked.has(call.toolCallId)) context.onToolEnd(call.toolCallId, call.status === "completed", exitedOf(update as ToolCall));
 					else if (call.status === "completed" && /^(execute|edit|delete|move)$/.test(call.kind ?? "")) {
 						settle({ kind: "failed", reason: "这个 agent 没有先请求许可就执行了操作，已停止；请在它的设置里打开逐项许可" });
 					}

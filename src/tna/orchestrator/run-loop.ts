@@ -3,6 +3,7 @@ import { TnaError } from "../db.ts";
 import type { BudgetDimension } from "../task/service.ts";
 import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
 import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, writableRepos } from "./context.ts";
+import { allowed, askingFor, commandAsked, followStep, recordCommand, released } from "./command-log.ts";
 import { anchorText, captureOptions } from "./evidence.ts";
 import { declareWait } from "./wait.ts";
 import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./journal.ts";
@@ -14,7 +15,7 @@ import { grantStep, stepFilter } from "./triage.ts";
 import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
 import { correctionNotes, usedLate } from "./rerun.ts";
 import { standingInstructions, syncTaskMemory } from "./task-memory.ts";
-import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
+import { AGENT_DECISION_TIMEOUT_MIN, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
 export function repoOf(core: Core, task: Task): string {
 	const repo = writableRepos(task.scope)[0]
@@ -290,14 +291,6 @@ function current(core: Core, driver: Driver): Task | undefined {
 	return task && task.currentRunId === driver.runId && (task.state === "running" || task.state === "waiting") ? task : undefined;
 }
 
-function recordCommand(core: Core, driver: Driver, command: string): void {
-	const { db } = core.settings;
-	const { tenantId, taskId } = driver;
-	const count = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_orch_commands WHERE tenant_id=? AND task_id=?", tenantId, taskId)!.n;
-	if (count < MAX_COMMANDS_PER_TASK) db.run("INSERT INTO tna_orch_commands (tenant_id, task_id, command) VALUES (?,?,?)", tenantId, taskId, command);
-	else core.update(tenantId, taskId, (s) => { s.commandsDropped = true; });
-}
-
 function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 	const { tenantId, taskId, runId } = driver;
 	const live = () => driver.dead !== "stop";
@@ -317,7 +310,8 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 			});
 		},
 		onCommand: (command) => { if (live()) recordCommand(core, driver, command); },
-		onToolDenied: (denial) => { if (live() && denial.command) recordCommand(core, driver, denial.command); },
+		// 哪一次调用被拒，看带着编号的那一步（onStep）
+		onToolDenied: () => {},
 		onApproval: (request) => { if (current(core, driver)) requestApproval(core, driver, request); },
 		onReview: stepFilter(core, tenantId, taskId, runId, driver.cancel.signal),
 		onApprovalAnswered: (approvalId) => { if (live()) settleApproval(core, driver, approvalId, 1); },
@@ -327,8 +321,16 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 			driver.progressAt = core.now();
 			core.update(tenantId, taskId, (s) => { s.progress = clip(text, 500); });
 		},
-		onStep: (step) => { if (live()) trace.step(step); },
-		onEffect: (effect) => { if (live()) recordEffect(core, core.store.get(core.sys(tenantId), taskId), runId, effect); },
+		onStep: (step) => {
+			if (!live()) return;
+			followStep(core, driver, step);
+			trace.step(step);
+		},
+		onEffect: (effect) => {
+			if (!live()) return;
+			if (effect.command) released(core, driver, effect.callId, effect.action);
+			recordEffect(core, core.store.get(core.sys(tenantId), taskId), runId, effect);
+		},
 	};
 }
 
@@ -368,21 +370,32 @@ function settleApproval(core: Core, driver: Driver, approvalId: string, settled:
 	core.settings.db.run("UPDATE tna_orch_approvals SET settled=? WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", settled, driver.tenantId, driver.taskId, driver.runId, approvalId);
 }
 
-/** 没有任何人答复就过去了的操作：超时的拒绝、没送到的放行都算；人明确拒绝的不算 */
-function skippedOperations(core: Core, task: Task): string[] {
-	const rows = core.settings.db.all<{ request_id: string; operation: string; settled: number; reported: number }>(
-		"SELECT request_id, operation, settled, reported FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? ORDER BY rowid", task.tenantId, task.id);
-	const open = new Map<string, boolean>();
+/**
+ * 没有着落的操作：没人答复就过去了的（skipped），和可能已经执行了的（unsure：放行送出过却没确认送达，或没等批准就动手了）。人明确拒绝的不算。
+ * 后一种可能已经执行了，不能说没执行
+ */
+function openOperations(core: Core, task: Task): { skipped: string[]; unsure: string[] } {
+	const rows = core.settings.db.all<{ request_id: string; operation: string; settled: number; reported: number; sent: number; ran: number }>(
+		`SELECT request_id, operation, settled, reported, sent, EXISTS (SELECT 1 FROM tna_orch_commands c WHERE c.tenant_id=a.tenant_id AND c.task_id=a.task_id AND c.run_id=a.run_id AND c.command=a.command AND c.touched=1) AS ran
+		FROM tna_orch_approvals a WHERE tenant_id=? AND task_id=? ORDER BY a.rowid`, task.tenantId, task.id);
+	const open = new Map<string, "skipped" | "unsure" | undefined>();
+	const unsure = new Set<string>();
 	for (const row of rows) {
 		const resolution = task.decisionRequests.find((r) => r.id === row.request_id);
-		const denied = resolution?.status === "resolved" && resolution.resolution?.by.kind === "human" && resolution.resolution.option === 1;
+		const answer = resolution?.status === "resolved" && resolution.resolution?.by.kind === "human" ? resolution.resolution.option : undefined;
 		// 同一操作以最后一次为准：重试后有人批了，早先过期的那次就不必再提
-		open.set(row.operation, !row.settled && !row.reported && !denied);
+		const lost = !row.settled && !row.reported && answer !== 1;
+		// 可能执行过的那次，不因为后来又问了一次没人理就变成「没有执行」
+		if (lost && ((answer !== undefined && row.sent) || row.ran)) unsure.add(row.operation);
+		else if (row.settled) unsure.delete(row.operation);
+		open.set(row.operation, !lost ? undefined : unsure.has(row.operation) ? "unsure" : "skipped");
 	}
-	return [...open].filter(([, skipped]) => skipped).map(([operation]) => operation);
+	const of = (kind: "skipped" | "unsure") => [...open].filter(([, k]) => k === kind).map(([operation]) => operation);
+	return { skipped: of("skipped"), unsure: of("unsure") };
 }
 
 export const skippedNote = (operation: string): string => `审批超时无人批复，这一步没有执行：${operation}`;
+export const unsureNote = (operation: string): string => `放行没有确认送达，或者没等批准就动手了，说不清这一步执行了没有：${operation}`;
 
 function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest): void {
 	const { db } = core.settings;
@@ -407,7 +420,9 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 				createdAt: core.now(), status: "open",
 			},
 		});
-		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered, operation, grant_key) VALUES (?,?,?,?,?,0,?,?)", tenantId, taskId, runId, approval.approvalId, requestId, clip(approval.summary, 300), approval.grantKey ?? null);
+		const asked = commandAsked(approval);
+		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered, operation, grant_key, command, sent) VALUES (?,?,?,?,?,0,?,?,?,0)", tenantId, taskId, runId, approval.approvalId, requestId, clip(approval.summary, 300), approval.grantKey ?? null, asked);
+		if (approval.callId !== undefined && asked) askingFor(core, driver, approval.callId, asked);
 		return false;
 	});
 	if (!known) driver.parked = true;
@@ -429,6 +444,7 @@ export function deliverApprovals(core: Core, driver: Driver): void {
 		db.run("UPDATE tna_orch_approvals SET delivered=1 WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", tenantId, taskId, runId, row.approval_id);
 		const { option, by } = resolution.resolution;
 		const allow = resolution.status === "resolved" && by.kind === "human" && (option === 0 || (option === 2 && row.grant_key !== null));
+		if (allow) allowed(core, driver, row.approval_id);
 		if (allow && option === 2) grantStep(core, tenantId, taskId, row.grant_key!, by.id);
 		const sent = handle.resolveApproval(row.approval_id, allow, by.id).then(() => {
 			if (allow && current(core, driver)) settleApproval(core, driver, row.approval_id, 1);
@@ -571,7 +587,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		else if (report.status === "blocked" && report.practiceOnly && core.settings.practice) core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "task.cancelled", reason: "练习里只会做示例任务", practiceOnly: true });
 		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
 		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
-		else if (skippedOperations(core, fresh).length > 0) askSkipped(core, fresh, run, report, diff, !parsed.ok);
+		else if (Object.values(openOperations(core, fresh)).some((l) => l.length > 0)) askSkipped(core, fresh, run, report, diff, !parsed.ok);
 		else submit(core, fresh, run, report, diff, !parsed.ok);
 	});
 }
@@ -667,19 +683,22 @@ function askPlan(core: Core, task: Task, run: ActiveRun, report: AgentReport, re
 
 /** 有步骤没做成就不能当作完成：扣下结果问人，不自动超时 */
 function askSkipped(core: Core, task: Task, run: ActiveRun, report: AgentReport, diff: WorkspaceDiff | undefined, reportMissing: boolean): void {
-	const operations = skippedOperations(core, task);
+	const { skipped: operations, unsure } = openOperations(core, task);
+	const what = unsure.length === 0 ? `以下操作的审批超时无人批复，没有执行：${operations.join("；")}。怎么办？`
+		: operations.length === 0 ? `以下操作说不清执行了没有（放行没有确认送达，或者没等批准就动手了）：${unsure.join("；")}。怎么办？`
+		: `以下操作说不清执行了没有（放行没有确认送达，或者没等批准就动手了）：${unsure.join("；")}。另外这些的审批超时无人批复，没有执行：${operations.join("；")}。怎么办？`;
 	ask(core, task, run, {
-		kind: "choice", question: clip(`以下操作的审批超时无人批复，没有执行：${operations.join("；")}。怎么办？`, 1000),
+		kind: "choice", question: clip(what, 1000),
 		options: [
-			{ label: "重新尝试（会再次请求批准）", consequence: "agent 重跑这一步，需要时再次向你请求批准" },
-			{ label: "按没有执行的结果提交审阅", consequence: "提交现有结果，这一步记为未验证" },
+			{ label: "重新尝试（会再次请求批准）", consequence: unsure.length ? "agent 先核对有没有生效，没有才重做，需要时再次向你请求批准" : "agent 重跑这一步，需要时再次向你请求批准" },
+			{ label: unsure.length ? "按现有结果提交审阅" : "按没有执行的结果提交审阅", consequence: "提交现有结果，这一步记为未验证" },
 		],
 		recommended: 0, timeout: { afterMin: PLAN_TIMEOUT_MIN, defaultOption: "keep_waiting" },
 	}, "skipped");
 	const { text, ...meta } = diff ?? { text: "" } as WorkspaceDiff;
 	const blob = diff && core.settings.db.putBlob(task.tenantId, text, "text/x-diff; charset=utf-8");
 	core.update(task.tenantId, task.id, (s) => {
-		s.held = { run, report, reportMissing, operations, ...(blob ? { diff: { ...meta as Omit<WorkspaceDiff, "text">, blob } } : {}) };
+		s.held = { run, report, reportMissing, operations, ...(unsure.length ? { unsure } : {}), ...(blob ? { diff: { ...meta as Omit<WorkspaceDiff, "text">, blob } } : {}) };
 	});
 }
 
@@ -694,13 +713,16 @@ export function resolveSkipped(core: Core, tenantId: string, taskId: string, opt
 	if (option === 0) {
 		core.update(tenantId, taskId, (s) => {
 			s.nextReason = "resumed";
-			s.feedback = `以下操作上次因审批超时没有执行，请重新尝试：${held.operations.join("；")}`;
+			s.feedback = [
+				...(held.operations.length ? [`以下操作上次因审批超时没有执行，请重新尝试：${held.operations.join("；")}`] : []),
+				...(held.unsure?.length ? [`以下操作说不清执行了没有。先核对有没有生效，确认没有才重做：${held.unsure.join("；")}`] : []),
+			].join("\n");
 		});
 		return;
 	}
 	core.settings.db.run("UPDATE tna_orch_approvals SET reported=1 WHERE tenant_id=? AND task_id=?", tenantId, taskId);
 	const diff = held.diff && { ...held.diff, text: Buffer.from(core.settings.db.getBlob(tenantId, held.diff.blob)!.bytes).toString("utf8") };
-	submit(core, core.store.get(core.sys(tenantId), taskId), held.run, held.report, diff, held.reportMissing, held.operations.map(skippedNote));
+	submit(core, core.store.get(core.sys(tenantId), taskId), held.run, held.report, diff, held.reportMissing, [...held.operations.map(skippedNote), ...(held.unsure ?? []).map(unsureNote)]);
 }
 
 const UNEXPLAINED = "未说明的改动";
