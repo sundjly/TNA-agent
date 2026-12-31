@@ -5,6 +5,8 @@ import { checkConstraints } from "../review/constraints.ts";
 import { parseDiff } from "../review/diff.ts";
 import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, readScripts, RISK_ORDER, type RiskInput, touchesUi } from "../review/risk.ts";
 import type { Span } from "../trace/store.ts";
+import { verifyLater } from "./capacity.ts";
+import { worst } from "./model-client.ts";
 import { counterFeedback, fallbackFeedback } from "./prompt.ts";
 import type { Criterion, EvidenceRef, ExecutorChoice, IrreversibleReview, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
 import { excused } from "./baseline.ts";
@@ -14,7 +16,7 @@ import { autoDecide, deviations } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission, type Verified } from "./context.ts";
 import { commandsOf, refusedNotes } from "./command-log.ts";
 import { evidenceConfig, type Gathered, gatherEvidence } from "./evidence.ts";
-import type { WorkspaceDiff } from "./ports.ts";
+import type { Capacity, WorkspaceDiff } from "./ports.ts";
 import { diffArtifact, repoOf, sameMessages, spendExceeded } from "./run-loop.ts";
 import { baseFor, outdated, restack, workBase } from "./stack.ts";
 import { describeFinding, reviewedCommands } from "../review/irreversible.ts";
@@ -238,7 +240,10 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	const reviewed = saved?.reviewed ?? {};
 	// 两次模型调用互不依赖，同时跑，共用一份余额：每次放行都把在途的算进去
 	const purse = core.purse(tenantId, taskId);
-	const reviewing = irreversibleReview(core, assessed, input, diff, submission, purse, reviewed, core.meter(tenantId, taskId), driver.cancel.signal);
+	let dry: Capacity | undefined;
+	const onCapacity = (capacity: Capacity): void => { dry = worst(dry, capacity); };
+	const { authors } = state;
+	const reviewing = irreversibleReview(core, assessed, input, diff, submission, purse, reviewed, onCapacity, core.meter(tenantId, taskId), driver.cancel.signal);
 	const report = await verifierReport(core, {
 		contract: assessed.contract!,
 		goal: task.relations.parent === undefined ? task.intent.goal : `${task.intent.goal}（这是一个需求拆出的子任务，只负责仓库 ${submission.repo}；其他仓库由别的任务交付，没有出现在这里不算缺失${base ? `；它接着同仓库的子任务「${base.task.title}」做，那部分改动已经在起点里、单独审，不在这份 diff 中` : ""}）`,
@@ -248,6 +253,8 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 			...(c.exitCode === undefined ? {} : { exitCode: c.exitCode }), ...(c.timedOut === undefined ? {} : { timedOut: c.timedOut }),
 		})),
 		executorModel: submission.executor ?? core.executorOf(assessed).label,
+		...(authors ? { authors } : {}),
+		onCapacity,
 		risk: preRisk.level,
 		batches,
 	}, diff !== undefined, purse, core.meter(tenantId, taskId), driver.cancel.signal);
@@ -255,13 +262,15 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
 
+	const done: Verified = {
+		seq: submission.seq, ...(diff ? { tree: diff.tree } : {}), checks: checks.map((c) => ({ ...c, output: c.output.slice(-FEEDBACK_TAIL) })),
+		...(counter ? { counter } : {}), gathered, batches, reviewed,
+	};
 	if (purse.short.length > 0) {
-		pause(core, driver, purse.short, {
-			seq: submission.seq, ...(diff ? { tree: diff.tree } : {}), checks: checks.map((c) => ({ ...c, output: c.output.slice(-FEEDBACK_TAIL) })),
-			...(counter ? { counter } : {}), gathered, batches, reviewed,
-		});
+		pause(core, driver, purse.short, done);
 		return;
 	}
+	if (dry && pauseForCapacity(core, driver, dry, done)) return;
 
 	evidence.push(...contradict(core, submission, report, results), ...raised(core, submission, irreversible));
 	const constraints = checkConstraints(task.contract?.constraints ?? [], submission.repo, diff);
@@ -299,6 +308,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		core.update(tenantId, taskId, (s) => {
 			const sub = s.submission!;
 			delete s.verified;
+			delete s.dry;
 			if (artifact) sub.artifactId = artifact.artifact.id;
 			if (diff) {
 				sub.tree = diff.tree;
@@ -324,6 +334,18 @@ function pause(core: Core, driver: Driver, exceeded: BudgetDimension[], done: Ve
 		if (!fresh || bounce(core, fresh)) return;
 		core.update(tenantId, taskId, (s) => { s.verified = done; });
 		core.tasks.enterBudgetWait(core.sys(tenantId), taskId, exceeded, "验证停在半路，追加后接着验，做完的不重跑");
+	});
+}
+
+/** 验证用的模型没有额度：恢复后接着验。返回 false = 等不起，照没能验证送审 */
+function pauseForCapacity(core: Core, driver: Driver, capacity: Capacity, done: Verified): boolean {
+	const { tenantId, taskId } = driver;
+	return core.tx(() => {
+		const fresh = current(core, driver);
+		if (!fresh || bounce(core, fresh)) return true;
+		if (!verifyLater(core, fresh, done.seq, capacity)) return false;
+		core.update(tenantId, taskId, (s) => { s.verified = done; });
+		return true;
 	});
 }
 
@@ -543,7 +565,7 @@ async function verifierReport(core: Core, request: VerifyRequest, haveDiff: bool
 }
 
 /** 模型的不可逆复核（§6.4.2）。没取到改动、调用出错都算没看过，写明原因 */
-async function irreversibleReview(core: Core, task: Task, input: RiskInput, diff: WorkspaceDiff | undefined, submission: Submission, purse: Purse, reviewed: Record<string, ReviewedBatch>, meter: Meter, cancel: AbortSignal): Promise<IrreversibleReview> {
+async function irreversibleReview(core: Core, task: Task, input: RiskInput, diff: WorkspaceDiff | undefined, submission: Submission, purse: Purse, reviewed: Record<string, ReviewedBatch>, onCapacity: (capacity: Capacity) => void, meter: Meter, cancel: AbortSignal): Promise<IrreversibleReview> {
 	const { reviewIrreversible, modelTimeoutMs } = core.settings;
 	const { diffs } = input;
 	const commands = reviewedCommands(input);
@@ -553,7 +575,7 @@ async function irreversibleReview(core: Core, task: Task, input: RiskInput, diff
 	try {
 		const review: IrreversibleReview | undefined = await reviewIrreversible({
 			diffs: diffs.map((d) => ({ ...d, truncated: diff?.truncated ?? false })), commands,
-			executorModel: submission.executor ?? core.executorOf(task).label, goal: task.intent.goal, signal,
+			executorModel: submission.executor ?? core.executorOf(task).label, goal: task.intent.goal, signal, onCapacity, ...(core.state(task.tenantId, task.id).authors ? { authors: core.state(task.tenantId, task.id).authors! } : {}),
 			admit: purse.admit("irreversible", signal), reviewed,
 		}, purse.meter("irreversible", meter));
 		if (!wellFormed(review)) return { ...none, status: "failed", why: "模型的回答不合格式" };

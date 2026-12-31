@@ -12,7 +12,7 @@ import { initialState, reduce, type ViewState } from "../../../web/view-model.js
 import { type ExecutionBackend, TIMEOUT_EXIT } from "../../gateway/execution-backend.ts";
 import type { ClientCommand, ClientEvent, MessageView, ToolView, Usage as GatewayUsage } from "../../protocol/types.ts";
 import { TnaError } from "../db.ts";
-import { costOf } from "./model-client.ts";
+import { capacityIn, costOf } from "./model-client.ts";
 import type { ApprovalRequest, ExecResult, Executor, PriceTable, RunHandle, RunHooks, RunOutcome, RunSpec, RunStep, WorkBase, WorkspaceDiff } from "./ports.ts";
 import { GIT_TIMEOUT_MS, ID, SessionGone, type SessionRecord, Store, sweepOnce, WorkspaceGit } from "./workspace-git.ts";
 
@@ -198,6 +198,12 @@ interface RunRecord {
 const tokens = (u: GatewayUsage): Tokens => ({ input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, cost: u.cost });
 
 // ───────────────────────────── 运行 ─────────────────────────────
+
+/** 模型端报的错误 */
+function failed(error: string): RunOutcome {
+	const capacity = capacityIn(error);
+	return { kind: "failed", reason: error, ...(capacity ? { capacity } : {}) };
+}
 
 type Step = RunOutcome | "reconnect";
 
@@ -526,7 +532,7 @@ class Run implements RunHandle {
 		// 断线期间网关重试成功时，本地收不到清除错误的 message.end
 		const retried = this.#record.modelErrorAt !== undefined && (last?.order ?? 0) > this.#record.modelErrorAt;
 		const error = retried ? undefined : this.#record.modelError;
-		if (error) return error === "aborted" ? { kind: "aborted" } : { kind: "failed", reason: error };
+		if (error) return error === "aborted" ? { kind: "aborted" } : failed(error);
 		if (!last) return { kind: "failed", reason: "agent 没有产出回复" };
 		// 最后一条回复之后还有工具结果 = 循环没走完，那条文字不是最终答复
 		if (this.#ownTools(link).some((t) => (t.order ?? 0) > (last.order ?? 0))) return { kind: "failed", reason: "运行在工具调用后中断" };

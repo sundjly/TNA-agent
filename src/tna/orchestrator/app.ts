@@ -36,6 +36,7 @@ import { causeLabel, dropRecall, openRecall, recallInbox, type RecallView, recal
 import { rememberInbox } from "./review-memory.ts";
 import { noteCorrections, renewWorkspace, rerunAffected, restartRun } from "./rerun.ts";
 import { adviceFeedback, followFeedback, handBackFeedback } from "./prompt.ts";
+import { tryNow } from "./capacity.ts";
 import { mayStandIn, noteOpened, sweepDigested } from "./reversibility.ts";
 import { askDecision, askHeld, deliverApprovals, enforceBudget, needsPlan, repoOf, resolveSkipped, sameMessages, sweepRunTime } from "./run-loop.ts";
 import { settleUnknown } from "./journal.ts";
@@ -426,7 +427,13 @@ export class TnaApp implements TnaCommands {
 	retry(ctx: Ctx, taskId: string, reason: string): Task {
 		const core = this.#core;
 		return core.once(ctx, "retry", { taskId, reason }, (plain) => {
-			core.actable(plain, taskId);
+			const before = core.actable(plain, taskId);
+			// 等额度的：人刚充了值、或者知道已经恢复，现在就再试
+			if (before.waitingOn?.kind === "capacity") {
+				text(reason, "重试原因");
+				tryNow(core, before);
+				return core.store.append(plain, taskId, [core.tasks.leaveWaiting(before, `人要求现在就再试：${reason}`)]);
+			}
 			const task = core.store.append(plain, taskId, [{ type: "task.retried", reason: text(reason, "重试原因") }]);
 			core.update(plain.tenantId, taskId, (s) => {
 				s.formatRepairs = s.selfRetries = s.lost = 0;
@@ -565,6 +572,8 @@ export class TnaApp implements TnaCommands {
 					delete s.repair;
 				});
 				if (core.state(plain.tenantId, t.id).activeRun && !humanExecuted(t)) restartRun(core, plain.tenantId, t.id, "resumed");
+				// 等的是原来那个的额度；验证途中等的是验证模型的，和换谁执行无关
+				else if (t.waitingOn?.kind === "capacity" && !t.resumeTo) core.store.append(plain, t.id, [core.tasks.leaveWaiting(t, "换了 agent，不用等了")]);
 			}
 			return core.store.get(plain, taskId);
 		});

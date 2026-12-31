@@ -6,7 +6,7 @@ import { sha256 } from "../db.ts";
 import type { Admit } from "./purse.ts";
 import type { Contract, RiskLevel, VerifierReport } from "../types.ts";
 import { ModelError, parseJsonObject } from "./model-client.ts";
-import type { ModelClient } from "./ports.ts";
+import type { Capacity, ModelClient } from "./ports.ts";
 import { neutralizeUserText } from "./prompt.ts";
 import { asObject, cleanText, own } from "./report.ts";
 
@@ -31,6 +31,9 @@ export interface VerifierInput {
 	diffs: readonly VerifierDiff[];
 	checkResults: readonly CheckResult[];
 	executorModel: string;
+	/** 之前也写过这份代码的 */
+	authors?: string[];
+	onCapacity?: (capacity: Capacity) => void;
 	/** 预风险 */
 	risk: RiskLevel;
 	clients: { same?: ModelClient; different?: ModelClient | readonly ModelClient[] };
@@ -154,7 +157,7 @@ export function sameModel(a: string, b: string): boolean {
 
 export async function verify(input: VerifierInput): Promise<VerifierReport> {
 	const executor = input.executorModel.replace(/^agent:/, "");
-	const independent = (c: ModelClient): boolean => !sameModel(c.id, executor);
+	const independent = (c: ModelClient): boolean => ![executor, ...input.authors ?? []].some((by) => sameModel(c.id, by));
 	const strict = input.risk === "R2" || input.risk === "R3";
 	const { same, different } = input.clients;
 	const candidates = [different ?? [], same ?? []].flat();
@@ -213,6 +216,7 @@ export async function verify(input: VerifierInput): Promise<VerifierReport> {
 		try {
 			verdict ??= parseVerdict((await client.complete({ system: SYSTEM, user, maxTokens: 16_000, ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}), ...(input.signal ? { signal: input.signal } : {}) })).text, ids);
 		} catch (err) {
+			if (err instanceof ModelError && err.capacity) input.onCapacity?.(err.capacity);
 			return unavailable(err instanceof ModelError ? err.message : "模型调用失败");
 		} finally {
 			release?.();

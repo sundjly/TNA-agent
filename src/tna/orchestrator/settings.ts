@@ -9,7 +9,7 @@ import type { EvidenceCollector } from "../evidence/ports.ts";
 import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage, GrantRef, IrreversibleReview } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { ContractTemplate } from "./drafter.ts";
-import type { Deliverer, Executor } from "./ports.ts";
+import type { Capacity, Deliverer, Executor } from "./ports.ts";
 import type { ReadRepo } from "./repo-scan.ts";
 import type { DecisionQuestion } from "./reversibility-prompt.ts";
 import type { BatchVerdict } from "./verifier.ts";
@@ -66,6 +66,8 @@ export interface VerifyRequest {
 	diffs: { repo: string; text: string; files: string[]; truncated: boolean }[];
 	checkResults: { criterionId: string; status: "pass" | "fail" | "needs_judgment"; exitCode?: number; timedOut?: boolean }[];
 	executorModel: string;
+	/** 之前也在这个工作区里写过代码的：独立验证同样要避开 */
+	authors?: string[];
 	/** 预风险 */
 	risk: RiskLevel;
 	/** 只用同模型那一档（校准用） */
@@ -75,13 +77,15 @@ export interface VerifyRequest {
 	admit?: Admit;
 	/** 验过的批次，按内容记：停下来之后再验时沿用 */
 	batches?: Record<string, BatchVerdict>;
+	/** 模型没有容量时说一声 */
+	onCapacity?: (capacity: Capacity) => void;
 }
 export type VerifyFn = (request: VerifyRequest, meter: Meter) => Promise<VerifierReport>;
 
 /** 看过问题、全部选项和样稿之后，说推荐项撤不撤得回（§4.4）；id 是哪个模型 */
 export interface DecisionClearer { id: string; judge(question: DecisionQuestion, meter: Meter): Promise<boolean> }
 /** 不可逆复核（技术方案 §6.4.2）：自己不抛错，没看成也给出写明原因的结论 */
-export type ReviewIrreversibleFn = (request: { diffs: { repo: string; text: string; truncated: boolean }[]; commands: string[]; executorModel: string; goal: string; signal: AbortSignal; admit?: Admit; reviewed?: Record<string, ReviewedBatch> }, meter: Meter) => Promise<IrreversibleReview>;
+export type ReviewIrreversibleFn = (request: { diffs: { repo: string; text: string; truncated: boolean }[]; commands: string[]; executorModel: string; authors?: string[]; goal: string; signal: AbortSignal; onCapacity?: (capacity: Capacity) => void; admit?: Admit; reviewed?: Record<string, ReviewedBatch> }, meter: Meter) => Promise<IrreversibleReview>;
 
 /** 与 PolicyEngine 同形：可直接传入引擎实例 */
 export interface CommandPolicy {
@@ -192,6 +196,14 @@ export const PLAN_TIMEOUT_MIN = 24 * 60;
 export const MAX_WAIT_MS = 7 * 86_400_000;
 /** 一个任务自己最多等这么多次：每次续跑都花钱 */
 export const MAX_WAITS = 10;
+/** 没说什么时候恢复时，隔多久再试（分钟），超出后按最后一档 */
+export const CAPACITY_BACKOFF_MIN = [5, 10, 20, 40, 60];
+/** 没说什么时候恢复的，连着被拒这么久就问人；验证途中最多也等这么久（比 5 小时的额度窗口长一点） */
+export const CAPACITY_BLIND_MS = 6 * 3_600_000;
+/** 说了恢复时间的，最长等这么久：最长的额度窗口是一周 */
+export const CAPACITY_LONGEST_MS = 8 * 86_400_000;
+/** 要等这么久以上，才换契约里的备选接着做 */
+export const CAPACITY_SWITCH_MS = 30 * 60_000;
 /** 同一任务连续接不回运行这么多次就停下来交给人 */
 export const MAX_LOST_RUNS = 3;
 /** 交付重试的退避（分钟），超出后按最后一档 */

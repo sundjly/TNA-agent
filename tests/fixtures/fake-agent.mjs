@@ -87,6 +87,14 @@ if (mode === "claude") {
 		// 失败结果的开头照 Claude Code 2.1.358 的样子
 		done: (step, id, allowed, { ok, out, code }) => emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: !ok, content: ok || step.vague ? out : allowed ? `Exit code ${code ?? 1}\n${out}` : `PreToolUse:${step.bash !== undefined ? "Bash" : "Write"} hook error: ${refusals.get(id)}` }] }, ...base }),
 	});
+	// 照 Claude Code 的样子报额度用完：FAKE_LIMIT 是 { error?, info?, text }
+	if (process.env.FAKE_LIMIT) {
+		const { error, info, text } = JSON.parse(process.env.FAKE_LIMIT);
+		if (info) emit({ type: "rate_limit_event", rate_limit_info: info, ...base });
+		emit({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text }] }, parent_tool_use_id: null, ...(error ? { error } : {}), ...base });
+		emit({ type: "result", subtype: "success", is_error: true, result: text, total_cost_usd: 0, modelUsage: {}, ...base });
+		process.exit(1);
+	}
 	// 续接的会话，用量与费用是累计值
 	const turns = flag("--resume") ? 2 : 1;
 	emit({ type: "result", subtype: "success", is_error: false, result: last, total_cost_usd: 0.01 * turns, modelUsage: { m: { inputTokens: 10 * turns, outputTokens: 8 * turns, cacheReadInputTokens: 100 * turns, cacheCreationInputTokens: 0 } }, ...base });
@@ -128,6 +136,14 @@ rl.on("line", async (line) => {
 			say: (text) => notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg_${next++}`, text } }),
 			done: (step, id, allowed, { ok }) => notify("item/completed", { threadId, turnId, item: { ...item(step, id), status: allowed ? (ok ? "completed" : "failed") : "declined", exitCode: ok ? 0 : 1 } }),
 		});
+		if (process.env.FAKE_LIMIT) {
+			const { rateLimits, codexErrorInfo, text } = JSON.parse(process.env.FAKE_LIMIT);
+			for (const r of rateLimits ?? []) notify("account/rateLimits/updated", { rateLimits: r });
+			const error = { message: text, codexErrorInfo, additionalDetails: null };
+			notify("error", { threadId, turnId, willRetry: false, error });
+			notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error, items: [] } });
+			return;
+		}
 		notify("turn/completed", { threadId, turn: { id: turnId, status: "completed", error: null, items: [] } });
 		return;
 	}
@@ -135,6 +151,7 @@ rl.on("line", async (line) => {
 	if (m.method === "session/new") return reply({ sessionId: "ses_1", configOptions: [] });
 	if (m.method === "session/resume") return process.env.FAKE_LOST_SESSION ? refuse("unknown session") : reply({});
 	if (m.method !== "session/prompt") return;
+	if (process.env.FAKE_LIMIT) return refuse(JSON.parse(process.env.FAKE_LIMIT).text);
 	const { sessionId } = p;
 	const update = (u) => notify("session/update", { sessionId, update: u });
 	await play(stepsOf(p.prompt[0].text), async (step, id) => {

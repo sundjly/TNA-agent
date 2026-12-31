@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { extname, join } from "node:path";
+import { capacityIn } from "../orchestrator/model-client.ts";
 import type { Launch, PiAskParams, PiResult, PiRunParams, PiUsage } from "./pi-host.ts";
 import { agentEnv, boxEnv, spawnAgent } from "./proc.ts";
 import { RpcError, RpcPeer } from "./rpc.ts";
@@ -79,7 +80,9 @@ export async function runPi(context: AgentRunContext): Promise<AgentResult> {
 				...(context.maxCostUsd === undefined ? {} : { maxCostUsd: Math.max(0.01, context.maxCostUsd) }), ...(context.mcp ? { mcp: context.mcp } : {}),
 			} satisfies PiRunParams);
 		const result = await answer;
-		return "error" in result ? { kind: "failed", reason: `pi 报错：${result.error}` } : { kind: "completed", text: result.text };
+		if (!("error" in result)) return { kind: "completed", text: result.text };
+		const capacity = capacityIn(result.raw ?? result.error);
+		return { kind: "failed", reason: `pi 报错：${result.error}`, ...(capacity ? { capacity } : {}) };
 	} catch {
 		const { code, signal, error } = await exited;
 		const detail = error ?? stderr().slice(-600);

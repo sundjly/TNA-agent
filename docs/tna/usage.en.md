@@ -589,6 +589,7 @@ Before changing this repository, read [AGENTS.md](../../AGENTS.md) (Chinese).
 | `tna check` exits with 2 | The tests could not be run, or time ran out. Read the reason in the output; usually you need `--command` for the test command (only the related tests if they are slow), or to install dependencies first |
 | `tna check` says your original tests fail, but that is the new behaviour you asked for | Approve it with `tna check --ok "why"` |
 | "This is an agent run by TNA, so it can't operate TNA" | The command was run inside an agent's process. Accepting and authorising are done by a person in their own terminal |
+| A task says "Waiting for … to get quota back" | Nothing to do: it continues by itself then. If you topped up and want it to go on now, run `tna task retry <task ID> "topped up"`, or switch agents |
 | Something is wrong with the background TNA | `tna status`, then read `tna logs` |
 | On Windows | Install and run inside WSL |
 

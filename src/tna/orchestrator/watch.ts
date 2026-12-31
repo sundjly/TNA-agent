@@ -16,8 +16,8 @@ const NEWS: Partial<Record<TaskState, string>> = {
 };
 const MOVES = new Set<TaskEvent["body"]["type"]>(["waiting.entered", "decision.requested", "review.ready", "changes.requested", "task.failed", "task.accepted", "task.cancelled"]);
 
-/** 等依赖、等外部条件不是等人，条件到了自己接着做 */
-const news = (task: Task): string | undefined => (task.state === "waiting" && task.waitingOn?.kind === "dependency" ? undefined : NEWS[task.state]);
+/** 等依赖、等外部条件、等额度不是等人，条件到了自己接着做 */
+const news = (task: Task): string | undefined => (task.state === "waiting" && task.ball === "external" ? undefined : NEWS[task.state]);
 
 /** 自己随时能关注或取消；替别人加减要能操作这个任务，对方得是同项目成员 */
 export function setWatcher(core: Core, ctx: Ctx, taskId: string, who: string | undefined, on: boolean): Task {

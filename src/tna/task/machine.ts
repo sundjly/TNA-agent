@@ -33,7 +33,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"contract.confirmed": { from: ["draft", "clarifying"], actors: HS, to: "ready" },
 	"run.started": { from: ["ready", "running", "changes_requested"], actors: ["agent", "system"], to: "running" },
 	"decision.requested": { from: ["running", "verifying", "waiting"], actors: HAS, to: "waiting" },
-	"waiting.entered": { from: ["ready", "running", "changes_requested"], actors: HAS, to: "waiting" },
+	"waiting.entered": { from: ["ready", "running", "changes_requested", "verifying"], actors: HAS, to: "waiting" },
 	"decision.resolved": { from: ["waiting"], actors: HS },
 	"decision.cleared": { from: ["waiting"], actors: ["system"] },
 	"decision.shown": { from: ["waiting"], actors: HS },
@@ -268,7 +268,13 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 			need(r.kind !== "choice" || (r.clearedBy !== undefined && r.shownAt !== undefined && r.replied === undefined && standsIn(t)), "这个提问要等人回答", "forbidden");
 		} else need(b.status === "withdrawn", "未知的结算状态");
 	},
-	"waiting.entered": (_t, b) => need(text(b.on?.reason) && ["human", "dependency", "budget"].includes(b.on.kind), "等待必须说明类型与原因"),
+	"waiting.entered": (t, b, actor) => {
+		need(text(b.on?.reason) && ["human", "dependency", "budget", "capacity"].includes(b.on.kind), "等待必须说明类型与原因");
+		const capacity = b.on.kind === "capacity";
+		need(!capacity || actor.kind === "system", "等容量只能由系统判定", "forbidden");
+		need(!capacity || Number.isFinite(b.on.until?.at), "等容量要写明什么时候再试");
+		need(capacity || t.state !== "verifying", "verifying 状态只能因为没有容量转等待", "invalid_transition");
+	},
 	"waiting.left": (t, b) => {
 		need(b.to === "ready" || b.to === "running" || (b.to === "verifying" && t.resumeTo === "verifying"), "waiting 只能回到 ready 或 running；从验证途中停下的可以回到 verifying");
 		need(!t.decisionRequests.some((r) => r.status === "open"), "还有未批复的决策", "invalid_transition");
@@ -495,7 +501,7 @@ function ballOf(t: Task): BallHolder {
 		case "draft": return "agent";
 		case "clarifying": case "in_review": case "failed": return "human";
 		case "running": case "changes_requested": return humanExecutor(t) ? "human" : "agent";
-		case "waiting": return t.waitingOn?.kind === "dependency" ? "external" : "human";
+		case "waiting": return t.waitingOn?.kind === "dependency" || t.waitingOn?.kind === "capacity" ? "external" : "human";
 		// 自检与独立验证都是 agent 在做，人提交的也一样
 		case "verifying": return "agent";
 		case "cancelled": return t.leftovers?.some((l) => !l.outcome) ? "human" : "system";
@@ -605,7 +611,10 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			if (next) t.waitingOn = { kind: next.kind === "budget" ? "budget" : "human", reason: next.question, decisionId: next.id };
 			break;
 		}
-		case "waiting.entered": t.waitingOn = b.on; break;
+		case "waiting.entered":
+			t.waitingOn = b.on;
+			if (t.state === "verifying") t.resumeTo = "verifying";
+			break;
 		case "waiting.left": t.state = b.to; break;
 		case "usage.recorded":
 			for (const k of Object.keys(t.usage) as (keyof typeof t.usage)[]) t.usage[k] += b.usage[k];

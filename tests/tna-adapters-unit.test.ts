@@ -169,6 +169,19 @@ describe("模型客户端", () => {
 		});
 	});
 
+	test("没有额度：限流和过载要等，余额用完要人；服务坏了不算", async () => {
+		for (const [status, body, capacity] of [
+			[429, "", {}], [529, "", {}], [402, "", { topUp: true }], [503, "", undefined], [500, "rate limit exceeded", undefined],
+			[429, '{"error":{"code":"insufficient_quota","message":"secret"}}', { topUp: true }],
+		] as const) await withServer((_q, res) => res.writeHead(status, { "retry-after": "0" }).end(body), async (url) => {
+			await assert.rejects(client(url).complete(request), (e: unknown) => {
+				assert.ok(code("http")(e));
+				assert.deepEqual((e as ModelError).capacity, capacity, `${status} ${body}`);
+				return true;
+			});
+		});
+	});
+
 	test("重试有限、超出时限不等、不跟随重定向、限长、超时与取消", async () => {
 		await withServer((_q, res) => res.writeHead(503, { "retry-after": "0" }).end(), async (url, hits) => {
 			await assert.rejects(client(url).complete(request), code("http"));

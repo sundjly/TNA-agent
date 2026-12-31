@@ -100,13 +100,14 @@ describe("指标（手算对照）", () => {
 		assert.match(by.cycle_ms!.note!, /代理值/);
 	});
 
-	test("活跃任务：还没开工、只是在等依赖的不算；开过工再等依赖的、等人等预算的照算", () => {
-		const waiting = (id: string, kind: "human" | "dependency" | "budget", enteredAt: Task["enteredAt"] = {}) =>
+	test("活跃任务：还没开工、只是在等依赖或等额度的不算；开过工再等依赖的、等人等预算的照算", () => {
+		const waiting = (id: string, kind: "human" | "dependency" | "budget" | "capacity", enteredAt: Task["enteredAt"] = {}) =>
 			task(id, { state: "waiting", enteredAt, waitingOn: { kind, reason: "x" }, ownership: { delegator: "c" } as Task["ownership"] });
 		const count = (...more: Task[]) => triple(run({ tasks: [...tasks, ...more] }).by.active_tasks!).slice(0, 2);
 		// 只有排队任务的委派人也不进分母
-		assert.deepEqual(count(waiting("Q1", "dependency", { ready: 1, waiting: 2 }), waiting("Q2", "dependency")), [3, 2]);
+		assert.deepEqual(count(waiting("Q1", "dependency", { ready: 1, waiting: 2 }), waiting("Q2", "dependency"), waiting("Q6", "capacity")), [3, 2]);
 		assert.deepEqual(count(waiting("Q3", "dependency", { running: 1, waiting: 2 })), [4, 3]);
+		assert.deepEqual(count(waiting("Q7", "capacity", { running: 1, waiting: 2 })), [4, 3]);
 		assert.deepEqual(count(waiting("Q4", "human"), waiting("Q5", "budget")), [5, 3]);
 	});
 

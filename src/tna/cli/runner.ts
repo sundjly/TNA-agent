@@ -309,7 +309,7 @@ class LocalRun {
 					outcome = this.#stopping ? { kind: "lost", reason: `${env.machine} 上的 tna runner 停了` }
 						: local.kind === "completed" ? { kind: "completed", finalText: clip(local.finalText, LIMITS.finalText) }
 						: this.#unasked ? { kind: "failed", reason: this.#unasked }
-						: local.kind === "aborted" ? local : { kind: local.kind, reason: clip(local.reason || "没有说明原因", LIMITS.reason) };
+						: local.kind === "aborted" ? local : { kind: local.kind, reason: clip(local.reason || "没有说明原因", LIMITS.reason), ...(local.kind === "failed" && local.capacity ? { capacity: local.capacity } : {}) };
 					// 只出计划的运行没有改动可交
 					if (!job.readOnly && !this.#dropped && existsSync(join(workspace, ".git"))) {
 						try {
@@ -378,6 +378,11 @@ class LocalRun {
 					}
 				} else reply = await env.call(`${at}/result`, { outcome, ...(payload ? { workspace } : {}) }) as ResultReply;
 			} catch (err) {
+				// 那台还是旧版，不认识这一项：去掉再交，它照旧当失败，改动不丢
+				if (statusOf(err) === 400 && outcome.kind === "failed" && outcome.capacity) {
+					outcome = { kind: "failed", reason: outcome.reason };
+					continue;
+				}
 				if (refused(err) && statusOf(err) !== 404) return errorText(err);
 			}
 			if (reply?.gone) return undefined;

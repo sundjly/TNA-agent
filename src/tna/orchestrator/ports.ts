@@ -138,12 +138,15 @@ export interface RunHooks {
 	onStep?(step: RunStep): void;
 }
 
+/** 模型账号没有容量：额度用完、被限流、模型端过载。resetAt = 对方说的恢复时刻；topUp = 余额或消费上限用完，等不回来 */
+export interface Capacity { resetAt?: number; topUp?: boolean }
+
 export type RunOutcome =
 	| { kind: "completed"; finalText: string }
 	| { kind: "aborted" }
 	/** 接不回原来的运行：可用新 runId 重开。sessionGone = 会话或工作区本身没了，要换 sessionRef */
 	| { kind: "lost"; reason: string; sessionGone?: boolean }
-	| { kind: "failed"; reason: string; sessionGone?: boolean };
+	| { kind: "failed"; reason: string; sessionGone?: boolean; capacity?: Capacity };
 
 export interface RunHandle {
 	/** 永不 reject */

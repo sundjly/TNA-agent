@@ -2,6 +2,7 @@
  * ACP（Agent Client Protocol）驱动：OpenCode、Gemini CLI、Goose 等任何实现该协议的 agent。
  * 约束只有一条：会改东西的动作必须先发 session/request_permission。不问就做的 agent 管不住，直接停。
  */
+import { capacityIn } from "../orchestrator/model-client.ts";
 import { unwrapShell } from "./guard.ts";
 import { spawnAgent } from "./proc.ts";
 import { RpcError, RpcPeer } from "./rpc.ts";
@@ -181,7 +182,11 @@ export async function runAcp(context: AgentRunContext): Promise<AgentResult> {
 		settle(result.stopReason === "end_turn" ? { kind: "completed", text: reply.trim() } : { kind: "failed", reason: `agent 提前停止：${result.stopReason}` });
 	};
 	try {
-		drive().catch((err: unknown) => settle({ kind: "failed", reason: `agent 协议错误：${err instanceof Error ? err.message : String(err)}` }));
+		drive().catch((err: unknown) => {
+			const message = err instanceof Error ? err.message : String(err);
+			const capacity = err instanceof RpcError ? capacityIn(message) : undefined;
+			settle({ kind: "failed", reason: `agent 协议错误：${message}`, ...(capacity ? { capacity } : {}) });
+		});
 		return await finished;
 	} finally {
 		await stop();

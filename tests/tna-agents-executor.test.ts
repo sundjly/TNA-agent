@@ -462,3 +462,33 @@ describe("工具调用流水", () => {
 		assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "one\n");
 	});
 });
+
+describe("账号没有额度：各家的说法都认得出，几时恢复照它说的", () => {
+	const at = 1_800_000_000;
+	const window = (usedPercent: number, resetsAt: number) => ({ usedPercent, windowDurationMins: 300, resetsAt });
+	const cases: [string, AgentKind, object, object | undefined][] = [
+		["claude 五小时额度", "claude", { error: "rate_limit", info: { status: "rejected", resetsAt: at, rateLimitType: "five_hour" }, text: "You've hit your session limit · resets 3pm" }, { resetAt: at * 1000 }],
+		["claude 过载", "claude", { error: "overloaded", text: "API Error: 529 Overloaded" }, {}],
+		["claude 旧版只有话", "claude", { text: `Claude AI usage limit reached|${at}` }, { resetAt: at * 1000 }],
+		["claude 余额", "claude", { error: "billing_error", text: "Credit balance is too low" }, { topUp: true }],
+		["claude 别的错误，之前报过额度提醒", "claude", { error: "invalid_request", info: { status: "rejected", resetsAt: at }, text: "API Error: 400" }, undefined],
+		["claude 用超额额度时出了别的错", "claude", { info: { status: "rejected", resetsAt: at }, text: "出错了" }, undefined],
+		["codex 两个窗口都满：等晚的", "codex", { codexErrorInfo: "usageLimitExceeded", rateLimits: [{ primary: window(100, at), secondary: window(100, at + 9) }, { primary: null, secondary: null }], text: "You've hit your usage limit" }, { resetAt: (at + 9) * 1000 }],
+		["codex 只满一个", "codex", { codexErrorInfo: "usageLimitExceeded", rateLimits: [{ primary: window(100, at), secondary: window(40, at + 9) }], text: "x" }, { resetAt: at * 1000 }],
+		["codex 过载", "codex", { codexErrorInfo: "serverOverloaded", text: "x" }, {}],
+		["codex 429", "codex", { codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, text: "x" }, {}],
+		["codex 消费上限", "codex", { codexErrorInfo: "organizationSpendLimitExceeded", text: "x" }, { topUp: true }],
+		["codex 团队余额", "codex", { codexErrorInfo: "usageLimitExceeded", rateLimits: [{ rateLimitReachedType: "workspace_member_credits_depleted" }], text: "x" }, { topUp: true }],
+		["codex 登录失效", "codex", { codexErrorInfo: "unauthorized", rateLimits: [{ primary: window(100, at) }], text: "x" }, undefined],
+		["codex 断线", "codex", { codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 500 } }, text: "x" }, undefined],
+		["acp 限流", "acp", { text: "429 Too Many Requests" }, {}],
+		["acp 别的错误", "acp", { text: "model not found" }, undefined],
+	];
+	for (const [name, kind, limit, capacity] of cases) it(name, async () => {
+		const s = setup({ kind, env: { FAKE_LIMIT: JSON.stringify(limit) } });
+		const outcome = await s.executor.start(spec("r1", [{ write: "half.txt" }]), recorder().hooks).result;
+		assert.equal(outcome.kind, "failed");
+		assert.deepEqual(outcome.kind === "failed" && outcome.capacity || undefined, capacity);
+		assert.equal(existsSync(join(s.workspace, "half.txt")), kind !== "acp", "做到一半的改动还在");
+	});
+});

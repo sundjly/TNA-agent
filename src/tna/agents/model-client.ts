@@ -52,7 +52,7 @@ export class AgentModelClient implements ModelClient {
 			usage.activeMs = Date.now() - started;
 			if (request.signal?.aborted) throw new ModelError("aborted", "模型请求已取消", usage);
 			if (deadline.aborted) throw new ModelError("timeout", "模型请求超时", usage);
-			if (result.kind !== "completed") throw new ModelError("bad_response", result.reason, usage);
+			if (result.kind !== "completed") throw new ModelError("bad_response", result.reason, usage, result.kind === "failed" ? result.capacity : undefined);
 			if (!result.text.trim()) throw new ModelError("bad_response", "模型没有给出回答", usage);
 			return { text: result.text, usage };
 		} finally {

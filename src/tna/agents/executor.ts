@@ -376,7 +376,7 @@ class AgentRun implements RunHandle {
 		}
 		if (result.kind === "completed") return result.text.trim() ? { kind: "completed", finalText: result.text } : { kind: "failed", reason: "agent 的最终回复为空" };
 		this.#call(() => this.#hooks.onStep?.({ kind: "model", phase: "error", message: result.reason.slice(0, 500) }));
-		return { kind: result.kind, reason: result.reason };
+		return { kind: result.kind, reason: result.reason, ...(result.kind === "failed" && result.capacity ? { capacity: result.capacity } : {}) };
 	}
 
 	async #prepare(agent?: AgentConfig): Promise<{ workspace: string; box?: Box }> {
