@@ -1154,6 +1154,12 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.getByRole("button", { name: "7 天" }).click();
 		await until(() => fx.log.some((e: any) => e.path === "/observability"), "重新取数");
 		await page.locator('.chip[aria-pressed="true"]', { hasText: "7 天" }).waitFor();
+		await page.route(/\/observability\?/, async (route: any) => {
+			const response = await route.fetch();
+			await route.fulfill({ response, json: { ...await response.json(), reviewer: { model: "local/haiku", failed: 3, why: "模型的回答不合格式" } } });
+		});
+		await page.getByRole("button", { name: "24 小时" }).click();
+		await page.locator(".notice", { hasText: "最近 3 次不可逆复核都没有看成（模型 local/haiku：模型的回答不合格式）" }).waitFor();
 
 		fx.trace.chains.set("t-purge", { ok: false, brokenAt: 3 });
 		await page.getByRole("button", { name: "校验一遍" }).click();

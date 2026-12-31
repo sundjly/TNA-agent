@@ -196,6 +196,18 @@ describe("对着真的服务", () => {
 		assert.match(first.out, /已确认 1\/2 次/, first.err);
 	});
 
+	test("审阅卡：模型认为不可逆的那条给出驳回命令，别的证据不给；没配模型写明只靠规则", async () => {
+		const task = createTask(h.app, "alice", "alpha", "清理");
+		const proof = (id: string, kind: "irreversible" | "log", title: string) => ({ type: "evidence.attached" as const, evidence: { id, criterionIds: [], kind, title, ok: false, collectedBy: "verifier" as const } });
+		toReview(h.app, task.id, { risk: "R3", extra: [proof("ev-ir", "irreversible", "模型认为不可逆：a.ts:1：动钱（打款）"), proof("ev-log", "log", "日志")] });
+		h.app.store.append(SYSTEM(), task.id, [{ type: "irreversible.reviewed", review: { model: "", digest: "d", status: "off", findings: [], at: 0 } }]);
+		const { out } = await run("alice", ["review", task.id]);
+		assert.equal(out.split("动钱（打款）").length - 1, 1, "每条只印一遍");
+		assert.match(out, /说错了？tna task dismiss-finding \S+ ev-ir /);
+		assert.doesNotMatch(out, /dismiss-finding \S+ ev-log/);
+		assert.match(out, /没有配复核模型，不可逆动作只靠规则认/);
+	});
+
 	test("没到待审阅就去验收：说现在到哪了，不叫人去看区块；审阅卡也不教这一步", async () => {
 		const task = createTask(h.app, "alice", "alpha", "还没开工");
 		const early = await run("alice", ["accept", task.id]);

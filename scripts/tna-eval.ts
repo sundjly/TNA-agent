@@ -5,6 +5,8 @@
  * `--model claude|codex|claude/<模型>|<tna.json>` 让独立样本和历史重放走模型（会真的调用模型、花钱）。
  * `--history`（要给库文件）：用人改过的归属给归属判断打分，默认不打印消息原文，`--show-text` 才打印。
  * 再给 `--policy <change.json> --project <id> [--tenant <id>]`，就拿新的路由参数把该项目的历史任务重编译一遍，和现行策略比。
+ * `--irreversible <样本.json>`（可重复）配 `--model <配置>`：不可逆复核的收益，见 tna-eval-irreversible.ts。配置是 tna.json（取 models.irreversible）
+ *   或单独一个端点 `{ baseUrl, model, tokenEnv?, prices? }`。`--limit <n>` 等距取样，`--max-usd <n>` 到顶就停（缺省 5），`--open` 只问规则没判 R3 的（模型只会抬高，合计不变、省钱），`--at-once <n>` 并发（缺省 4），`--out` 存逐条结果。
  * 任一项低于阈值以 1 退出。库文件只读：先复制一份再打开，运行中的服务的库也可以直接给。
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -27,6 +29,7 @@ import { comparePolicies, type PolicyChange } from "../src/tna/orchestrator/poli
 import { EVAL_CASES } from "../src/tna/review/eval-cases.ts";
 import { baselineInput, evaluateRisk } from "../src/tna/review/evaluate.ts";
 import { assessRisk } from "../src/tna/review/risk.ts";
+import { evaluateReview, reviewer } from "./tna-eval-irreversible.ts";
 import { TaskStore } from "../src/tna/task/store.ts";
 import type { Task } from "../src/tna/types.ts";
 
@@ -288,16 +291,32 @@ async function replay(file: string, wanted?: Wanted, after?: (db: TnaDb) => Prom
 }
 
 const usage = (why: string): never => {
-	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|claude/<模型>|<tna.json>] [--history [--actor <id>] [--show-text]]`);
+	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|claude/<模型>|<tna.json>] [--history [--actor <id>] [--show-text]]\n      或 --irreversible <样本.json> --model <tna.json|端点.json> [--open] [--limit <n>] [--max-usd <n>] [--at-once <n>] [--out <结果.json>]`);
 	process.exit(2);
 };
 const args = (() => {
 	try {
-		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" }, model: { type: "string" }, history: { type: "boolean" }, actor: { type: "string" }, "show-text": { type: "boolean" } } });
+		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" }, model: { type: "string" }, history: { type: "boolean" }, actor: { type: "string" }, "show-text": { type: "boolean" }, irreversible: { type: "string", multiple: true }, limit: { type: "string" }, "max-usd": { type: "string" }, "at-once": { type: "string" }, open: { type: "boolean" }, out: { type: "string" } } });
 	} catch (err) {
 		return usage(err instanceof Error ? err.message : String(err));
 	}
 })();
+if (args.values.irreversible) {
+	const { model: spec, out } = args.values;
+	if (!spec) usage("--irreversible 需要用 --model 给一份模型配置");
+	const number = (v: string | undefined, otherwise: number): number => (v === undefined ? otherwise : Number(v) > 0 ? Number(v) : usage("--limit、--max-usd、--at-once 要是正数"));
+	let picked: ReturnType<typeof reviewer>;
+	try {
+		picked = reviewer(spec!);
+	} catch (err) {
+		usage(`读不了模型配置：${err instanceof Error ? err.message : String(err)}`);
+	}
+	if (!picked!.priced && args.values["max-usd"]) usage("模型配置里没有单价（prices），算不出花费，--max-usd 不会起作用。补上 prices，或用 --limit 限条数");
+	if (!picked!.priced) console.error("模型配置里没有单价（prices）：花费会显示成 0，也没有上限");
+	const usable = await evaluateReview(args.values.irreversible, picked!.model, { limit: number(args.values.limit, Infinity), maxUsd: number(args.values["max-usd"], 5), atOnce: number(args.values["at-once"], 4), open: args.values.open ?? false, ...(out ? { out } : {}) });
+	if (!usable) console.error("有一份样本该问的问成不到一半：这次的数字不能用");
+	process.exit(usable ? 0 : 1);
+}
 const file = args.positionals[0] ? resolve(args.positionals[0]) : undefined;
 if (file && !existsSync(file)) {
 	console.error(`库文件不存在：${file}`);

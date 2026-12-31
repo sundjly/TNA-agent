@@ -7,7 +7,7 @@ import { createTna } from "../src/tna/orchestrator/wiring.ts";
 import { mask, type SpanRecord, traceIdOf } from "../src/tna/trace/store.ts";
 import { percentile, settleLost, summarize, type TimelineSpan, toOtlp, waitsOf } from "../src/tna/trace/timeline.ts";
 import type { TaskEvent, TaskEventBody } from "../src/tna/types.ts";
-import { confirmed, createTask, harness as apiHarness, HUMAN, toReview } from "./tna-api-fixture.test.ts";
+import { confirmed, createTask, harness as apiHarness, HUMAN, SYSTEM, toReview } from "./tna-api-fixture.test.ts";
 import { alice, harness, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
 
 async function withApp(body: (h: Harness) => Promise<void>, options: HarnessOptions = {}): Promise<void> {
@@ -251,6 +251,25 @@ describe("接口", () => {
 			assert.ok(!seen.text.includes("SECRET"));
 			assert.deepEqual(seen.body.failures.map((f: { name: string; detail: string }) => [f.name, f.detail]), [["单测", "退出码 1"]]);
 			assert.deepEqual(seen.body.running.map((f: { name: string }) => f.name), ["执行"]);
+			assert.equal(seen.body.reviewer, undefined);
+			for (const [i, status] of (["complete", "failed", "failed", "failed", "complete"] as const).entries()) {
+				const task = createTask(app, "alice", "alpha", `复核 ${i}`);
+				toReview(app, task.id);
+				app.store.append(SYSTEM(), task.id, [{ type: "irreversible.reviewed", review: { model: "local/haiku", digest: "d", status, findings: [], at: i, ...(status === "failed" ? { why: "模型的回答不合格式" } : {}) } }]);
+				const { reviewer } = (await h.call("bob", "GET", "/observability")).body;
+				assert.deepEqual(reviewer, i !== 3 ? undefined : { model: "local/haiku", failed: 3, why: "模型的回答不合格式" }, "连着三次没看成才提示，好了就撤掉");
+			}
+			// 一个需求拆到三个仓库同时没看成算一次；没轮到问模型的不算
+			const fail = async (title: string, at: number, why: string, extra = {}) => {
+				const task = createTask(app, "alice", "alpha", title, extra);
+				toReview(app, task.id);
+				app.store.append(SYSTEM(), task.id, [{ type: "irreversible.reviewed", review: { model: "local/haiku", digest: "d", status: "failed", findings: [], at, why } }]);
+				return (await h.call("bob", "GET", "/observability")).body.reviewer;
+			};
+			for (const i of [0, 1, 2]) assert.equal(await fail(`仓库 ${i}`, 10, "模型请求超时", { parent: parent.id }), undefined);
+			for (const [i, why] of ["没有取到改动内容", "diff 超过采集上限", "没有取到改动内容"].entries()) assert.equal(await fail(`没得问 ${i}`, 11 + i, why), undefined);
+			assert.equal(await fail("又一次", 20, "模型请求超时"), undefined);
+			assert.deepEqual(await fail("第三次", 21, "模型的回答不合格式"), { model: "local/haiku", failed: 3, why: "模型的回答不合格式" });
 			assert.equal((await h.call("bob", "GET", "/observability?project=vaultproj")).status, 404);
 			assert.equal((await h.call("bob", "GET", "/observability?hours=0")).status, 400);
 

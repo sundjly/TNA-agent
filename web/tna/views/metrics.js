@@ -12,7 +12,7 @@ const SIZE_NAMES = labels({ S: "小（S）", M: "中（M）", L: "大（L）" })
 /** 没列进来的归到「其他」：服务端先加了新指标，这里也不会漏显示 */
 const GROUPS = [
 	[() => tr`价值与速度`, ["voah", "accepted_unreleased", "observing_share", "cycle_ms", "cost_per_outcome_usd", "cost_vs_human", "active_tasks", "size_mismatch_rate"]],
-	[() => tr`质量与验证`, ["r3_missed", "escaped_defect_rate", "first_pass_rate", "verifier_detection_rate", "verifier_false_alarm_rate", "human_detection_rate"]],
+	[() => tr`质量与验证`, ["r3_missed", "escaped_defect_rate", "first_pass_rate", "verifier_detection_rate", "verifier_false_alarm_rate", "irreversible_false_alarm_rate", "human_detection_rate"]],
 	[() => tr`人的注意力`, ["interrupts_per_day", "interrupts_per_task", "attention_coverage", "contract_confirm_ms", "review_ms_R0", "review_ms_R1", "review_ms_R2", "review_ms_R3", "auto_accept_share", "r0_untouched_subtasks", "unattended_rate"]],
 	[() => tr`归属、上下文与记忆`, ["attribution_accuracy", "context_rework_per_task", "context_rework_share", "memory_cite_rate", "repeated_explanations", "recurrence_rate"]],
 	[() => tr`采用`, ["first_week_usable", "retention_12w"]],

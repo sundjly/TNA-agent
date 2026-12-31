@@ -57,6 +57,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"evidence.attached": { from: OPEN_STATES, actors: ["human", "agent", "system", "verifier"] },
 	"criteria.evaluated": { from: OPEN_STATES, actors: ["human", "system", "verifier"] },
 	"verifier.reported": { from: OPEN_STATES, actors: ["system", "verifier"] },
+	"irreversible.reviewed": { from: OPEN_STATES, actors: ["system"] },
 	"risk.assessed": { from: OPEN_STATES, actors: ["system"] },
 	"constraints.checked": { from: OPEN_STATES, actors: ["system"] },
 	"finding.dismissed": { from: ["in_review"], actors: H },
@@ -269,11 +270,12 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		}
 	},
 	"verifier.reported": (_t, b) => need(text(b.report?.id), "验证报告缺少 id"),
+	"irreversible.reviewed": (_t, b) => need(["complete", "partial", "failed", "nothing", "off"].includes(b.review?.status) && Array.isArray(b.review.findings), "不可逆复核的结论格式错误"),
 	"risk.assessed": (_t, b) => need(["R0", "R1", "R2", "R3"].includes(b.risk?.level), "未知的风险等级"),
 	"constraints.checked": (_t, b) => need(Array.isArray(b.results) && b.results.every((r) => text(r.text) && ["met", "violated", "unknown"].includes(r.status)), "约束核对结果格式错误"),
 	"finding.dismissed": (t, b) => {
 		need(text(b.reason), "需要说明为什么是误报");
-		need(t.evidence.some((e) => e.id === b.evidenceId && e.kind === "verifier" && e.ok === false && !e.dismissed), "没有这条可以驳回的验证意见");
+		need(t.evidence.some((e) => e.id === b.evidenceId && (e.kind === "verifier" || e.kind === "irreversible") && e.ok === false && !e.dismissed), "没有这条可以驳回的验证意见");
 	},
 	"self_check.failed": (_t, b) => need(text(b.reason), "需要说明自检失败原因"),
 	"review.ready": (t) => need(t.risk, "尚未评估风险，不能进入审阅", "invalid_transition"),
@@ -523,6 +525,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			// 上一版产出的结论不能沿用到新版本上
 			delete t.risk;
 			delete t.verifier;
+			delete t.irreversibleReview;
 			delete t.constraintResults;
 			delete t.reviewConfirmations;
 			for (const c of t.contract?.criteria ?? []) { c.status = "pending"; c.evidenceRefs = []; }
@@ -540,6 +543,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			}
 			break;
 		case "verifier.reported": t.verifier = b.report; break;
+		case "irreversible.reviewed": t.irreversibleReview = b.review; break;
 		case "risk.assessed": t.risk = b.risk; break;
 		case "constraints.checked": t.constraintResults = b.results; break;
 		case "finding.dismissed": dismiss(t, b.evidenceId, { by: e.actor.id, reason: b.reason, at: e.at }); break;

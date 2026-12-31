@@ -17,6 +17,10 @@ const BUCKETS = 24;
 const SCAN = 20_000;
 const LISTED = 20;
 /** 一次最多校验这么多任务：校验要重算每条事件的哈希 */
+/** 不可逆复核连着这么多次没看成就提示 */
+const REVIEWS_FAILING = 3;
+/** 只有这一条原因：根本没有东西能拿去问模型 */
+const NOT_ASKED: ReadonlySet<string> = new Set(["没有取到改动内容", "diff 超过采集上限"]);
 const VERIFY_LIMIT = 500;
 
 export const THEMES = ["graphite", "ocean", "forest", "dusk", "amber", "rose"] as const;
@@ -73,11 +77,18 @@ export function traceRoutes(app: TnaAppPort, db: TnaDb, stats: RequestStats, now
 				});
 			};
 			const states = [...tasks.values()];
+			// 复核一直看不成，症状只是「怎么都不自动验收了」：在这里说出是哪个模型、为什么
+			const reviews = states.flatMap((t) => (t.irreversibleReview && t.irreversibleReview.status !== "off" && t.irreversibleReview.status !== "nothing" ? [{ ...t.irreversibleReview, of: t.relations.parent ?? t.id }] : [])).sort((a, b) => b.at - a.at);
+			// 有一次成功就撤。没轮到问模型的不算它没看成；同一需求拆出的各仓库一起失败算一次
+			const good = reviews.findIndex((x) => x.status !== "failed");
+			const failing = reviews.slice(0, good < 0 ? undefined : good).filter((x) => !NOT_ASKED.has(x.why ?? ""));
+			const failures = new Set(failing.map((x) => x.of)).size;
 			const queued = states.filter((t) => t.relations.children.length === 0 && (t.state === "ready" || t.state === "changes_requested"));
 			return {
 				now: at, from, truncated: scanned.length === SCAN,
 				slots: app.slots(r.ctx.tenantId),
 				queue: { waiting: queued.length, oldestSince: queued.length ? Math.min(...queued.map((t) => t.updatedAt)) : null },
+				...(failures >= REVIEWS_FAILING ? { reviewer: { model: failing[0]!.model, failed: failures, why: failing[0]!.why ?? "" } } : {}),
 				...summarize(spans, from, at, BUCKETS),
 				running: spans.filter((s) => s.status === "running" && (s.kind === "run" || s.kind === "verify" || s.kind === "draft" || s.kind === "deliver")).slice(0, LISTED).map(brief),
 				failures: spans.filter((s) => s.startedAt >= from && isFailure(s)).slice(0, LISTED).map(brief),

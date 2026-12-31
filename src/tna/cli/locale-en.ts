@@ -16,6 +16,8 @@ Object.assign(SERVER_EN, {
 	"过滤 agent 放行（{0}）": "let through by the filter agent ({0})", "不该放行？tna task flag-step {0} <id>": "Shouldn't have run? tna task flag-step {0} <id>", "重新打开：tna project filter {0} --on": "Turn it back on: tna project filter {0} --on",
 	"{0} 关掉了这个项目的过滤 agent：现在程序看不出的每一步都会问人。": "{0} turned off the filter agent for this project: every step the rules can't read now asks a person.",
 	"这一步不该自动放行：记下来，并关掉这个项目的过滤 agent": "This step should not have been let through: record it and turn off the filter for the project", "过滤 agent 开关：--on 或 --no-on": "Filter agent switch: --on or --no-on",
+	"只改了文档和测试代码，没有要让模型看的": "Only docs and test code changed; nothing for the model to check",
+	"没有配复核模型，不可逆动作只靠规则认": "No review model; irreversible actions are spotted by rules only",
 	"说错了？tna task dismiss-finding {0} {1} \"为什么\"": "Wrong? tna task dismiss-finding {0} {1} \"why\"",
 	"看过了？": "Read it?",
 	"这些区块要先看：{0}\n在终端里运行 tna accept {1} 逐条确认；脚本里用 --inspected 点名，会记为没查看就接受": "Read these sections first: {0}\nRun tna accept {1} in a terminal to confirm them one by one. Scripts name them with --inspected, and the accept is recorded as not viewed",

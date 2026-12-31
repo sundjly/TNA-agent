@@ -329,6 +329,47 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		await s.done();
 	});
 
+	test("模型认为不可逆：和规则的原因分开列、不重复，能当场说它错了；没配模型写明只靠规则", async () => {
+		const title = "模型认为不可逆：src/jobs/purge.ts:12：动钱（循环给商户打款）";
+		const s = await open({ hash: "#/review/t-purge", locale: "en-US", allow: /404/ });
+		const { page, fx } = s;
+		fx.touch("t-purge", (t: any) => {
+			t.risk.reasons.push(title);
+			t.irreversibleReview = { model: "", digest: "d", status: "off", findings: [], at: 0 };
+			t.evidence.push({ id: "e-ir", kind: "irreversible", title, ok: false, criterionIds: [], collectedBy: "verifier" });
+		});
+		const block = page.locator(".block-risk");
+		await block.locator(".finding").waitFor();
+		await block.locator(".block-head").click();
+		await block.getByText("No review model is set up").waitFor();
+		const text = await block.innerText();
+		assert.equal(text.split("purge.ts:12").length - 1, 1, text);
+		assert.match(text, /The model sees something irreversible: src\/jobs\/purge\.ts:12: moves money \(循环给商户打款\)/);
+		await block.getByRole("button", { name: "This is wrong" }).click();
+		await block.locator(".finding input").fill("只是示例");
+		await block.getByRole("button", { name: "Mark as false alarm" }).click();
+		await until(() => last(fx, "/findings/dismiss"), "发出驳回");
+		assert.deepEqual([last(fx, "/findings/dismiss").evidenceId, last(fx, "/findings/dismiss").reason], ["e-ir", "只是示例"]);
+		await s.done();
+	});
+
+	test("父任务卡：两条模型发现各列一次、带仓库、英文不译成半句", async () => {
+		const s = await open({ hash: "#/review/t-login", locale: "en-US" });
+		const { page, fx } = s;
+		const titles = ["模型认为不可逆：src/a.ts:1：动钱（循环打款）", "模型认为不可逆：src/a.ts:1：放开权限（默认管理员）"];
+		fx.touch("t-site-a", (t: any) => {
+			t.risk = { ...t.risk, level: "R3", reasons: [...t.risk.reasons, ...titles], irreversible: ["payment"] };
+			t.evidence.push(...titles.map((title, i) => ({ id: `e-ir${i}`, kind: "irreversible", title, ok: false, criterionIds: [], collectedBy: "verifier" })));
+		});
+		const block = page.locator(".block-risk");
+		await block.locator(".finding").nth(1).waitFor();
+		const text = await block.innerText();
+		assert.match(text, /web-a\s+The model sees something irreversible: src\/a\.ts:1: moves money \(循环打款\)/);
+		assert.match(text, /widens permissions \(默认管理员\)/);
+		assert.equal(text.split("src/a.ts:1").length - 1, 2, text);
+		await s.done();
+	});
+
 	test("批量卡：共性看一次、差异逐个列；去掉一件；没单独看过的不能混进去", async () => {
 		const s = await open({ hash: "#/inbox" });
 		const { page, fx } = s;

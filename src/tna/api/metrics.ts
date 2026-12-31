@@ -104,8 +104,11 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	const seen = byHand.filter((e) => !unviewed.has(e.taskId)).length;
 	items.push(ratio("attention_coverage", "验收时记到查看时间的占比", seen, byHand.length, "ratio", { note: `${byHand.length} 次人工验收里 ${seen} 次记到了；其余是没有记录（没查看就接受），不按 0 秒算` }));
 
-	const blockers = ranged.filter((e) => e.body.type === "evidence.attached" && e.body.evidence.kind === "verifier" && e.body.evidence.ok === false).length;
-	items.push(ratio("verifier_false_alarm_rate", "验证器阻断意见被判误报的占比", ranged.filter((e) => e.body.type === "finding.dismissed").length, blockers, "ratio", { note: "人看过后标为误报的条数 / 验证器提出的阻断意见条数" }));
+	const raised = (kind: "verifier" | "irreversible") => ranged.filter((e) => e.body.type === "evidence.attached" && e.body.evidence.kind === kind && e.body.evidence.ok === false).length;
+	const reviewIds = new Set(events.flatMap((e) => (e.body.type === "evidence.attached" && e.body.evidence.kind === "irreversible" ? [e.body.evidence.id] : [])));
+	const dismissed = (byReview: boolean) => ranged.filter((e) => e.body.type === "finding.dismissed" && reviewIds.has(e.body.evidenceId) === byReview).length;
+	items.push(ratio("irreversible_false_alarm_rate", "模型误认不可逆的占比", dismissed(true), raised("irreversible"), "ratio", { note: "人看过后标为说错了的条数 / 模型认为不可逆的条数。高了就换一个复核模型" }));
+	items.push(ratio("verifier_false_alarm_rate", "验证器阻断意见被判误报的占比", dismissed(false), raised("verifier"), "ratio", { note: "人看过后标为误报的条数 / 验证器提出的阻断意见条数" }));
 
 	const ran = new Set(ranged.filter((e) => e.body.type === "run.started").map((e) => e.taskId));
 	items.push(ratio("interrupts_per_task", "每任务打断次数", ranged.filter((e) => e.body.type === "decision.requested").length, ran.size, "count", { note: "决策请求数 / 有过运行的任务数" }));

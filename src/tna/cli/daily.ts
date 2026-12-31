@@ -171,10 +171,18 @@ function criterionLines(card: ReviewCard, x: ReviewCard["criteria"][number]): st
 const constraintLine = (x: ReviewCard["constraints"][number]): string =>
 	`  ${x.status === "met" ? green("✓") : x.status === "violated" ? red("✗") : yellow("○")} ${text(x.text)}  ${dim(ts(CONSTRAINT_WORDS[x.status]))}${x.detail ? `\n      ${dim(text(x.detail))}` : ""}`;
 
+/** 模型认为不可逆的：每条一行，说错了怎么标跟在后面 */
+const raisedLines = (card: ReviewCard): string[] => card.evidence.filter((e) => e.kind === "irreversible").map((e) => {
+	const line = `  - ${text(e.title)}${card.batch && e.repo ? dim(`  ${clean(e.repo)}`) : ""}`;
+	return `${line}\n      ${dim(e.dismissed ? `${ts("已标为误报")}：${clean(e.dismissed.reason)}` : ts(`说错了？tna task dismiss-finding ${shortId(card.taskId)} ${e.id} "为什么"`))}`;
+});
+
 const SECTIONS: Record<string, (card: ReviewCard) => string[]> = {
 	criteria: (c) => [...c.criteria.map((x) => criterionLines(c, x)), ...c.constraints.map(constraintLine)],
 	unverified: (c) => (c.unverified.length ? [list(c.unverified, yellow("!"))] : []),
-	risk: (c) => [`  ${riskInfo(c.risk).label}`, ...(c.riskReasons.length ? [list(c.riskReasons)] : []), ...(c.sensitiveSurfaces.length ? [ts(`  敏感位置：${c.sensitiveSurfaces.join("、")}`)] : []),
+	risk: (c) => [`  ${riskInfo(c.risk).label}`, ...(c.riskReasons.length ? [list(c.riskReasons)] : []),
+		...raisedLines(c),
+		...(c.irreversibleReview?.status === "off" ? [dim(`  ${ts("没有配复核模型，不可逆动作只靠规则认")}`)] : c.irreversibleReview?.status === "nothing" ? [dim(`  ${ts("只改了文档和测试代码，没有要让模型看的")}`)] : []), ...(c.sensitiveSurfaces.length ? [ts(`  敏感位置：${c.sensitiveSurfaces.join("、")}`)] : []),
 		...(c.irreversible.length ? [red(ts(`  不可逆：${c.irreversible.map((e) => label(EFFECT_LABELS, e)).join("、")}`))] : [])],
 	notes: (c) => (["tradeoffs", "rejectedOptions", "uncertainties"] as const).flatMap((k) => (c.agentNotes[k].length ? [dim(`  ${ts({ tradeoffs: "权衡", rejectedOptions: "放弃的做法", uncertainties: "没把握的地方" }[k])}`), list(c.agentNotes[k])] : [])),
 	changes: (c) => [...c.changeGroups.flatMap((g) => [`  ${bold(text(g.intent))}`, ...(g.summary ? [`    ${text(g.summary)}`] : []), ...g.files.map((f) => `    ${clean(f)}`)]), dim(`  tna diff ${shortId(c.taskId)}`)],
@@ -240,7 +248,8 @@ const review: Handler = async (c) => {
 		const said = section(card, id);
 		if (said) console.log(said);
 	}
-	if (card.evidence.length) console.log(`${heading("证据")}\n${table(card.evidence.map((e) => [`  ${e.ok === false ? "✗" : "✓"} ${e.id}`, e.kind, ts(e.title)]))}`);
+	const proofs = card.evidence.filter((e) => e.kind !== "irreversible");
+	if (proofs.length) console.log(`${heading("证据")}\n${table(proofs.map((e) => [`  ${e.ok === false ? "✗" : "✓"} ${e.id}`, e.kind, ts(e.title)]))}`);
 	const open = card.comments.filter((x) => x.status === "open");
 	if (open.length) console.log(`${heading("留言")}\n${table(open.map((x) => [`  ${x.id}`, x.text]))}`);
 	if (!card.actions.includes("accept")) return;
@@ -253,7 +262,7 @@ function mustSee(card: ReviewCard, id: string): string[] {
 	const items: Partial<Record<string, string[]>> = {
 		criteria: [...card.criteria.filter((x) => x.status !== "pass").map((x) => criterionLines(card, x)), ...card.constraints.filter((x) => x.status === "violated" || x.status === "unknown").map(constraintLine)],
 		unverified: card.unverified.map((u) => `  ${yellow("!")} ${text(u)}`),
-		risk: [...card.irreversible.map((e) => `  ${red(ts(`不可逆：${label(EFFECT_LABELS, e)}`))}`), ...card.riskReasons.map((r) => `  - ${text(r)}`), ...card.sensitiveSurfaces.map((s) => `  ${ts(`敏感位置：${s}`)}`)],
+		risk: [...card.irreversible.map((e) => `  ${red(ts(`不可逆：${label(EFFECT_LABELS, e)}`))}`), ...card.riskReasons.map((r) => `  - ${text(r)}`), ...raisedLines(card), ...card.sensitiveSurfaces.map((s) => `  ${ts(`敏感位置：${s}`)}`)],
 		notes: card.agentNotes.uncertainties.map((u) => `  ? ${text(u)}`),
 		verifier: card.verifier?.findings.filter((f) => !f.dismissed && !f.evidenceId).map((f) => `  ${finding(f)}`),
 		changes: card.changeGroups.map((g) => [`  ${bold(text(g.intent))} ${text(g.summary)}`, ...g.files.map((f) => `    ${clean(f)}`)].join("\n")),

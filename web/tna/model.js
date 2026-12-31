@@ -115,7 +115,7 @@ export function blockSignature(card, block) {
 	const data = {
 		criteria: [card.criteria, card.evidence, card.constraints ?? []],
 		unverified: [card.unverified],
-		risk: [card.risk, card.riskReasons, card.sensitiveSurfaces, card.irreversible],
+		risk: [card.risk, card.riskReasons, card.sensitiveSurfaces, card.irreversible, card.evidence.filter((e) => e.kind === "irreversible").map((e) => e.title)],
 		notes: [card.agentNotes],
 		changes: [card.changeGroups, card.artifacts, card.batch ?? null],
 		verifier: [card.verifier ?? null],
@@ -450,6 +450,8 @@ const EVENTS = {
 	"work.submitted": () => tr`提交结果`,
 	"criteria.evaluated": (b) => tr`检查验收标准：${b.results.filter((r) => r.status === "pass").length}/${b.results.length} 通过`,
 	"verifier.reported": (b) => tr`独立验证${pick(VERIFIER_LABELS, b.report.conclusion)}`,
+	"irreversible.reviewed": (b) => b.review.status === "off" ? tr`没有配复核模型，不可逆动作只靠规则认` 
+		: b.review.status === "nothing" ? tr`只改了文档和测试代码，没有要让模型看的` : b.review.status === "complete" ? tr`模型复核：认出 ${b.review.findings.length} 处不可逆` : tr`模型没有看完有没有不可逆动作`,
 	"risk.assessed": (b) => tr`风险评估为 ${riskInfo(b.risk.level).label}`,
 	"self_check.failed": (b) => tr`自检未通过：${b.reason}`,
 	"review.ready": () => tr`进入审阅`,
@@ -477,7 +479,7 @@ const EVENTS = {
 	"delivery.recorded": (b) => tr`已交付到 ${b.delivery.repo} 的 ${b.delivery.branch}`,
 	"attention.recorded": (b) => tr`查看了 ${formatDuration(b.ms)}`,
 	"constraints.checked": (b) => tr`核对了 ${b.results.length} 条约束`,
-	"finding.dismissed": (b) => tr`把一条验证意见标为误报：${b.reason}`,
+	"finding.dismissed": (b) => tr`把一条意见标为误报：${b.reason}`,
 	"defect.escaped": (b) => tr`验收后发现缺陷：${b.description}`,
 	"origin.linked": (b) => tr`来自 ${b.origin.label}`,
 	"origin.noted": (b) => tr`来源有变化：${b.text}`,
@@ -517,7 +519,7 @@ const QUIET = labels({
 	"relation.added": ["关联任务", "个"], "pull_request.updated": ["PR 有更新", "次"],
 });
 /** 每次模型调用、每次看卡都会记一条；合计在「用量与预算」里，不进过程 */
-const BOOKKEEPING = ["usage.recorded", "attention.recorded", "constraints.checked"];
+const BOOKKEEPING = ["usage.recorded", "irreversible.reviewed", "attention.recorded", "constraints.checked"];
 const isQuiet = ({ body }) => Object.hasOwn(QUIET, body?.type)
 	&& !(body.type === "evidence.attached" && body.evidence?.ok === false)
 	&& !(body.type === "effect.settled" && body.outcome === "failed")

@@ -182,7 +182,7 @@ function findingItem(ctx, card, version, e) {
 		});
 	};
 	return h("div", { className: "finding" },
-		h("p", null, tag(tr`验证方`, "strong"), " ", ts(e.title)),
+		h("p", null, e.kind === "irreversible" ? card.batch && e.repo && [tag(e.repo), " "] : [tag(tr`验证方`, "strong"), " "], ts(e.title)),
 		card.state === "in_review" && (ctx.isOpen(openKey)
 			? h("div", { className: "row" },
 				h("input", { type: "text", value: ctx.draft(textKey, ""), placeholder: tr`为什么它说错了`, ariaLabel: tr`为什么它说错了`, data: { key: textKey }, on: { input: (ev) => ctx.setDraft(textKey, ev.target.value) } }),
@@ -226,8 +226,20 @@ function changesBlock(ctx, card, children, addComment) {
 	});
 }
 
-function riskBlock(ctx, card) {
-	const reasons = () => card.riskReasons.length ? h("ul", { className: "plain reasons" }, card.riskReasons.map((r) => h("li", null, ts(r))))
+/** 规则之外有没有模型看过。没看成、没看全的另在未验证项里 */
+function reviewNote(card) {
+	const r = card.irreversibleReview;
+	if (!r) return null;
+	const note = r.status === "off" ? tr`没有配复核模型：不可逆动作只靠规则认，规则认不出的这里不会说。`
+		: r.status === "complete" ? tr`模型（${r.model}）也看过一遍有没有不可逆动作。它可能漏看，不是保证。`
+		: r.status === "nothing" ? tr`只改了文档和测试代码，没有要让模型看的。` : null;
+	return note && h("p", { className: "hint" }, note, r.status === "complete" && r.sameModel && tr`它和干活的是同一个模型。`);
+}
+
+function riskBlock(ctx, card, version) {
+	const raised = card.evidence.filter((e) => e.kind === "irreversible");
+	const reasons = () => card.riskReasons.length + raised.length > 0
+		? [card.riskReasons.length > 0 && h("ul", { className: "plain reasons" }, card.riskReasons.map((r) => h("li", null, ts(r)))), raised.map((e) => findingItem(ctx, card, version, e))]
 		: h("p", { className: "hint" }, card.risk === "R0" || card.risk === "R1" ? tr`没有发现风险点。` : tr`风险级别来自验收标准与独立验证的结果。`);
 	return block(ctx, card, "risk", {
 		defaultOpen: true,
@@ -235,6 +247,7 @@ function riskBlock(ctx, card) {
 		peek: reasons,
 		body: () => [
 			reasons(),
+			reviewNote(card),
 			card.sensitiveSurfaces.length > 0 && h("p", null, tr`触及：`, card.sensitiveSurfaces.map((s) => tag(ts(s)))),
 			card.decisions.length > 0 && h("div", null, h("h4", null, tr`过程中的决定`), h("ul", { className: "plain" }, card.decisions.map((d) => h("li", null, tr`${ts(d.question)} → ${ts(d.choice)}（${d.by.id}）`)))),
 		],
@@ -484,7 +497,7 @@ function actionBar(ctx, card, version, task) {
 			h("h3", null, tr`第 2 步：核对不可逆内容`),
 			h("p", null, state.confirmedByMe ? tr`第 1 次确认是你做的。任务还没有验收。` : tr`${card.confirmations.by.join(tr`、`)} 已确认过一次。任务还没有验收。`),
 			card.irreversible.length > 0 && h("ul", { className: "irreversible", ariaLabel: tr`不可逆操作` }, card.irreversible.map((e) => h("li", null, label(EFFECT_LABELS, e)))),
-			h("ul", null, card.riskReasons.map((r) => h("li", null, ts(r)))),
+			h("ul", null, [...card.riskReasons, ...card.evidence.filter((e) => e.kind === "irreversible" && !e.dismissed).map((e) => e.title)].map((r) => h("li", null, ts(r)))),
 			h("p", { className: "hint" }, tr`在这里验收只会推送分支，不会替你执行这些操作。`),
 			checkbox(ctx, ackKey, tr`我已核对上述不可逆内容，确认验收`),
 			button(ctx, tr`确认并验收`, accept, {
@@ -733,7 +746,7 @@ export const reviewView = {
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },
-				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card), card.stepReview && stepsBlock(ctx, card)),
+				h("div", { className: "col col-risk" }, riskBlock(ctx, card, version), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card), card.stepReview && stepsBlock(ctx, card)),
 				h("div", { className: "col col-main" }, returnedCard(ctx, card, last), criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
 				h("div", { className: "col col-try" }, liveView(ctx, card), reproView(ctx, card))),
 			actionBar(ctx, card, version, task));

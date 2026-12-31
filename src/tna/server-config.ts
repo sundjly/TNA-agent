@@ -82,7 +82,7 @@ export interface ServerConfig {
 		sandbox?: "sbx";
 	};
 	executorModel: string;
-	models: { drafter?: ModelSource; attribution?: ModelSource; approvals?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
+	models: { drafter?: ModelSource; attribution?: ModelSource; approvals?: ModelSource; irreversible?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
 	scheduler: {
 		slots?: number; interruptLimit?: number; askLimit?: number; requireTwoPeople?: boolean;
 		checkTimeoutMs?: number; modelTimeoutMs?: number; counterMs?: number; sweepMs?: number;
@@ -697,11 +697,14 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	// 每次命令都可能等它：没写 fastModel 就不默认开，免得又慢又贵。写 off 关掉，只按策略名单办
 	const off = ["off", false].includes(m?.raw("approvals") as string | boolean);
 	const approvals = off ? undefined : optional("approvals", borrowed?.model ? borrowed : undefined);
+	// 不可逆复核每次送审一次，便宜的模型就够；没写 fastModel 不默认开，写 off 关掉
+	const irreversible = ["off", false].includes(m?.raw("irreversible") as string | boolean) ? undefined : optional("irreversible", borrowed?.model ? borrowed : undefined);
 	const models: ServerConfig["models"] = {
 		verifier: { different, ...(same ? { same: endpoint(same) } : main ? { same: { agent: main.id } } : {}) },
 		...(drafter ? { drafter } : {}),
 		...(attribution ? { attribution } : {}),
 		...(approvals ? { approvals } : {}),
+		...(irreversible ? { irreversible } : {}),
 	};
 	v?.done();
 	m?.done();

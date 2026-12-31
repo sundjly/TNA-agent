@@ -6,7 +6,7 @@ import { parseDiff } from "../review/diff.ts";
 import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, readScripts, RISK_ORDER, type RiskInput, touchesUi } from "../review/risk.ts";
 import type { Span } from "../trace/store.ts";
 import { counterFeedback } from "./prompt.ts";
-import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
+import type { Criterion, EvidenceRef, IrreversibleReview, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
 import { autoDecide } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
 import { commandsOf, refusedNotes } from "./command-log.ts";
@@ -14,6 +14,8 @@ import { evidenceConfig, type Gathered, gatherEvidence } from "./evidence.ts";
 import type { WorkspaceDiff } from "./ports.ts";
 import { diffArtifact, repoOf, sameMessages } from "./run-loop.ts";
 import { baseFor, outdated, restack, workBase } from "./stack.ts";
+import { describeFinding, reviewedCommands } from "../review/irreversible.ts";
+import { noReviewer, wellFormed } from "./irreversible.ts";
 import type { Meter, VerifyRequest } from "./settings.ts";
 import { DEFAULT_MAX_BATCHES, inconsistentDiff } from "./verifier.ts";
 
@@ -186,6 +188,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	};
 	const { ran, refused } = commandsOf(core, tenantId, taskId);
 	const input: RiskInput = { ...riskInput(core, assessed, submission.repo, diff, ran), ...(counter ? { counter } : diff && noCounter(core, submission.repo, diff, checks)) };
+	input.unclear = refused.flatMap((r) => (r.unclear ? [r.command] : []));
 	input.scripts = await commandScripts(core, driver, submission.repo, ran);
 	if (!current(core, driver)) return;
 	// 分开读：没执行的脚本不占执行过的那些的名额
@@ -200,6 +203,8 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 
 	driver.discardable = true;
 	const base = baseFor(core, task);
+	// 两次模型调用互不依赖，同时跑：复核不另加等待
+	const reviewing = irreversibleReview(core, assessed, input, diff, submission, core.meter(tenantId, taskId), driver.cancel.signal);
 	const report = await verifierReport(core, {
 		contract: assessed.contract!,
 		goal: task.relations.parent === undefined ? task.intent.goal : `${task.intent.goal}（这是一个需求拆出的子任务，只负责仓库 ${submission.repo}；其他仓库由别的任务交付，没有出现在这里不算缺失${base ? `；它接着同仓库的子任务「${base.task.title}」做，那部分改动已经在起点里、单独审，不在这份 diff 中` : ""}）`,
@@ -211,10 +216,11 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		executorModel: submission.executor ?? core.executorOf(assessed).label,
 		risk: preRisk.level,
 	}, diff !== undefined, core.meter(tenantId, taskId), driver.cancel.signal);
+	const irreversible = await reviewing;
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
 
-	evidence.push(...contradict(core, submission, report, results));
+	evidence.push(...contradict(core, submission, report, results), ...raised(core, submission, irreversible));
 	const constraints = checkConstraints(task.contract?.constraints ?? [], submission.repo, diff);
 	for (const c of constraints) if (c.status === "unknown") unverified.push(`约束没能核对：${c.text}`);
 	const broken = constraints.filter((c) => c.status === "violated").map((c) => `违反约束：${c.text}（${c.detail}）`);
@@ -224,7 +230,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	const judged = { ...assessed, contract: assessed.contract && { ...assessed.contract, criteria: assessed.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) } };
 	if (attempts?.irreversible) unverified.push("agent 想执行不可逆命令但没让，请确认它没有换别的办法做成");
 	if (state.commandsContradicted) unverified.push("执行端上报的命令状态前后矛盾，按执行过处理");
-	const risk = harden(assessRisk({ ...input, task: judged, verifier: report }), diff, unverified, [...gathered.failures, ...broken], Number(state.commandsDropped ?? 0), blind);
+	const risk = harden(assessRisk({ ...input, task: judged, verifier: report, irreversible }), diff, unverified, [...gathered.failures, ...broken], Number(state.commandsDropped ?? 0), blind);
 	// 只是告知：没发生的事不抬等级
 	risk.reasons.push(...attempts?.notes ?? []);
 	span.set({ risk: risk.level, verifier: report.conclusion });
@@ -238,6 +244,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 			...(results.length ? [{ type: "criteria.evaluated" as const, results }] : []),
 			{ type: "verifier.reported", report },
 			...(constraints.length ? [{ type: "constraints.checked" as const, results: constraints }] : []),
+			{ type: "irreversible.reviewed", review: irreversible },
 			{ type: "risk.assessed", risk },
 			{ type: "review.ready" },
 		);
@@ -430,6 +437,39 @@ async function verifierReport(core: Core, request: VerifyRequest, haveDiff: bool
 	} finally {
 		expired.abort();
 	}
+}
+
+/** 模型的不可逆复核（§6.4.2）。没取到改动、调用出错都算没看过，写明原因 */
+async function irreversibleReview(core: Core, task: Task, input: RiskInput, diff: WorkspaceDiff | undefined, submission: Submission, meter: Meter, cancel: AbortSignal): Promise<IrreversibleReview> {
+	const { reviewIrreversible, modelTimeoutMs } = core.settings;
+	const { diffs } = input;
+	const commands = reviewedCommands(input);
+	const none = noReviewer({ diffs, commands, now: core.now() });
+	if (!reviewIrreversible) return none;
+	const signal = AbortSignal.any([cancel, AbortSignal.timeout(modelTimeoutMs * DEFAULT_MAX_BATCHES)]);
+	try {
+		const review: IrreversibleReview | undefined = await reviewIrreversible({
+			diffs: diffs.map((d) => ({ ...d, truncated: diff?.truncated ?? false })), commands,
+			executorModel: submission.executor ?? core.executorOf(task).label, goal: task.intent.goal, signal,
+		}, meter);
+		if (!wellFormed(review)) return { ...none, status: "failed", why: "模型的回答不合格式" };
+		if (diff) return review;
+		// 只看了命令
+		return { ...review, status: review.status === "complete" || review.status === "partial" ? "partial" : "failed", why: [review.why, "没有取到改动内容"].filter(Boolean).join("；") };
+	} catch (err) {
+		return { ...none, status: "failed", why: clip(errorText(err), 200) };
+	}
+}
+
+/** 模型认为不可逆的逐条落成证据：人标「说错了」时按它指认，误报率从这里数 */
+function raised(core: Core, submission: Submission, review: IrreversibleReview): EvidenceRef[] {
+	return review.findings.map((finding) => {
+		finding.evidenceId = core.newId("ev");
+		return {
+			id: finding.evidenceId, kind: "irreversible", title: describeFinding(finding),
+			ok: false, criterionIds: [], collectedBy: "verifier", runId: submission.runId,
+		};
+	});
 }
 
 export const NO_PREVIEW = "界面截图没有采到：没有配置预览。在仓库目录运行 tna add 按提示配好";

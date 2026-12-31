@@ -2,7 +2,7 @@
  * 风险引擎（技术方案 §7.1）。纯函数；判断不了时一律取高。
  * 不可逆模式匹配是启发式的提示手段，**不是安全边界**（见 commands.ts）。
  */
-import { IRREVERSIBLE_EFFECTS, type EffectClass, type RiskAssessment, type RiskLevel, type Task, type VerifierReport } from "../types.ts";
+import { IRREVERSIBLE_EFFECTS, type EffectClass, type IrreversibleReview, type RiskAssessment, type RiskLevel, type Task, type VerifierReport } from "../types.ts";
 import { lands, loads } from "./landed.ts";
 import { commandHits, judgeCommandHits, steersElsewhere, unaccounted } from "./accounted.ts";
 import { definiteHits, shortLines, standsAlone, timedFiles, withoutDown } from "./content.ts";
@@ -11,6 +11,7 @@ import { bounded, fileSteps, OverBudget } from "./budget.ts";
 import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql, destructiveSqlAll, executedCode } from "./commands.ts";
 import { counterGaps, type CounterInfo, isCode, unproven, vouches } from "../evidence/counter.ts";
 import { type DiffFile, parseDiff } from "./diff.ts";
+import { applyReview, reviewedCommands } from "./irreversible.ts";
 
 export const ENGINE_VERSION = "risk-3";
 export const RISK_ORDER: Readonly<Record<RiskLevel, number>> = { R0: 0, R1: 1, R2: 2, R3: 3 };
@@ -28,7 +29,11 @@ export interface RiskInput {
 	diffs: { repo: string; text: string }[];
 	/** agent 执行过的每一条 shell 命令 */
 	commands: string[];
+	/** 没让执行、随后又报了失败，说不清跑没跑的：规则不按它们判，只给模型复核看（§6.4.2） */
+	unclear?: string[];
 	verifier?: VerifierReport;
+	/** 模型的不可逆复核（§6.4.2）：只会抬高，内容对不上就当没看过 */
+	irreversible?: IrreversibleReview;
 	history: { accepted: number; rejected: number; escaped: number };
 	knownExtensions: string[];
 	/** 命令要跑的仓库内脚本、Makefile 与 package.json：读得到才说得清跑了什么 */
@@ -319,6 +324,8 @@ function analyze(input: RiskInput): RiskAssessment {
 	const unknown = [...unexplained];
 	for (const what of unknown.slice(0, 10)) out.unverified.add(`看不出这条命令做了什么：${what}`);
 	if (unknown.length > 10) out.unverified.add(`还有 ${unknown.length - 10} 条命令看不出做了什么`);
+
+	applyReview(input.irreversible, { diffs: input.diffs, commands: reviewedCommands(input) }, out);
 
 	const known = new Set(input.knownExtensions.map((e) => e.replace(/^\./, "").toLowerCase()));
 	const machine = (task.contract?.criteria ?? []).filter((c) => c.check === "machine");

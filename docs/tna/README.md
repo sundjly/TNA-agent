@@ -353,6 +353,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 | `models.executor.model` | 执行模型名 |
 | `models.drafter` / `attribution` | 可省；`baseUrl`、`tokenEnv`、`model`、`prices`、`stream`、`timeoutMs` |
 | `models.approvals` | 过滤 agent。写法同上，也可写 `{ agent, model }` 用已登录的 agent；`off` 关掉。只有本机 agent 用得上，网关有自己的裁决 |
+| `models.irreversible` | 不可逆复核：送审时让模型把改动和执行过的命令再看一遍，找规则认不出的不可逆动作。写法同上，便宜的小模型就够，最好不是干活的那个；`off` 关掉。它只会抬高风险。配了却没看成的，任务到不了自动验收。用本机 agent 时缺省借用默认 agent 的 `fastModel`，没写就不开 |
 | `models.verifier.different` | 必填，模型必须与执行模型不同；`same` 可省 |
 | `webhooks.<名>` | `secretEnv`（值至少 16 字符）、`tenant`、`project`、`kind`（`generic` 缺省、`github`、`linear`、`alertmanager`、`sentry`） |
 | `scheduler` | `slots`、`interruptLimit`、`askLimit`（归属拿不准时每人每天最多问几次，缺省 5）、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`counterMs`（每次提交花多久故意改坏代码、看检查发现不发现，缺省 60000，0 = 关）、`sweepMs` |

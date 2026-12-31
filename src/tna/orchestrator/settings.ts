@@ -6,7 +6,7 @@ import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
 import { TnaError, type TnaDb } from "../db.ts";
 import type { EvidenceCollector } from "../evidence/ports.ts";
-import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage, GrantRef } from "../types.ts";
+import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage, GrantRef, IrreversibleReview } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { ContractTemplate } from "./drafter.ts";
 import type { Deliverer, Executor } from "./ports.ts";
@@ -59,6 +59,9 @@ export interface VerifyRequest {
 }
 export type VerifyFn = (request: VerifyRequest, meter: Meter) => Promise<VerifierReport>;
 
+/** 不可逆复核（技术方案 §6.4.2）：自己不抛错，没看成也给出写明原因的结论 */
+export type ReviewIrreversibleFn = (request: { diffs: { repo: string; text: string; truncated: boolean }[]; commands: string[]; executorModel: string; goal: string; signal: AbortSignal }, meter: Meter) => Promise<IrreversibleReview>;
+
 /** 与 PolicyEngine 同形：可直接传入引擎实例 */
 export interface CommandPolicy {
 	evaluate(action: ActionDescriptor, ctx: PolicyContext): Verdict;
@@ -97,6 +100,8 @@ export interface TnaAppOptions {
 	draft: DraftFn;
 	route: RouteFn;
 	verify: VerifyFn;
+	/** 不给就只靠规则认不可逆动作，审阅卡上标明 */
+	reviewIrreversible?: ReviewIrreversibleFn;
 	/** 独立与同模型两档验证器都配了：同模型那档另行校准 */
 	calibrateSameModel?: boolean;
 	policy: CommandPolicy;
@@ -131,7 +136,7 @@ export interface TnaAppOptions {
 	practice?: boolean;
 }
 
-type Optional = "agents" | "evidence" | "judge" | "triage" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
+type Optional = "agents" | "evidence" | "judge" | "triage" | "reviewIrreversible" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

@@ -138,7 +138,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 		const evidence = new EvidenceService({ workspaceRoot: (agents ?? config.gateway!).workspaceRoot, repos: config.repos, policy: config.policy, relayObjects: (ref) => git.relayObjects(ref), ...(boxes ? { boxes } : {}) });
 		const previews = new LivePreviews(evidence, config.previews);
 		closers.push(() => previews.close());
-		const { drafter, attribution, approvals, verifier } = config.models;
+		const { drafter, attribution, approvals, irreversible, verifier } = config.models;
 		const fixed = agents && [
 			...agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })).map((a, i) => {
 				// 改过设置来源或精简启动的 Claude Code 未必读 CLAUDE.md，当作它什么都不自己读
@@ -168,6 +168,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 				...(drafter ? { drafter: client(drafter) } : {}),
 				...(attribution ? { attribution: client(attribution) } : {}),
 				...(approvals ? { triage: client(approvals) } : {}),
+				...(irreversible ? { irreversible: client(irreversible) } : {}),
 				verifier: {
 					different: verifier.different.map(client),
 					...(verifier.same ? { same: client(verifier.same) } : {}),

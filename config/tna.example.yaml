@@ -74,6 +74,10 @@ models:
     baseUrl: http://127.0.0.1:8080/v1
     tokenEnv: TNA_MODEL_TOKEN
     model: default
+  irreversible:            # 可省：送审时再看一遍有没有不可逆动作，便宜的小模型就够；省略时只靠规则认
+    baseUrl: http://127.0.0.1:8080/v1
+    tokenEnv: TNA_MODEL_TOKEN
+    model: reviewer
   verifier:
     different:             # 必填，且模型必须与 executor 不同
       baseUrl: http://127.0.0.1:8080/v1

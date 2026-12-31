@@ -183,7 +183,7 @@ export interface ArtifactRef {
 
 export interface EvidenceRef {
 	id: string;
-	kind: "test_result" | "screenshot" | "log" | "verifier" | "perf" | "repro" | "counter" | "human_note";
+	kind: "test_result" | "screenshot" | "log" | "verifier" | "perf" | "repro" | "counter" | "irreversible" | "human_note";
 	title: string;
 	ok?: boolean;
 	criterionIds: string[];
@@ -204,7 +204,7 @@ export interface EvidenceRef {
 	repro?: ReproInfo;
 	/** 仅 counter：反证的结果 */
 	counter?: CounterInfo;
-	/** 仅 verifier：人认定这条意见说错了 */
+	/** 仅 verifier、irreversible：人认定这条意见说错了 */
 	dismissed?: { by: string; reason: string; at: number };
 }
 
@@ -338,6 +338,33 @@ export interface VerifierReport {
 }
 
 /** 一条约束核对下来怎样。advice = 只写给 agent 的提示，系统核对不了 */
+/** 模型认为不可逆的一处（技术方案 §6.4.2） */
+export interface IrreversibleFinding {
+	/** 九类里的哪一类，1–9 */
+	category: number;
+	/** 给人看的位置：路径加行号，或那条命令 */
+	at: string;
+	path?: string;
+	line?: number;
+	reason: string;
+	evidenceId?: string;
+}
+
+/** 不可逆复核的结论。只会抬高风险；只有 complete 算看过 */
+export interface IrreversibleReview {
+	model: string;
+	/** 和干活的是同一个模型 */
+	sameModel?: boolean;
+	/** 它看过的改动与命令清单的摘要：对不上就作废 */
+	digest: string;
+	/** off = 没有配模型；nothing = 没有要看的（只改了文档、测试代码） */
+	status: "complete" | "partial" | "failed" | "nothing" | "off";
+	/** 没看成、没看全的原因 */
+	why?: string;
+	findings: IrreversibleFinding[];
+	at: number;
+}
+
 export interface ConstraintResult {
 	text: string;
 	status: "met" | "violated" | "unknown" | "advice";
@@ -426,6 +453,7 @@ export interface Task {
 	ownership: Ownership;
 	risk?: RiskAssessment;
 	verifier?: VerifierReport;
+	irreversibleReview?: IrreversibleReview;
 	/** 当前这一版提交上核对过的约束 */
 	constraintResults?: ConstraintResult[];
 	usage: Usage;
@@ -494,6 +522,7 @@ export type TaskEventBody =
 	| { type: "work.submitted"; runId: string; changeGroups: ChangeGroup[]; notes: AgentNotes }
 	| { type: "criteria.evaluated"; results: { criterionId: string; status: Criterion["status"]; evidenceRefs: string[] }[] }
 	| { type: "verifier.reported"; report: VerifierReport }
+	| { type: "irreversible.reviewed"; review: IrreversibleReview }
 	| { type: "risk.assessed"; risk: RiskAssessment }
 	| { type: "constraints.checked"; results: ConstraintResult[] }
 	/** 人认定验证方的一条阻断意见说错了：它指的标准回到由人判断，并记一次误报 */
@@ -730,6 +759,8 @@ export interface ReviewCard {
 	/** 几个 agent 各做了一份：含自己，证据更足的在前 */
 	rivals?: CardRival[];
 	stepReview?: StepReview;
+	/** 有没有模型看过不可逆动作；父任务取子任务里最差的那份，逐条的在 evidence 里 */
+	irreversibleReview?: Pick<IrreversibleReview, "model" | "sameModel" | "status" | "why">;
 }
 
 /** 没有打扰人就放行的一步；一眼看得出无害的不算在内 */
