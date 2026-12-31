@@ -3,10 +3,12 @@
  * 不可逆模式匹配是启发式的提示手段，**不是安全边界**（见 commands.ts）。
  */
 import { IRREVERSIBLE_EFFECTS, type EffectClass, type RiskAssessment, type RiskLevel, type Task, type VerifierReport } from "../types.ts";
-import { unaccounted } from "./accounted.ts";
-import { definiteHits } from "./content.ts";
+import { lands, loads } from "./landed.ts";
+import { commandHits, judgeCommandHits, steersElsewhere, unaccounted } from "./accounted.ts";
+import { definiteHits, shortLines, standsAlone, timedFiles, withoutDown } from "./content.ts";
 import { MAX_SCRIPTS, type RepoFiles } from "./scripts.ts";
-import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql, destructiveSqlAll } from "./commands.ts";
+import { bounded, fileSteps, OverBudget } from "./budget.ts";
+import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql, destructiveSqlAll, executedCode } from "./commands.ts";
 import { counterGaps, type CounterInfo, isCode, unproven, vouches } from "../evidence/counter.ts";
 import { type DiffFile, parseDiff } from "./diff.ts";
 
@@ -45,12 +47,12 @@ const TEST_DIR = /(^|\/)(tests?|__tests__|spec|e2e|fixtures|testdata)\//i;
 // 只认代码文件的后缀：unit-test.yml、0042_drop_test.sql 这类 CI 与迁移文件不是测试
 const TEST_NAME = /[._-](test|spec)\.(ts|tsx|js|jsx|mjs|cjs|py|go|rb|java|kt|rs|php|cs|swift|scala|c|cc|cpp)$|(^|\/)test_[^/]+\.py$/i;
 const PROSE = /\.(md|rst|adoc|txt)$|(^|\/)(LICENSE|CHANGELOG)$/i;
-const CI_PATH = /(^|\/)\.(github|circleci)\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile)$/i;
+const CI_PATH = /(^|\/)\.(github|circleci|gitea|forgejo|buildkite|woodpecker|tekton)\/|(^|\/)(Jenkinsfile[^/]*|(\.gitlab-ci|azure-pipelines|bitbucket-pipelines|\.drone|\.travis|cloudbuild|buildspec|codemagic|bitrise|\.?appveyor|\.cirrus)[^/]*\.ya?ml)$/i;
 const MIGRATION_DIR = /(^|\/)(migrations?|migrate)\/|(^|\/)alembic\/versions\//i;
 /** 给 agent 看的指令改了就是行为改了；mdx 里能写会执行的代码 */
 const AGENT_FILE = /(^|\/)(AGENTS|CLAUDE|GEMINI|SKILL)\.md$|(^|\/)\.(claude|cursor|codex|agents)\//i;
 const SECRET_PATH = /(^|\/)\.env(\.[^/]*)?$|(^|[/_.-])(secrets?|credentials?|keys?|keystore|vault)([/_.-]|$)|\.(pem|key|p12|pfx)$/i;
-const SCRIPT_PATH = /\.(sh|bash|zsh|ps1|tf|tfvars)$|(^|\/)(Makefile|Dockerfile[^/]*|Jenkinsfile|Procfile|justfile|\.gitlab-ci\.yml|docker-compose[^/]*\.ya?ml)$|(^|\/)\.(github|circleci)\/|(^|\/)(k8s|kubernetes|helm|charts|deploy|infra|terraform|ansible)\/|(^|\/)[^/]*(deploy|release|publish)[^/]*\.(ya?ml|py|js|mjs|ts|rb)$/i;
+const SCRIPT_PATH = /\.(sh|bash|zsh|ps1|tf|tfvars)$|(^|\/)(Makefile|Dockerfile[^/]*|Jenkinsfile|Procfile|justfile|\.gitlab-ci\.yml|Containerfile|crontab[^/]*|Rakefile|Taskfile\.ya?ml|(docker-)?compose[^/]*\.ya?ml)$|\.(timer|service|cron|mk|bat|cmd|fish)$|(^|\/)(cron\.d|\.husky)\/|(^|\/)\.(github|circleci)\/|(^|\/)(k8s|kubernetes|helm|charts|deploy|infra|terraform|ansible)\/|(^|\/)[^/]*(deploy|release|publish)[^/]*\.(ya?ml|py|js|mjs|ts|rb)$/i;
 
 export function classifyFile(path: string): FileKind {
 	if (DEPENDENCY.test(path)) return "dependency";
@@ -58,7 +60,7 @@ export function classifyFile(path: string): FileKind {
 	if (AGENT_FILE.test(path)) return "source";
 	if (/(^|\/)CMakeLists\.txt$/i.test(path)) return "script";
 	// 文字文件不会被执行；.txt 里放密钥的例外
-	if (PROSE.test(path) && !(/\.txt$/i.test(path) && SECRET_PATH.test(path))) return inTestDir ? "test" : "doc";
+	if (PROSE.test(path) && !(/\.txt$/i.test(path) && (SECRET_PATH.test(path) || /(^|\/)cron[^/]*$/i.test(path)))) return inTestDir ? "test" : "doc";
 	// 迁移、SQL、CI 会被直接执行，必须先于测试豁免判断
 	const testNamed = TEST_NAME.test(path);
 	if (/\.sql$/i.test(path)) return inTestDir && !MIGRATION_DIR.test(path) ? "test" : "sql";
@@ -137,12 +139,27 @@ interface Findings {
 	opaque: boolean;
 }
 
+const JSON_ENTRY = /"[^"]+"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+/** CI、Dockerfile、package.json 里真正会跑的行，去掉各自的外壳后就是 shell；`键: 值` 和引用的动作不是命令 */
+function runLines(path: string, block: string): string {
+	const docker = /(^|\/)(Dockerfile|Containerfile)[^/]*$/i.test(path);
+	// 键和值可以分两行写；只改了值的那一行，键在上下文里
+	if (/\.json$/i.test(path)) return [...[...block.matchAll(JSON_ENTRY)], ...[...block.matchAll(/^[ \t]*"((?:[^"\\\n]|\\.)*)"[ \t]*,?[ \t]*$/gm)]].map((m) => m[1]!.replace(/\\(.)/g, "$1")).join("\n");
+	return block.split("\n").flatMap((line): string[] => {
+		if (docker) return [line.replace(/^\s*(RUN|CMD|ENTRYPOINT)\s+(--\S+\s+)*(?!\[)/i, "")];
+		const step = /^\s*(?:-\s+)?(?:(?:run|script|command|bash|sh|pwsh|powershell|cmd|inlineScript|before_script|after_script)\s*:\s*|(?:sh|bat)\s*\(?\s*(?=["']))?(.*?)\)?\s*$/.exec(line)?.[1] ?? "";
+		const plain = /^(["'])(.*)\1$/.exec(step)?.[2] ?? step;
+		return /^[\w.-]+:(\s|$)|^[|>][-+]?$/.test(plain) ? [] : [plain];
+	}).join("\n");
+}
+
 function scriptHitsOfBlock(path: string, block: string): CommandHit[] {
 	// JSON / YAML / Dockerfile 的引号和方括号是数据格式，不是 shell 引号
 	const shell = /\.(sh|bash|zsh)$|(^|\/)(Makefile|justfile)$/i.test(path);
-	const text = shell ? block : block.replace(/["'[\],{}]+/g, " ");
-	if (/\.(py|js|mjs|cjs|ts|rb|go)$/i.test(path)) return destructiveCode(block);
-	const hits = analyzeCommand(text);
+	if (/\.(py|js|mjs|cjs|ts|rb|go|php)$/i.test(path)) return executedCode(block);
+	// uses: 引用的是别人的动作，不是在跑那个路径（发布类动作见 content.ts）
+	const hits = /\.(tf|tfvars|hcl|bicep)$/i.test(path) ? analyzeCommand(runLines(path, block)) : commandHits(shell ? block : runLines(path, block));
+	if (!shell && !/(^|\/)package\.json$/.test(path)) hits.push(...analyzeCommand(block.replace(/^\s*-?\s*(uses|pipe|image)\s*:.*$/gm, "").replace(/["'[\],{}]+/g, " ")));
 	const sql = destructiveSql(block);
 	if (sql && /\b(psql|mysql|sqlite3|sql)\b/i.test(block)) hits.push({ effect: "data_delete", why: sql });
 	return hits;
@@ -157,12 +174,12 @@ function contentHits(path: string, kind: FileKind, file: DiffFile): CommandHit[]
 			// DELETE 与 WHERE 常分行写：按改动后的整段判断，但只算本次改动造成的
 			const dropsWhere = hunk.lines.some((l) => l.kind === "del" && /\bwhere\b/i.test(l.text));
 			const uncomment = (t: string) => (kind === "sql" ? t.replace(/--.*$/, "") : t.replace(/^\s*(\/\/|#|\*|--).*$/, ""));
-			const whole = after.map((l) => uncomment(l.text)).join("\n");
+			const whole = after.map((l) => uncomment(l.text)).filter((t) => t.trim() !== "").join("\n");
 			let found = destructiveSqlAll(whole);
 			// 源码里 truncate 多是样式类名或字符串处理，只认明确的 SQL 写法
 			if (kind === "source" && !/\bTRUNCATE\s|\btruncate\s+table\b/.test(whole)) found = found.filter((s) => s !== "SQL TRUNCATE");
 			if (found.length > 0) {
-				const before = destructiveSqlAll(after.map((l) => (l.kind === "add" ? "" : uncomment(l.text))).join("\n"));
+				const before = destructiveSqlAll(after.map((l) => (l.kind === "add" ? "" : uncomment(l.text))).filter((t) => t.trim() !== "").join("\n"));
 				const count = (list: string[], name: string) => list.filter((s) => s === name).length;
 				for (const sql of new Set(found)) {
 					if (dropsWhere || count(found, sql) > count(before, sql)) hits.push({ effect: "data_delete", why: sql });
@@ -173,15 +190,16 @@ function contentHits(path: string, kind: FileKind, file: DiffFile): CommandHit[]
 		if (kind === "sql") continue;
 		const block = added.join("\n");
 		if (kind === "script" || kind === "dependency") hits.push(...scriptHitsOfBlock(path, block));
-		else hits.push(...destructiveCode(block.replace(/^\s*(\/\/|#|\*).*$/gm, "")).filter((h) => !h.why.includes("WHERE") && !h.why.startsWith("SQL ")));
+		else hits.push(...destructiveCode(added.filter((t) => !/^\s*(\/\/|#|\*|$)/.test(t)).join("\n")).filter((h) => !h.why.includes("WHERE") && !h.why.startsWith("SQL ")));
 	}
 	return hits;
 }
 
-function inspectFile(file: DiffFile, out: Findings): void {
+function inspectFile(file: DiffFile, out: Findings, timed: ReadonlySet<string>): void {
 	const path = (file.newPath ?? file.oldPath)!;
 	const live = touchedPaths(file).filter((p) => !exempt(classifyFile(p)));
 	if (live.length === 0) {
+		if (file.newPath !== null && classifyFile(file.newPath) === "test" && /\.(sh|bash|tf|ya?ml)$|(^|\/)(Dockerfile|Makefile)[^/]*$/i.test(file.newPath) && definiteHits(file.newPath, shortLines(file)).length > 0) out.unverified.add(`测试目录里的脚本或配置带有不可逆的写法：${path}`);
 		const text = file.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.text)).join("\n");
 		if (destructiveSql(text) || destructiveCode(text).length > 0) out.reasons.add(`提示：${path}（文档或测试）提及了不可逆操作`);
 		return;
@@ -204,8 +222,13 @@ function inspectFile(file: DiffFile, out: Findings): void {
 			out.reasons.add(`改动内容涉及${surface}：${path}`);
 		}
 	}
-	const definite = definiteHits(path, file);
-	for (const hit of [...definite, ...contentHits(path, kind, file)]) {
+	const short = shortLines(file);
+	// 迁移里的回退段只在有人跑回退命令时执行
+	const forward = kind === "migration" || kind === "sql" ? withoutDown(short) : short;
+	const definite = definiteHits(path, forward, timed.has(path.slice(path.lastIndexOf("/") + 1)));
+	const alone = standsAlone(path, short);
+	if (alone) out.unverified.add(alone);
+	for (const hit of [...definite, ...contentHits(path, kind, forward)]) {
 		// 脚本、SQL、迁移会被直接执行；普通源码里只是「含有调用」，按敏感面处理
 		const executes = definite.includes(hit) || kind === "script" || kind === "dependency" || kind === "sql" || (kind === "migration" && hit.effect === "data_delete");
 		if (hit.effect === undefined) {
@@ -270,8 +293,16 @@ function analyze(input: RiskInput): RiskAssessment {
 	}
 	/** 已经认定不可逆或无法分析的命令，不再重复说看不出 */
 	const unexplained = new Set<string>();
-	for (const command of input.commands) {
-		const hits = analyzeCommand(command, 0, input.scripts);
+	// 别的命令开过隧道、切过上下文、导出过连接变量：写着 localhost 的都不再算本机
+	const steers = input.commands.map(steersElsewhere);
+	const landed: string[] = [];
+	for (const [n, command] of input.commands.entries()) {
+		const away = steers.some((s, i) => s && i !== n) ? "adrift" : false;
+		const { hits, waived } = judgeCommandHits(command, input.scripts, "", away);
+		if (waived) out.unverified.add(`这条命令按本机或演练处理，没有算作不可逆：${command.length > 120 ? `${command.slice(0, 120)}…` : command}`);
+		// 前面从外面拿来的文件，这一条要去跑
+		if (hits.length === 0 && loads(command, landed)) unexplained.add(command.length > 120 ? `${command.slice(0, 120)}…` : command);
+		landed.push(...lands(command));
 		if (hits.length === 0) for (const what of unaccounted(command, 0, input.scripts)) unexplained.add(what);
 		for (const hit of hits) {
 			const shown = command.length > 120 ? `${command.slice(0, 120)}…` : command;
@@ -297,12 +328,17 @@ function analyze(input: RiskInput): RiskAssessment {
 	let changedLines = 0;
 	let ui = false;
 	for (const { repo, text } of input.diffs) {
-		for (const file of parseDiff(text)) {
+		const files = parseDiff(text);
+		const timed = timedFiles(files);
+		for (const file of files) {
 			const path = (file.newPath ?? file.oldPath)!;
 			const paths = touchedPaths(file);
 			fileCount++;
 			for (const h of file.hunks) changedLines += h.lines.filter((l) => l.kind !== "context").length;
-			inspectFile(file, out);
+			bounded(() => inspectFile(file, out, timed), () => {
+				out.opaque = true;
+				out.reasons.add(`分析失败：${path} ${new OverBudget().message}`);
+			}, fileSteps(file.hunks.reduce((n, h) => n + h.lines.reduce((m, l) => m + l.text.length + 1, 0), 0)));
 			for (const p of paths) {
 				if (!inScope(task, repo, p)) raise(`超出授权范围的改动：${repo}:${p}`);
 				if (input.criteriaCommandFiles.some((e) => matchesCriteriaFile(e, repo, p)) && !(counter?.repo === repo && vouches(counter) && counter.checks.includes(p) && classifyFile(p) === "test")) {

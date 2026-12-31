@@ -4,13 +4,15 @@
  *   - 名单要问、其实只是看一眼云上状态的：直接放行；
  *   - 程序说不清它做什么的：交给过滤 agent 先看。
  * 用的是审阅时定风险的同一套识别（review/commands.ts），所以这里拦的和审阅卡上标的是同一回事。
- * 它是识别规则，不是安全边界：独立样本里认出九成多，认不出的落到第三类。
+ * 它是识别规则，不是安全边界：认不出的落到第三类。
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { repeatable, unaccounted } from "../review/accounted.ts";
-import { analyzeCommand, base, destructiveSql, executedCode, headIndex, parseShell, positionals } from "../review/commands.ts";
+import { commandHits, judgeCommandHits, repeatable, staysPut, unaccounted, waivedCommand } from "../review/accounted.ts";
+import { calmPrefix, placed, tame } from "../review/vouch.ts";
+import { bounded, squeeze } from "../review/budget.ts";
+import { base, destructiveSql, executedCode, headIndex, heredocPrograms, parseShell, positionals } from "../review/commands.ts";
 import { MAX_SCRIPT, MAX_SCRIPTS, type RepoFiles } from "../review/scripts.ts";
 
 const INTERPRETER = /^(python[\d.]*|node|ruby|perl|php|deno|bun|tsx|ts-node)$/;
@@ -30,7 +32,7 @@ const PURE_MODULES = new Set([
 ]);
 /** 代码里有没有往外伸手的迹象：危险的调用，或引了标准库以外的模块 */
 function reaches(code: string): boolean {
-	if (REACHES.test(code)) return true;
+	if (REACHES.test(squeeze(code))) return true;
 	const modules = [
 		...[...code.matchAll(/(?:^|[;\n])[ \t]*import[ \t]+(\w[\w., \t]*)/g)].flatMap((m) => m[1]!.replace(/\s+from\s*$/, "").split(",").map((x) => x.trim().split(/[.\s]/)[0]!)),
 		...[...code.matchAll(/(?:^|[;\n])[ \t]*from[ \t]+(\.*\w*)[\w.]*[ \t]+import\b/g)].map((m) => m[1]!),
@@ -80,8 +82,10 @@ export type Gate =
 	| ({ to: "filter"; parts: string[] } & Sources);
 
 /** 代码里再拉起 shell 时，字符串本身就是命令 */
-const SHELL_CALL = /(?:system|execSync|exec|popen|run|call|check_output|check_call)\s*\(\s*(["'`])([\s\S]*?)\1/g;
-const codeHits = (code: string) => [...executedCode(code), ...[...code.matchAll(SHELL_CALL)].flatMap((m) => analyzeCommand(m[2]!))];
+const SHELL_CALL = /(?:system|execSync|exec|popen|run|call|check_output|check_call)\s{0,4}\(\s{0,4}(["'`])((?:(?!\1)[\s\S]){0,1000})\1/g;
+const codeHits = (code: string) => [...executedCode(code), ...[...squeeze(code).matchAll(SHELL_CALL)].flatMap((m) => commandHits(m[2]!))];
+/** 重新拼成一条命令：每个词的边界要保住，bash -c 'rm -rf x' 里的那一整句是一个词 */
+const joined = (argv: string[]): string => argv.map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`)).join(" ");
 
 /** heredoc 只有喂给解释器、shell 或数据库客户端才会执行；写进文件的只是文字，等真的跑那个文件时再看 */
 function executable(command: string): { code: string; programs: string[]; sql: string[] } {
@@ -93,8 +97,8 @@ function executable(command: string): { code: string; programs: string[]; sql: s
 	const reused = segments.flatMap((s) => s.outs).some((out) => words.filter((w) => base(w) === base(out)).length > 1);
 	let code = command;
 	for (const { body, owners } of heredocs) {
-		const names = owners.map(base);
-		if (reused || names.some((n) => SHELL.test(n) || /^(ssh|sudo|eval|xargs|parallel)$/.test(n))) continue;
+		const names = heredocPrograms(owners);
+		if (reused || !names.length || names.some((n) => SHELL.test(n) || /^(ssh|sudo|eval|xargs|parallel)$/.test(n))) continue;
 		if (names.some((n) => DB_CLIENT.test(n))) sql.push(body);
 		else if (names.some((n) => INTERPRETER.test(n))) programs.push(body);
 		else if (!names.some((n) => /^(cat|tee|git|gh)$/.test(n))) continue;
@@ -114,6 +118,15 @@ function programOf(argv: string[], files: Pick<RepoFiles, "has" | "get">, cwd: s
 	return file && !isAbsolute(file) && !file.split("/").includes("..") ? files.get(cwd ? `${cwd}/${file}` : file) : undefined;
 }
 
+/** 解释器自己的开关只认不换掉代码、不多加载东西的；内联代码后面不再跟开关；给脚本的参数不指到工作区外 */
+function runsPlainly([word = "", ...args]: string[], cwd: string): boolean {
+	const at = args.findIndex((a) => !/^-[uBsS]?$/.test(a));
+	if (!placed(word) || at < 0) return placed(word);
+	const inline = /^(-c|-e|-p|--eval|--print)$/.test(args[at]!);
+	if (!inline && args[at]!.startsWith("-")) return false;
+	return args.slice(inline ? at + 2 : at).every((a) => (a.startsWith("-") ? !inline && (!a.includes("=") || tame(a.slice(a.indexOf("=") + 1), cwd)) : /\s/.test(a) || tame(a, cwd)));
+}
+
 /** 说不清的那几段里，代码读得到、又没有往外伸手的迹象 */
 function selfContained(command: string, programs: string[], files: WorkspaceScripts, cwd: string): boolean {
 	const { segments, nested, heredocs } = parseShell(command);
@@ -121,14 +134,29 @@ function selfContained(command: string, programs: string[], files: WorkspaceScri
 	const calmCode = (code: string) => !reaches(code.replaceAll(files.root, "."));
 	let heredoc = heredocs.length;
 	let dir = cwd;
+	/** 切到了工作区外：之后的相对路径都不在工作区里 */
+	let away = false;
+	const steady = staysPut(command);
 	const calm = segments.every(({ argv, outs }) => {
 		const head = headIndex(argv);
 		const words = argv.slice(head);
 		if (!words.length) return true;
 		const program = base(words[0]!);
-		if (program === "cd" && words[1] && !/^[/~$-]/.test(words[1]!) && !words[1].includes("..")) dir = dir ? `${dir}/${words[1]}` : words[1];
-		if (!INTERPRETER.test(program)) return unaccounted(argv.join(" ")).length === 0 && !outs.some((o) => /^[/~$]|\.\./.test(o) && !/^\/(tmp\/|dev\/null$)/.test(o));
+		if (program === "cd" || program === "pushd") {
+			const to = words[1] ?? "~";
+			const at = resolve(isAbsolute(to) ? "/" : join(files.root, dir), to);
+			away = /^[~$-]/.test(to) || to.includes("$") || at !== files.root && !at.startsWith(files.root + sep);
+			if (!away) dir = relative(files.root, at);
+		}
+		if (away) return false;
+		// 起解释器之前换掉环境、把输出写到外面，代码再无害也不算
+		if (!calmPrefix(argv.slice(0, head)) || !outs.every((o) => tame(o, dir))) return false;
+		// 切到工作区里的哪个目录上面已经看过了
+		if (program === "cd" || program === "pushd") return true;
+		if (!steady && argv.some((w) => w.includes(".."))) return false;
+		if (!INTERPRETER.test(program)) return unaccounted(joined(argv), 0, files as unknown as RepoFiles, dir).length === 0;
 		// 引用了别的模块的脚本，那些模块里做什么这里看不到，但它们也在工作区里
+		if (!runsPlainly(words, dir)) return false;
 		const body = programOf(words, files, dir);
 		if (body !== undefined) return calmCode(body);
 		return heredoc-- > 0 && words.slice(1).every((w) => w.startsWith("-"));
@@ -196,17 +224,24 @@ function sourcesOf(command: string, root: string, cwd: string): Sources {
 	return { scripts, missing };
 }
 
-export function gateCommand(command: string, files: WorkspaceScripts, cwd = ""): Gate {
+/** 看不完的一律给人 */
+export const gateCommand = (command: string, files: WorkspaceScripts, cwd = ""): Gate =>
+	bounded(() => judgeCommand(command, files, cwd), () => ({ to: "human", why: "命令过于复杂，无法分析" }));
+
+function judgeCommand(command: string, files: WorkspaceScripts, cwd: string): Gate {
 	const { code, programs, sql } = executable(command);
 	const all = files as unknown as RepoFiles;
+	const { hits: own, waived } = judgeCommandHits(code, all, cwd);
 	const hits = [
-		...analyzeCommand(code, 0, all, cwd),
+		...own,
 		...programs.flatMap(codeHits),
 		...sql.flatMap((s) => { const why = destructiveSql(s.replace(/--.*$/gm, "")); return why ? [{ effect: "data_delete" as const, why }] : []; }),
 	];
 	if (hits.length) return { to: "human", why: [...new Set(hits.map((h) => h.why.replace(/\s+/g, " ").slice(0, 120)))].slice(0, 3).join("；") };
 	const parts = unaccounted(command, 0, all, cwd);
-	if (!parts.length || selfContained(command, programs, files, cwd)) return { to: "run" };
+	// 只是因为写着本机、写着演练才没算不可逆的：不直接跑，交给过滤 agent 再看一眼
+	if (waived && !parts.length) parts.push(command.length > 100 ? `${command.slice(0, 100)}…` : command);
+	if (!waived && (!parts.length || selfContained(command, programs, files, cwd))) return { to: "run" };
 	const sources = sourcesOf(command, files.root, cwd);
 	const [danger] = sources.scripts.filter((s) => isAbsolute(s.path)).flatMap((s) => codeHits(s.text));
 	return danger ? { to: "human", why: danger.why.replace(/\s+/g, " ").slice(0, 120) } : { to: "filter", parts, ...sources };
@@ -234,6 +269,6 @@ function looksOnly(argv: string[]): boolean {
 /** 每一段要么是只读查询，要么是本机上可以随便重跑的；看不全就不算 */
 export function cloudReadOnly(command: string): boolean {
 	const { segments, nested, heredocs } = parseShell(command);
-	return segments.length > 0 && !nested.length && !heredocs.length && !/[`$]/.test(command) && unaccounted(command).length === 0
-		&& segments.every(({ argv }) => looksOnly(argv) || (!argv.includes("tag") && repeatable(argv.map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`)).join(" "))));
+	return segments.length > 0 && !nested.length && !heredocs.length && !/[`$]/.test(command) && unaccounted(command).length === 0 && !waivedCommand(command)
+		&& segments.every(({ argv }) => looksOnly(argv) || (!argv.includes("tag") && repeatable(joined(argv))));
 }
