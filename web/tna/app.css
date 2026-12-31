@@ -493,9 +493,8 @@ details[open] > summary::after { transform: rotate(45deg); }
 .verdict::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--needs); }
 .verdict.ok { color: var(--pass); }
 .verdict.ok::before { background: var(--pass); }
-.review-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-template-areas: "main risk"; gap: var(--s3); align-items: start; }
+.review-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--s3); align-items: start; }
 .col-main { grid-area: main; }
-.col-risk { grid-area: risk; }
 .col { display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
 .block { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); min-width: 0; scroll-margin: 56px 0 140px; }
 .block-head { position: relative; display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; width: 100%; min-height: 42px; padding: var(--s2) 44px var(--s2) var(--s4); background: none; border: 0; border-radius: var(--radius-lg); font: inherit; color: inherit; text-align: left; cursor: pointer; }
@@ -816,7 +815,7 @@ td .goal-state { display: flex; }
 	.when-closed { display: inline-flex; }
 	[data-side="open"] #side { display: flex; }
 	[data-side="open"] .scrim { position: fixed; inset: 0; z-index: 35; background: light-dark(rgb(20 20 30 / .16), rgb(0 0 0 / .42)); }
-	.review-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "risk" "main"; }
+	.review-grid { grid-template-columns: minmax(0, 1fr); }
 	.wf { --name: minmax(150px, 44%); }
 	.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

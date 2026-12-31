@@ -15,7 +15,8 @@ const forbidden = (fn: () => unknown) => assert.throws(fn, (e: TnaError) => e.co
 
 function setup() {
 	const db = new TnaDb(":memory:");
-	return { db, svc: new AutonomyService(db) };
+	// 抽检率有下限，抽没抽中不能碰运气：给 1 才抽中
+	return { db, svc: new AutonomyService(db, { sample: (_seed, _id, rate) => rate >= 1 }) };
 }
 function ready(id = "task_ok"): { task: Task; card: ReturnType<typeof buildCard> } {
 	const input = baselineInput([], [{ path: "src/a.ts", added: ["x"] }]);
@@ -35,7 +36,7 @@ const accept = (svc: AutonomyService, from: number, to: number, outcome: "accept
 test("agent、验证器、系统、策略都不能自授权或确认提议", () => {
 	const { svc } = setup();
 	for (const kind of ["agent", "verifier", "system", "policy"] as const) {
-		forbidden(() => svc.grant(ctx(kind), { ...unit, level: "L4", sampleRate: 0 }));
+		forbidden(() => svc.grant(ctx(kind), { ...unit, level: "L4", sampleRate: 0.05 }));
 	}
 	const [p] = accept(svc, 0, 20);
 	for (const kind of ["agent", "verifier", "system", "policy"] as const) {
@@ -47,7 +48,7 @@ test("agent、验证器、系统、策略都不能自授权或确认提议", () 
 		forbidden(() => svc.rollback(ctx(kind), { by: "all", reason: "x" }));
 		forbidden(() => svc.recordOutcome(ctx(kind), { ...unit, taskId: "z", outcome: "accepted_as_is", by: "u" }));
 	}
-	forbidden(() => svc.grant(ctx("human", " "), { ...unit, level: "L4", sampleRate: 0 }));
+	forbidden(() => svc.grant(ctx("human", " "), { ...unit, level: "L4", sampleRate: 0.05 }));
 	assert.deepEqual(svc.listGrants(ctx()), []);
 	assert.throws(() => new AutonomyService(new TnaDb(":memory:"), { defaultMax: "L4" }));
 });
@@ -57,11 +58,11 @@ test("有效级别：默认封顶 L3，精确单元优先，降级后不被通�
 	const eff = (repo = "app") => svc.effective(ctx(), "bug-fix", repo, "L4");
 	assert.equal(eff(), "L3");
 	assert.equal(svc.effective(ctx(), "bug-fix", "app", "L1"), "L1");
-	svc.grant(ctx(), { taskType: "bug-fix", repo: "*", level: "L4", sampleRate: 0 });
+	svc.grant(ctx(), { taskType: "bug-fix", repo: "*", level: "L4", sampleRate: 0.05 });
 	assert.equal(eff(), "L4");
 	svc.downgrade(system, unit, "抽检失败");
 	assert.equal(eff(), "L3");
-	svc.grant(ctx(), { taskType: "bug-fix", repo: "*", level: "L4", sampleRate: 0 });
+	svc.grant(ctx(), { taskType: "bug-fix", repo: "*", level: "L4", sampleRate: 0.05 });
 	assert.equal(eff(), "L3");
 	assert.equal(eff("lib"), "L4");
 	svc.grant(ctx(), { ...unit, level: "L2", sampleRate: 0 });
@@ -72,11 +73,11 @@ test("有效级别：默认封顶 L3，精确单元优先，降级后不被通�
 test("回滚：单元、确认人、全局；历史只追加", () => {
 	const { db, svc } = setup();
 	const eff = (repo: string) => svc.effective(ctx(), "bug-fix", repo, "L4");
-	svc.grant(ctx("human", "a"), { taskType: "bug-fix", repo: "*", level: "L4", sampleRate: 0 });
+	svc.grant(ctx("human", "a"), { taskType: "bug-fix", repo: "*", level: "L4", sampleRate: 0.05 });
 	svc.rollback(ctx(), { by: "unit", ...unit, reason: "停" });
 	assert.equal(eff("app"), "L3");
 	assert.equal(eff("lib"), "L4");
-	svc.grant(ctx("human", "b"), { taskType: "bug-fix", repo: "r2", level: "L4", sampleRate: 0 });
+	svc.grant(ctx("human", "b"), { taskType: "bug-fix", repo: "r2", level: "L4", sampleRate: 0.05 });
 	assert.equal(svc.rollback(ctx(), { by: "confirmer", confirmer: "a", reason: "离职" }).length, 1);
 	assert.equal(eff("lib"), "L3");
 	assert.equal(eff("r2"), "L4");
@@ -103,6 +104,52 @@ test("连续 20 次原样接受只提议一次，且从不自行授权", () => {
 	assert.throws(() => svc.confirm(ctx(), again[0]!.id), (e: TnaError) => e.code === "conflict");
 });
 
+test("没认真看的接受不算进连续 20 次，也不清零；节奏报警期间攒够了也先不提议", () => {
+	const { svc } = setup();
+	const say = (n: number, more: { counted?: boolean; hold?: boolean } = {}) => svc.recordOutcome(system, { ...unit, taskId: `q${n}`, outcome: "accepted_as_is", by: "u1", ...more }).proposal;
+	for (let i = 0; i < 40; i++) assert.equal(say(i, { counted: false }), undefined);
+	for (let i = 40; i < 59; i++) assert.equal(say(i), undefined);
+	assert.equal(say(59, { counted: false }), undefined, "第 20 次没认真看");
+	assert.equal(say(60, { hold: true }), undefined, "攒够了但正在报警");
+	const proposal = say(61)!;
+	assert.equal(proposal.evidenceTaskIds.length, 20);
+	assert.ok(proposal.evidenceTaskIds.every((id) => Number(id.slice(1)) >= 40 && id !== "q59"), "证据里没有没认真看的那些");
+});
+
+test("L4 抽检率不能低于 5%：建授权拒绝，确认提议和旧数据按 5% 算", () => {
+	const { db, svc } = setup();
+	for (const sampleRate of [0, 0.01, 0.0499]) assert.throws(() => svc.grant(ctx(), { ...unit, level: "L4", sampleRate }), (e: TnaError) => e.code === "invalid_input" && /不能低于 5%/.test(e.message));
+	assert.equal(svc.grant(ctx(), { ...unit, level: "L3", sampleRate: 0 }).sampleRate, 0, "人审的授权不受限");
+	assert.equal(svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0.05 }).sampleRate, 0.05);
+	db.run("UPDATE review_grants SET sample_rate=0");
+	assert.equal(svc.listGrants(ctx())[0]!.sampleRate, 0.05, "旧授权读出来就是下限");
+	const rates: number[] = [];
+	const { task, card } = ready();
+	const old = new AutonomyService(db, { sample: (_seed, _id, rate) => (rates.push(rate), false) });
+	assert.equal(old.decideAutoAccept(system, task, card).accept, true);
+	assert.deepEqual(rates, [0.05], "抽签用的也是下限");
+	svc.downgrade(system, unit, "x");
+	const p = svc.propose(system, { kind: "auto_accept", ...unit, evidenceTaskIds: [], summary: "s", payload: { level: "L4", sampleRate: 0 } });
+	svc.confirm(ctx(), p.id);
+	assert.equal(svc.listGrants(ctx())[0]!.sampleRate, 0.05);
+});
+
+test("最近 20 次有结论的：更早的不算，期内出过事要说出来", () => {
+	const { svc } = setup();
+	const out = (from: number, to: number, outcome: Parameters<typeof svc.recordOutcome>[1]["outcome"]) => { for (let i = from; i < to; i++) svc.recordOutcome(system, { ...unit, taskId: `n${i}`, outcome, by: "u1" }); };
+	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 0, accepted: 0, bad: 0 });
+	out(0, 5, "rejected");
+	out(5, 10, "escaped");
+	out(10, 28, "accepted_as_is");
+	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 18, bad: 5 });
+	out(28, 30, "accepted_after_changes");
+	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 20, bad: 0 }, "都滚出窗口了");
+	out(30, 31, "spot_check_fail");
+	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 20, bad: 1 }, "抽检失败不是结论，但算出过事");
+	assert.deepEqual(svc.recentRecord(ctx(), { ...unit, repo: "lib" }), { concluded: 0, accepted: 0, bad: 0 });
+	assert.deepEqual(svc.recentRecord(ctx("human", "u1", "t2"), unit), { concluded: 0, accepted: 0, bad: 0 });
+});
+
 test("拒绝与降级清零连续次数；抽检失败和逃逸缺陷立即降级", () => {
 	const { svc } = setup();
 	accept(svc, 0, 19);
@@ -112,7 +159,7 @@ test("拒绝与降级清零连续次数；抽检失败和逃逸缺陷立即降�
 	assert.equal(accept(svc, 39, 58).length, 0);
 	assert.equal(accept(svc, 58, 59).length, 1);
 	for (const [n, outcome] of (["spot_check_fail", "escaped"] as const).entries()) {
-		svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0 });
+		svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0.05 });
 		assert.equal(svc.recordOutcome(system, { ...unit, taskId: `bad${n}`, outcome, by: "u1" }).downgraded, true);
 		assert.equal(svc.effective(ctx(), "bug-fix", "app", "L4"), "L3");
 	}
@@ -125,7 +172,7 @@ test("降级后旧的 L4 提议作废；同一任务的第二个逃逸缺陷照�
 	assert.equal(escaped(), true);
 	assert.equal(svc.listProposals(ctx(), "open").length, 0);
 	assert.throws(() => svc.confirm(ctx(), proposal!.id), (e: TnaError) => e.code === "conflict");
-	svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0 });
+	svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0.05 });
 	assert.equal(escaped(), true);
 	assert.equal(svc.effective(ctx(), "bug-fix", "app", "L4"), "L3");
 });
@@ -134,7 +181,7 @@ test("自动验收的每一项前提缺一不可", () => {
 	const { svc } = setup();
 	const { task, card } = ready();
 	assert.equal(svc.decideAutoAccept(system, task, card).accept, false);
-	const grant = svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0 });
+	const grant = svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0.05 });
 	assert.deepEqual(svc.decideAutoAccept(system, task, card), { accept: true, policyId: grant.id, sampled: false, reason: "R0 且已授权 L4" });
 	const breakers: ((t: Task, c: typeof card) => void)[] = [
 		(_t, c) => { c.risk = "R1"; },
@@ -194,6 +241,33 @@ test("同类修改连续三次提议默认判据，确认后生效", () => {
 	assert.equal(c!.repo, "app");
 });
 
+test("措辞不同的同类修改也归到一起，提议里附上各自的原话", () => {
+	const { svc } = setup();
+	const say = (taskId: string, text: string) => svc.recordChangeTheme(system, { ...unit, taskId, text });
+	say("a", "没有灰度开关");
+	say("b", "灰度开关要补一下");
+	assert.equal(say("b", "文档也要改"), undefined, "同一个任务的两条意见不能凑成两个任务");
+	const p = say("c", "请加上灰度开关")!;
+	assert.deepEqual(p.evidenceTaskIds, ["a", "b", "c"]);
+	assert.deepEqual(p.payload.wordings, ["没有灰度开关", "灰度开关要补一下", "请加上灰度开关"]);
+	assert.equal(p.status, "open", "归并得对不对由人确认");
+	assert.deepEqual(svc.defaultCriteria(ctx(), "bug-fix", "app"), []);
+	assert.equal(svc.confirm(ctx(), p.id).status, "confirmed");
+	assert.equal(svc.defaultCriteria(ctx(), "bug-fix", "app")[0]!.text, "请加上灰度开关");
+});
+
+test("升级：由「按评论修改」攒出来的提议撤下，留下的主题也清掉；人已经处理过的不动", () => {
+	const { db, svc } = setup();
+	const open = svc.propose(system, { kind: "default_criterion", ...unit, evidenceTaskIds: [], summary: "s", payload: { theme: "按评论修改", text: "按评论修改" } });
+	const real = svc.propose(system, { kind: "default_criterion", ...unit, evidenceTaskIds: [], summary: "s", payload: { theme: "加注释", text: "加注释" } });
+	for (const [theme, id] of [["按评论修改", "a"], ["加注释", "b"]]) db.run("INSERT INTO review_themes (tenant_id,task_type,repo,task_id,theme,text,outcome_seq) VALUES ('t1','bug-fix','app',?,?,?,0)", id!, theme!, theme!);
+	db.run("DELETE FROM tna_migrations WHERE id='review-autonomy-3'");
+	const next = new AutonomyService(db);
+	const status = Object.fromEntries(next.listProposals(ctx()).map((p) => [p.id, p.status]));
+	assert.deepEqual([status[open.id], status[real.id]], ["dismissed", "open"]);
+	assert.deepEqual(db.all<{ theme: string }>("SELECT theme FROM review_themes").map((r) => r.theme), ["加注释"]);
+});
+
 test("驳回默认判据后需要三个新任务", () => {
 	const { svc } = setup();
 	const say = (taskId: string) => svc.recordChangeTheme(system, { ...unit, taskId, text: "加注释" });
@@ -207,7 +281,7 @@ test("驳回默认判据后需要三个新任务", () => {
 test("租户隔离", () => {
 	const { svc } = setup();
 	const other = ctx("human", "u9", "t2");
-	svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0 });
+	svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0.05 });
 	const p = svc.propose(system, { kind: "memory", ...unit, evidenceTaskIds: [], summary: "s", payload: {} });
 	assert.equal(svc.effective(other, "bug-fix", "app", "L4"), "L3");
 	assert.deepEqual([svc.listGrants(other), svc.listProposals(other), svc.history(other, unit)], [[], [], []]);
@@ -216,11 +290,28 @@ test("租户隔离", () => {
 	assert.equal(svc.effective(ctx(), "bug-fix", "app", "L4"), "L4");
 });
 
+test("某一类任务一律秒过：混进别的类型也照样报警，而且只对这一类", () => {
+	const pace = new PaceMonitor(new TnaDb(":memory:"));
+	const rec = (taskType: string, ms: number, i: number) => pace.record(ctx(), { taskId: `${taskType}${i}`, taskType, risk: "R1", action: "accept", attentionMs: ms });
+	for (let i = 0; i < 20; i++) {
+		rec("docs", 1000, i);
+		rec("feature", 60_000, i);
+		rec("feature", 60_000, 100 + i);
+	}
+	assert.equal(pace.assess(ctx(), "u1").depthBump, 0, "只按人算看不出来");
+	const { warning, depthBump } = pace.assess(ctx(), "u1", "docs");
+	assert.equal(depthBump, 1);
+	assert.match(warning!, /docs 类审阅/);
+	assert.equal(pace.assess(ctx(), "u1", "feature").depthBump, 0);
+	for (let i = 0; i < 20; i++) rec("misc", 1000, i);
+	assert.equal(pace.assess(ctx(), "u1", "feature").depthBump, 1, "整个人都在秒过时，哪一类都提档");
+});
+
 test("节奏检测与深度提档；个人检出率只有本人可见", () => {
 	const db = new TnaDb(":memory:");
 	const pace = new PaceMonitor(db);
 	const rec = (n: number, ms: number, action: "accept" | "reject" = "accept") => {
-		for (let i = 0; i < n; i++) pace.record(ctx(), { taskId: `t${i}`, risk: "R1", action, attentionMs: ms });
+		for (let i = 0; i < n; i++) pace.record(ctx(), { taskId: `t${i}`, taskType: "bug-fix", risk: "R1", action, attentionMs: ms });
 	};
 	rec(19, 1000);
 	assert.equal(pace.assess(ctx(), "u1").depthBump, 0);
@@ -234,7 +325,7 @@ test("节奏检测与深度提档；个人检出率只有本人可见", () => {
 	assert.equal(pace.assess(ctx(), "u1").depthBump, 0);
 	rec(20, 25_000);
 	assert.equal(pace.assess(ctx(), "u1").depthBump, 0);
-	forbidden(() => pace.record(system, { taskId: "x", risk: "R1", action: "accept", attentionMs: 1 }));
+	forbidden(() => pace.record(system, { taskId: "x", taskType: "bug-fix", risk: "R1", action: "accept", attentionMs: 1 }));
 
 	forbidden(() => pace.plantOutcome(ctx(), { taskId: "s", reviewer: "u1", detected: true }));
 	pace.plantOutcome(system, { taskId: "s1", reviewer: "u1", detected: true });

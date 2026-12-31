@@ -4,7 +4,8 @@
  */
 import { TnaError } from "../db.ts";
 import { hasAuthority } from "../memory/gate.ts";
-import type { Ctx, InboxItem, MemoryEntry, Task, TaskState } from "../types.ts";
+import type { InboxDraft } from "../review/inbox.ts";
+import type { Ctx, MemoryEntry, Task, TaskState } from "../types.ts";
 import { clip, type Core, isParent } from "./context.ts";
 import { used } from "./rerun.ts";
 
@@ -219,8 +220,8 @@ export function recallView(core: Core, ctx: Ctx, id: string): RecallView {
 export const causeLabel = (c: RecallCause): string => (c.kind === "memory" ? `记忆 ${c.memoryId} 被指出是错的` : `任务 ${c.taskId} 逃逸了缺陷`);
 
 /** 追回记录里还要这个人处理的东西；收件箱里每条记录至多一项 */
-export function recallInbox(core: Core, ctx: Ctx): InboxItem[] {
-	return rowsOf(core, ctx.tenantId).flatMap((r): InboxItem[] => {
+export function recallInbox(core: Core, ctx: Ctx): InboxDraft[] {
+	return rowsOf(core, ctx.tenantId).flatMap((r): InboxDraft[] => {
 		if (r.tasks.every((t) => t.resolved) && r.learned.length === 0) return [];
 		const view = viewOf(core, ctx, r);
 		if (!view) return [];
@@ -238,7 +239,7 @@ export function recallInbox(core: Core, ctx: Ctx): InboxItem[] {
 			: `${why}：${pending.length} 条从受影响任务里学到的记忆待复核`;
 		return [{
 			id: `recall:${r.id}`, category: cited > 0 ? "exception" : "notice", taskId: first.taskId, title: first.title, project: first.project,
-			blocking: 0, score: cited > 0 ? 8 : 2, ask: clip(ask, 500), since: r.at, digestible: cited === 0, recall: r.id,
+			blocking: 0, ask: clip(ask, 500), since: r.at, digestible: cited === 0, recall: r.id,
 		}];
 	});
 }

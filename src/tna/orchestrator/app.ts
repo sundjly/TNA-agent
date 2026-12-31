@@ -5,15 +5,16 @@ import { isOwnSession, type MemoryService, type WriteResult } from "../memory/se
 import type { AutonomyService } from "../review/autonomy.ts";
 import { checkInspection, groupHomogeneous } from "../review/card.ts";
 import { type FocusStore, focusState, localDay } from "../review/focus.ts";
-import { buildInbox, type InboxInput, pointsAtStake } from "../review/inbox.ts";
-import type { PaceMonitor } from "../review/pace.ts";
+import { buildInbox, type InboxDraft, type InboxInput, pointsAtStake } from "../review/inbox.ts";
+import { minAttentionMs, type PaceMonitor } from "../review/pace.ts";
+import { personalText } from "../review/themes.ts";
 import type { TaskService } from "../task/service.ts";
 import type { TaskStore } from "../task/store.ts";
 import type { TraceStore } from "../trace/store.ts";
 import type {
 	AutonomyLevel, Budget, Ctx, Criterion, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody,
 } from "../types.ts";
-import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordOutcome, release, startDeliveries, startDelivery, unitsOf } from "./acceptance.ts";
+import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordChanges, recordOutcome, release, startDeliveries, startDelivery } from "./acceptance.ts";
 import type {
 	AcceptInput, ConfirmInput, CorrectionContext, MemoryChange, RecallAction, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
@@ -219,9 +220,9 @@ export class TnaApp implements TnaCommands {
 		this.#tellNotice(ctx);
 		return { ok: true };
 	}
-	readonly #noticed = new Set<(ctx: Ctx, item?: InboxItem) => void>();
+	readonly #noticed = new Set<(ctx: Ctx, item?: { id: string }) => void>();
 	/** 这不是任务事件，事件流和推送听不到：单独说一声。谁出错都不该让钩子那头失败 */
-	#tellNotice(ctx: Ctx, item?: InboxItem): void {
+	#tellNotice(ctx: Ctx, item?: { id: string }): void {
 		for (const fn of this.#noticed) {
 			try {
 				fn(ctx, item);
@@ -231,7 +232,7 @@ export class TnaApp implements TnaCommands {
 		}
 	}
 	/** 不由任务事件引起的收件箱变化；没有 item = 少了一条 */
-	onInboxNotice(fn: (ctx: Ctx, item?: InboxItem) => void): () => void {
+	onInboxNotice(fn: (ctx: Ctx, item?: { id: string }) => void): () => void {
 		this.#noticed.add(fn);
 		return () => void this.#noticed.delete(fn);
 	}
@@ -579,10 +580,10 @@ export class TnaApp implements TnaCommands {
 			.filter((t) => projects.has(t.project));
 		const mine = (t: Task) => t.ownership.delegator === actor || t.ownership.reviewers.includes(actor);
 
-		const extras: InboxItem[] = [];
+		const extras: InboxDraft[] = [];
 		const extra = (task: Task, category: InboxItem["category"], id: string, ask: string, since: number, delivery?: InboxItem["delivery"]) => extras.push({
 			...(delivery ? { delivery } : {}),
-			id, category, taskId: task.id, title: task.title, project: task.project, blocking: 0, score: category === "exception" ? 4 : 1, ask, since,
+			id, category, taskId: task.id, title: task.title, project: task.project, blocking: 0, ask, since,
 			digestible: category !== "exception", ...(task.risk ? { risk: task.risk.level } : {}),
 		});
 		const notices: InboxInput["notices"] = [];
@@ -613,6 +614,9 @@ export class TnaApp implements TnaCommands {
 		extras.push(...messages.pendingAsks(core, ctx));
 		extras.push(...recallInbox(core, ctx));
 		extras.push(...sessionInbox(core, ctx));
+		const plants = this.learning.calibration.inboxItems(ctx);
+		const planted = new Set(plants.map((p) => p.id));
+		extras.push(...plants);
 		extras.push(...(core.inboxExtras?.(ctx, (t) => projects.has(t.project) && mine(t)) ?? []));
 
 		const day = localDay(prefs.timeZone, now);
@@ -630,14 +634,19 @@ export class TnaApp implements TnaCommands {
 			const task = find(id);
 			return task ? pointsAtStake([task, ...visible(id)], find) : 0;
 		};
-		const input: InboxInput = { tasks: seated, blocking: (id) => visible(id).length, waited: (id) => chain(id).length > 0, points, actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
+		// 已经结束的任务不挡着谁了；埋点不是任务，查不到
+		const blocking = (id: string): number => {
+			const task = find(id);
+			return task && !settled(task) ? visible(id).length : 0;
+		};
+		const input: InboxInput = { tasks: seated, extras, free: (i) => planted.has(i.id), blocking, waited: (id) => chain(id).length > 0, points, actor, interruptLimit, interruptsToday: 0, notices, hold: (i) => focus.hold(i) };
 		const all = buildInbox(input);
 		const open = new Set([...all.items, ...all.digest].map((i) => i.id));
 		// 已处理掉的那些打断也占今天的额度
 		const { items, digest } = buildInbox({ ...input, interruptsToday: today.filter((id) => !open.has(id)).length });
 		return {
-			items: quick([...items, ...extras.filter((i) => !focus.hold(i))].sort((a, b) => b.score - a.score || a.since - b.since)),
-			digest: quick([...digest, ...extras.filter((i) => focus.hold(i))]),
+			items: quick(items),
+			digest: quick(digest),
 			// 抽检是自动验收的刹车，抽中的必须逐个看
 			groups: groupHomogeneous(tasks.filter((t) => mine(t) && !isSampledNow(core, t) && !t.relations.rivals?.length)),
 			interruptsToday: today.length,
@@ -660,7 +669,7 @@ export class TnaApp implements TnaCommands {
 				if (!core.state(plain.tenantId, taskId).activeRun?.approvers.includes(plain.actor.id)) throw new TnaError("forbidden", "只有本次运行的委派人或审阅人能批复这一步");
 			}
 			core.tasks.resolveDecision(plain, taskId, requestId, option, note);
-			if (requestId.startsWith("blocked") && option === 1) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "agent 受阻后选择停止" }]);
+			if (requestId.startsWith("blocked") && option === request.options.length - 1) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "agent 受阻后选择停止" }]);
 			if (requestId.startsWith("unsettled")) {
 				if (option === 2) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "无法确认中断时的操作是否生效，选择停止" }]);
 				else settleUnknown(core, plain.tenantId, taskId, option === 0);
@@ -699,13 +708,19 @@ export class TnaApp implements TnaCommands {
 		return { card: cardFor(this.#core, ctx, task), version: task.version };
 	}
 
+	/** 这个人在这份提交上一共看了多久：离开页面时先报过的也算，不只看点接受那一下 */
+	#watched(ctx: Ctx, task: Task): number {
+		const since = task.stateSince ?? task.enteredAt.in_review ?? 0;
+		return this.#core.store.events(ctx, task.id).reduce((ms, { body, at }) => (body.type === "attention.recorded" && body.surface === "review" && body.actor === ctx.actor.id && at >= since ? ms + body.ms : ms), 0);
+	}
+
 	/** 返回认下的时长；0 = 没有记录 */
 	#seen(ctx: Ctx, task: Task, card: ReviewCard, action: "accept" | "request_changes" | "reject", reported: number): number {
 		// 令牌背后的 agent 不花人的注意力，也不算这个人的审阅节奏
 		if (ctx.actor.via !== undefined) return 0;
 		const ms = this.#core.pace.credit(ctx, task.id, reported);
 		if (ms) this.#core.store.append(ctx, task.id, [{ type: "attention.recorded", actor: ctx.actor.id, surface: "review", ms }]);
-		this.#core.pace.record(ctx, { taskId: task.id, risk: card.risk, action, attentionMs: ms });
+		this.#core.pace.record(ctx, { taskId: task.id, taskType: task.taskType, risk: card.risk, action, attentionMs: this.#watched(ctx, task) });
 		return ms;
 	}
 
@@ -726,9 +741,13 @@ export class TnaApp implements TnaCommands {
 				const confirmed = parent ? core.tasks.confirmWithChildren(plain, taskId) : core.store.append(plain, taskId, [{ type: "review.confirmed", by: plain.actor.id }]);
 				return { task: confirmed, confirmed: 1, required };
 			}
+			const quality = {
+				counted: plain.actor.via === undefined && this.#watched(plain, task) >= minAttentionMs(card.risk),
+				hold: core.pace.assess(plain, plain.actor.id, task.taskType).warning !== undefined,
+			};
 			if (parent) core.tasks.acceptWithChildren(plain, taskId, { unviewed });
 			else core.store.append(plain, taskId, [{ type: "task.accepted", confirmations: [], ...(unviewed ? { unviewed } : {}) }]);
-			finishAccepted(core, plain, taskId, core.state(plain.tenantId, taskId).reworked || liveChildren(core, task).some((c) => core.state(plain.tenantId, c.id).reworked) ? "accepted_after_changes" : "accepted_as_is");
+			finishAccepted(core, plain, taskId, core.state(plain.tenantId, taskId).reworked || liveChildren(core, task).some((c) => core.state(plain.tenantId, c.id).reworked) ? "accepted_after_changes" : "accepted_as_is", quality);
 			if (sampled) recordOutcome(core, plain, task, "spot_check_pass");
 			for (const rival of liveRivals(core, task)) this.#cancel(plain, rival, "已接受另一个 agent 做的那份");
 			return { task: core.store.get(plain, taskId), confirmed: required, required };
@@ -790,7 +809,11 @@ export class TnaApp implements TnaCommands {
 					s.selfRetries = s.formatRepairs = 0;
 					delete s.hardened;
 				});
-				if (plain.actor.via === undefined) for (const unit of unitsOf(core, target)) core.autonomy.recordChangeTheme(plain, { ...unit, text: summary, ...(input.theme ? { theme: input.theme } : {}) });
+				if (plain.actor.via === undefined) {
+					const auto = [target, task].flatMap((t) => t.verifier?.findings.map((f) => f.text) ?? []);
+					const notes = standing.filter((c) => own(target).includes(c.id) || own(task).includes(c.id));
+					recordChanges(core, plain, target, [summary, ...notes.map((c) => c.text)].map((s) => personalText(s, auto)), input.theme);
+				}
 			}
 			core.update(plain.tenantId, taskId, (s) => { s.reworked = true; });
 			if (!parent) reopenParent(core, plain.actor, task);

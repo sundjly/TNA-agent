@@ -271,6 +271,19 @@ describe("对着真的服务", () => {
 		assert.match(out, /^归入已有任务：导出表格 +\w{8} [^\n]*\n→ tna show \w{8}\n$/, err);
 	});
 
+	test("收件箱：到上限后先放着的另起一段，写明有几件在等", async () => {
+		const item = (id: string) => ({ id: `review:${id}`, category: "review", taskId: createTask(h.app, "alice", "alpha", `任务${id}`).id, title: `任务${id}`, project: "alpha", blocking: 0, score: 1, ask: "审阅结果并决定是否接受", since: 0, digestible: true });
+		const [a, b, c] = ["a", "b", "c"].map(item);
+		const real = h.app.inbox;
+		h.app.inbox = (() => ({ items: [a], digest: [b, c], groups: [], interruptsToday: 1, interruptLimit: 1 })) as never;
+		try {
+			const { out, err } = await run("alice", ["inbox"]);
+			assert.match(out, /任务a\n\n有 2 件在等你，不急，先没有打扰你：\n[^\n]*任务b\n[^\n]*任务c\n/, err);
+		} finally {
+			h.app.inbox = real;
+		}
+	});
+
 	test("等你回答时，问题只说一遍", async () => {
 		const task = createTask(h.app, "alice", "alpha", "存哪里");
 		h.app.store.append(SYSTEM(), task.id, [

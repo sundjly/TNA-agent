@@ -54,6 +54,9 @@ const EXEMPT: Readonly<Record<string, string | { why: string; needs: string }>> 
 	"src/tna/task/store.ts：SELECT DISTINCT tenant_id FROM tna_tasks": "调度器启动时列出有任务的租户，不出接口",
 	"src/tna/trace/store.ts：UPDATE tna_spans SET status='lost'": "启动时把上个进程没收尾的一次性标掉，不读内容",
 	"src/tna/memory/store.ts：SELECT entry FROM memory_current c WHERE status IN ('active','proposed') AND NOT EXISTS": "启动时给旧数据补索引，写回各自的租户",
+	// 升级时跑一次的迁移：没有请求方，只改不读
+	"src/tna/orchestrator/context.ts：UPDATE review_outcomes SET counted=0 WHERE outcome='accepted_as_is' AND NOT EXISTS": "升级时给旧的接受补标记；子查询按同一个租户对",
+	"src/tna/review/autonomy.ts：UPDATE review_proposals SET status='dismissed', resolved_by='system'": "升级时撤下由界面固定文案攒出来的提议，只改不读",
 	// 只取一个序号
 	"src/tna/task/store.ts：SELECT COALESCE(MAX(gseq), 0) AS m FROM tna_task_events": "只取全局序号的最大值，进程内用",
 	"src/tna/review/autonomy.ts：SELECT COALESCE(MAX(seq),0) AS seq FROM review_outcomes": "只取自增行号当水位，不出接口",

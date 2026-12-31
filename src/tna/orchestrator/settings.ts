@@ -82,6 +82,9 @@ export interface AgentCatalog {
 /** 返回 others 里与 content 不能同时照做的条目 id；花费经 meter 报给编排器 */
 export type JudgeFn = (request: { content: string; others: { id: string; content: string }[] }, meter: Meter) => Promise<string[]>;
 
+/** 每个任务里说过的几条修改意见，有没有同一件事在每个任务里都说过；有就各返回一条的编号，没有返回空 */
+export type ThemeFn = (request: { tasks: { said: { id: number; text: string }[] }[] }, meter: Meter) => Promise<number[]>;
+
 /** 过滤 agent：程序说不清的一步先由它看。抛错与超时都按问人处理 */
 export interface TriageAgent {
 	id: string;
@@ -122,6 +125,10 @@ export interface TnaAppOptions {
 	agentTools?: boolean;
 	/** 不给就只按字面找矛盾 */
 	judge?: JudgeFn;
+	/** 措辞不同的审阅意见是不是同一件事；不给就只按关键词归并 */
+	sameTheme?: ThemeFn;
+	/** 抽检怎么抽；不给就按库内私有种子算。只给测试用，配置文件里没有这一项 */
+	sample?: (seed: string, taskId: string, rate: number) => boolean;
 	/** 不给就按策略名单办 */
 	triage?: TriageAgent;
 	/** 冷启动导入：读一个仓库里的约定文档与工具配置 */
@@ -136,7 +143,7 @@ export interface TnaAppOptions {
 	practice?: boolean;
 }
 
-type Optional = "agents" | "evidence" | "judge" | "triage" | "reviewIrreversible" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
+type Optional = "agents" | "evidence" | "judge" | "sameTheme" | "sample" | "triage" | "reviewIrreversible" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

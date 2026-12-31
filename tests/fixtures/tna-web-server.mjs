@@ -325,10 +325,12 @@ function seed(now) {
 			{ tenantId: "demo", id: "g-1", taskType: "doc-fix", repo: "web-help", level: "L4", confirmedBy: "lin", confirmedAt: now - 200 * HOUR, status: "active", sampleRate: 0.1 },
 			{ tenantId: "demo", id: "g-2", taskType: "bug-fix", repo: "web-shop", level: "L3", confirmedBy: "zhao", confirmedAt: now - 90 * HOUR, status: "downgraded", statusReason: "抽检发现缺陷", sampleRate: 0.2 },
 		],
+		uncalibrated: [{ id: "account", name: "账户体系" }],
 		proposals: [
 			{ tenantId: "demo", id: "pr-1", kind: "default_criterion", taskType: "migration", repo: "web-shop", evidenceTaskIds: ["t-auth", "t-decide"], summary: "连续 3 次被要求补灰度开关，建议作为默认验收标准", payload: { text: "改动带灰度开关且默认关闭", check: "machine", command: "npm run test:flags -- --strict" }, status: "open", createdAt: now - 10 * HOUR },
 			{ tenantId: "demo", id: "pr-2", kind: "auto_accept", taskType: "bug-fix", repo: "web-help", evidenceTaskIds: ["t-auto"], summary: "连续 20 次原样接受，建议升为自动验收", payload: { level: "L4", sampleRate: 0.2 }, status: "open", createdAt: now - 30 * HOUR },
 		],
+		interruptsToday: 3,
 		messages: new Map(),
 		removals: new Map(),
 		connections: [
@@ -637,7 +639,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 
 	route("GET", "/inbox", () => {
 		const tasks = [...db.tasks.values()];
-		const { items, digest } = buildInbox({ tasks, blocking: (id) => blocking(id), actor: "lin", now: Date.now(), interruptLimit: 8, interruptsToday: 3, notices: db.inboxNotices });
+		const { items, digest } = buildInbox({ tasks, blocking: (id) => blocking(id), actor: "lin", interruptLimit: 8, interruptsToday: db.interruptsToday, notices: db.inboxNotices });
 		items.push(...db.deliveries.map((d) => {
 			const t = get(d.taskId);
 			return {
@@ -647,7 +649,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		}));
 		// 人自己开的会话报上来的：不是任务
 		items.push(...(hooks.sessionNotes ?? []));
-		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8, ...hooks.inbox };
+		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: db.interruptsToday, interruptLimit: 8, ...hooks.inbox };
 	});
 	route("POST", "/sessions/:id/dismiss", ({ params: [id] }) => {
 		if (!hooks.sessionNotes?.some((n) => n.session.id === id)) throw missing();
@@ -852,7 +854,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	const governed = () => {
 		if (!governor) throw new Fail(403, "forbidden", "只有项目负责人或管理员可以管理授权");
 	};
-	route("GET", "/grants", () => (governed(), { grants: db.grants }));
+	route("GET", "/grants", () => (governed(), { grants: db.grants, uncalibrated: db.uncalibrated }));
 	route("POST", "/grants/rollback", ({ body }) => {
 		text(body.reason, "原因");
 		const hit = db.grants.filter((g) => g.status === "active" && (body.by === "all" || (body.by === "confirmer" ? g.confirmedBy === body.confirmer : g.taskType === body.taskType && g.repo === body.repo)));
@@ -874,6 +876,13 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		emit(id);
 		return { task: get(id) };
 	});
+	const budgetUse = (open) => ({
+		usedUsd: open.reduce((n, t) => n + t.usage.costUsd, 0), limitUsd: open.reduce((n, t) => n + t.contract.budget.costUsd, 0),
+		tasks: open.map((t) => {
+			const [cost, time] = [t.usage.costUsd / t.contract.budget.costUsd, t.usage.activeMs / 60_000 / t.contract.budget.timeMin];
+			return { task: summary(t), share: Math.max(cost, time), by: cost >= time ? "cost" : "time" };
+		}).filter((r) => r.share > 0).sort((a, b) => b.share - a.share).slice(0, 8),
+	});
 	route("GET", "/cockpit", () => {
 		const tasks = [...db.tasks.values()];
 		const byState = {};
@@ -884,6 +893,8 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 			requirements: tasks.filter((t) => t.kind === "requirement" && childrenOf(t.id).length).map((t) => ({ task: summary(t), progress: progress(t.id) })),
 			blocked: tasks.filter((t) => !TERMINAL.has(t.state) && (t.waitingOn || t.failure)).map((t) => ({ task: summary(t), reason: t.waitingOn?.reason ?? t.failure.reason })),
 			spend: { todayUsd: 4.18, totalUsd: 63.5 },
+			spotChecks: { days: 30, autoAccepted: 6, passed: 1, failed: 1, failures: [summary(get("t-auto"))] },
+			budget: budgetUse(tasks.filter((t) => !TERMINAL.has(t.state) && t.contract && childrenOf(t.id).length === 0)),
 		};
 	});
 	const enterprise = enterpriseRoutes(route, { projects: PROJECTS, summary: (id) => summary(get(id)), isGovernor: () => governor, Fail, missing });

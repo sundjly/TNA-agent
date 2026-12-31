@@ -34,7 +34,8 @@ export interface RiskInput {
 	verifier?: VerifierReport;
 	/** 模型的不可逆复核（§6.4.2）：只会抬高，内容对不上就当没看过 */
 	irreversible?: IrreversibleReview;
-	history: { accepted: number; rejected: number; escaped: number };
+	/** recent：最近 20 次有结论的里接受了几次，这段时间里有没有逃逸缺陷或抽检失败；没给就按累计数算 */
+	history: { accepted: number; rejected: number; escaped: number; recent?: { concluded: number; accepted: number; bad: number } };
 	knownExtensions: string[];
 	/** 命令要跑的仓库内脚本、Makefile 与 package.json：读得到才说得清跑了什么 */
 	scripts?: RepoFiles;
@@ -398,6 +399,10 @@ function analyze(input: RiskInput): RiskAssessment {
 	}
 
 	if (input.history.accepted < limits.minAccepted) novelty.push(`同类任务历史接受仅 ${input.history.accepted} 次`);
+	const { accepted, rejected, escaped } = input.history;
+	const recent = input.history.recent ?? { concluded: accepted + rejected, accepted, bad: escaped };
+	if (recent.accepted < 0.9 * recent.concluded) novelty.push(`同类任务最近 ${recent.concluded} 次只接受了 ${recent.accepted} 次`);
+	if (recent.bad > 0) novelty.push("同类任务最近出过逃逸缺陷或抽检失败");
 	if (fileCount > limits.maxFiles) novelty.push(`改动 ${fileCount} 个文件，超过 ${limits.maxFiles}`);
 	if (changedLines > limits.maxChangedLines) novelty.push(`改动 ${changedLines} 行，超过 ${limits.maxChangedLines}`);
 

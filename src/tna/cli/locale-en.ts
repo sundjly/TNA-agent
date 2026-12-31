@@ -558,4 +558,5 @@ Object.assign(SERVER_EN, {
 	"页面没有反应": "The page didn't respond",
 	"页面上找不到：{0}": "Not on the page: {0}",
 	"只能打开本机的地址": "Only local addresses can be opened",
+	"有 {0} 件在等你，不急，先没有打扰你：": "{0} {0|item|items} waiting for you, not urgent, so you weren't interrupted:",
 });

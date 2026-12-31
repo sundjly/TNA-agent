@@ -5,6 +5,7 @@ import {
 	type Actor, type AutonomyGrant, type AutonomyLevel, type Criterion, type Ctx, type GrantRef, IRREVERSIBLE_EFFECTS,
 	type PolicyProposal, type ReviewCard, type Task,
 } from "../types.ts";
+import { criterionOf, sameTheme } from "./themes.ts";
 
 export interface Unit { taskType: string; repo: string }
 export type Outcome =
@@ -31,6 +32,11 @@ const minLevel = (...levels: AutonomyLevel[]): AutonomyLevel => LEVELS[Math.min(
 const STREAK = 20;
 const THEME_RUN = 3;
 const PROPOSED_SAMPLE_RATE = 0.1;
+/** 自动验收必须有人抽着看：不抽检的 L4，错了没人会知道 */
+export const MIN_SAMPLE_RATE = 0.05;
+/** 降级原因对所有人都只写这一句：写了漏掉的是哪一类，对着时间就能猜出是谁 */
+export const CALIBRATION_DOWNGRADE = "校准后降级";
+const NAMED_PLANT = /校准未检出：[^）\n]*/g;
 /** 打断连续原样接受的结果；downgrade 是降级时写入的标记 */
 const BREAKERS = ["accepted_after_changes", "rejected", "spot_check_fail", "escaped", "downgrade"];
 
@@ -51,9 +57,14 @@ interface ProposalRow {
 	summary: string; payload: string; status: PolicyProposal["status"]; created_at: number; resolved_by: string | null; resolved_at: number | null;
 }
 
+/** L4 的抽检率不低于下限：早先存进来的 0 也按下限算 */
+const rateOf = (r: Pick<GrantRow, "level" | "sample_rate">): number => (r.level === "L4" ? Math.max(MIN_SAMPLE_RATE, r.sample_rate) : r.sample_rate);
+/** 早先写进库的原因带着漏掉的缺陷类别，历史又不能改：读的时候抹掉 */
+export const publicReason = (reason: string): string => reason.replace(NAMED_PLANT, CALIBRATION_DOWNGRADE);
+
 const toGrant = (r: GrantRow): AutonomyGrant => ({
 	tenantId: r.tenant_id, id: r.id, taskType: r.task_type, repo: r.repo, level: r.level, confirmedBy: r.confirmed_by,
-	confirmedAt: r.confirmed_at, status: r.status, ...(r.status_reason === null ? {} : { statusReason: r.status_reason }), sampleRate: r.sample_rate,
+	confirmedAt: r.confirmed_at, status: r.status, ...(r.status_reason === null ? {} : { statusReason: publicReason(r.status_reason) }), sampleRate: rateOf(r),
 });
 const toProposal = (r: ProposalRow): PolicyProposal => ({
 	tenantId: r.tenant_id, id: r.id, kind: r.kind, taskType: r.task_type, repo: r.repo,
@@ -74,12 +85,14 @@ export class AutonomyService {
 	readonly #db: TnaDb;
 	readonly #defaultMax: AutonomyLevel;
 	readonly #seed: string;
+	readonly #sample: typeof isSampled;
 	/** 任何一次授权变动在同一事务里通知：收紧要立刻作用到进行中的任务 */
 	onChange: ((ctx: Ctx, unit: Unit, why: string) => void) | undefined;
 
-	constructor(db: TnaDb, opts: { defaultMax?: AutonomyLevel } = {}) {
+	constructor(db: TnaDb, opts: { defaultMax?: AutonomyLevel; sample?: typeof isSampled } = {}) {
 		this.#db = db;
 		this.#defaultMax = opts.defaultMax ?? "L3";
+		this.#sample = opts.sample ?? isSampled;
 		if (this.#defaultMax === "L4") throw new TnaError("invalid_input", "默认上限不能是 L4：自动验收必须有显式授权");
 		db.migrate([{
 			id: "review-autonomy-1",
@@ -93,6 +106,15 @@ CREATE INDEX review_outcomes_unit ON review_outcomes (tenant_id, task_type, repo
 CREATE TABLE review_proposals (tenant_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, task_type TEXT NOT NULL, repo TEXT NOT NULL, evidence TEXT NOT NULL, summary TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, resolved_by TEXT, resolved_at INTEGER, watermark INTEGER NOT NULL, PRIMARY KEY (tenant_id, id)) STRICT;
 CREATE TABLE review_themes (seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, task_type TEXT NOT NULL, repo TEXT NOT NULL, task_id TEXT NOT NULL, theme TEXT NOT NULL, text TEXT NOT NULL, outcome_seq INTEGER NOT NULL, UNIQUE (tenant_id, task_type, repo, task_id, theme)) STRICT;
 CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT NOT NULL) STRICT;`,
+		}, {
+			// 0 = 没认真看就接受的：留着记录，不算进连续次数
+			id: "review-autonomy-2",
+			sql: "ALTER TABLE review_outcomes ADD COLUMN counted INTEGER NOT NULL DEFAULT 1;",
+		}, {
+			// 界面自动填的「按评论修改」当成了意见：清掉，由它攒出来还没处理的提议也撤下
+			id: "review-autonomy-3",
+			sql: `UPDATE review_proposals SET status='dismissed', resolved_by='system', resolved_at=created_at WHERE kind='default_criterion' AND status='open' AND json_extract(payload, '$.theme') IN ('按评论修改','addressthecomments');
+DELETE FROM review_themes WHERE theme IN ('按评论修改','addressthecomments');`,
 		}]);
 		db.run("INSERT OR IGNORE INTO review_sampling (id, seed) VALUES (1, ?)", randomBytes(16).toString("hex"));
 		this.#seed = db.get<{ seed: string }>("SELECT seed FROM review_sampling WHERE id=1")!.seed;
@@ -120,6 +142,7 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 		requireActor(ctx, ["human"], "授予自主权");
 		const { taskType, repo, level, sampleRate } = input;
 		if (!taskType || !repo || !LEVELS.includes(level) || !(sampleRate >= 0 && sampleRate <= 1)) throw new TnaError("invalid_input", "授权参数不合法");
+		if (level === "L4" && sampleRate < MIN_SAMPLE_RATE) throw new TnaError("invalid_input", `自动验收的抽检率不能低于 ${MIN_SAMPLE_RATE * 100}%`);
 		return this.#db.tx(() => this.#save(ctx, { taskType, repo }, {
 			id: this.#db.newId("grant"), level, confirmedBy: ctx.actor.id, confirmedAt: this.#db.clock.now(), status: "active", reason: null, sampleRate,
 		}, "grant"));
@@ -178,7 +201,7 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 	history(ctx: Ctx, unit: Unit): GrantHistoryEntry[] {
 		return this.#db.all<{ grant_id: string; action: GrantHistoryEntry["action"]; level: AutonomyLevel; status: AutonomyGrant["status"]; sample_rate: number; reason: string; actor_kind: Actor["kind"]; actor_id: string; at: number }>(
 			"SELECT * FROM review_grant_history WHERE tenant_id=? AND task_type=? AND repo=? ORDER BY seq", ctx.tenantId, unit.taskType, unit.repo,
-		).map((r) => ({ grantId: r.grant_id, action: r.action, level: r.level, status: r.status, sampleRate: r.sample_rate, reason: r.reason, by: { kind: r.actor_kind, id: r.actor_id }, at: r.at }));
+		).map((r) => ({ grantId: r.grant_id, action: r.action, level: r.level, status: r.status, sampleRate: rateOf(r), reason: publicReason(r.reason), by: { kind: r.actor_kind, id: r.actor_id }, at: r.at }));
 	}
 
 	decideAutoAccept(ctx: Ctx, task: Task, card: ReviewCard): AutoAcceptDecision {
@@ -208,12 +231,16 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 			if (!row || row.status !== "active" || row.level !== "L4" || requested !== "L4") return no(`仓库 ${repo} 没有有效的 L4 授权`);
 			grants.push(row);
 		}
-		if (isSampled(this.#seed, task.id, Math.max(...grants.map((g) => g.sample_rate)))) return no("抽中人工复核", true);
+		if (this.#sample(this.#seed, task.id, Math.max(...grants.map(rateOf)))) return no("抽中人工复核", true);
 		const policyId = [...new Set(grants.map((g) => g.id))].sort().join(",");
 		return { accept: true, policyId, sampled: false, reason: "R0 且已授权 L4" };
 	}
 
-	recordOutcome(ctx: Ctx, input: Unit & { taskId: string; outcome: Outcome; by: string }): { proposal?: PolicyProposal; downgraded: boolean } {
+	/**
+	 * counted=false：没打开过或看得太快的接受，不算进连续次数，也不打断它。
+	 * hold=true：接受的人正在节奏报警，这时不提议。
+	 */
+	recordOutcome(ctx: Ctx, input: Unit & { taskId: string; outcome: Outcome; by: string; counted?: boolean; hold?: boolean }): { proposal?: PolicyProposal; downgraded: boolean } {
 		requireActor(ctx, input.outcome === "auto_accepted" ? ["human", "system", "policy"] : ["human", "system"], "记录审阅结果");
 		const { taskType, repo, taskId, outcome, by } = input;
 		if (!taskType || !repo || repo === "*" || !taskId) throw new TnaError("invalid_input", "审阅结果必须落在具体单元上");
@@ -222,14 +249,36 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 			if (["accepted_as_is", "auto_accepted", "spot_check_pass"].includes(outcome) && this.#db.get("SELECT 1 AS ok FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND task_id=? AND outcome=?", ctx.tenantId, taskType, repo, taskId, outcome)) {
 				return { downgraded: false };
 			}
-			this.#db.run("INSERT INTO review_outcomes (tenant_id,task_type,repo,task_id,outcome,by_id,at) VALUES (?,?,?,?,?,?,?)", ctx.tenantId, taskType, repo, taskId, outcome, by, this.#db.clock.now());
+			this.#db.run("INSERT INTO review_outcomes (tenant_id,task_type,repo,task_id,outcome,by_id,at,counted) VALUES (?,?,?,?,?,?,?,?)", ctx.tenantId, taskType, repo, taskId, outcome, by, this.#db.clock.now(), input.counted === false ? 0 : 1);
 			if (outcome === "spot_check_fail" || outcome === "escaped") {
 				this.#withdraw(ctx, { taskType, repo }, "downgraded", outcome === "escaped" ? `逃逸缺陷：${taskId}` : `抽检失败：${taskId}`, "downgrade");
 				return { downgraded: true };
 			}
-			const proposal = outcome === "accepted_as_is" ? this.#proposeAutoAccept(ctx, { taskType, repo }) : undefined;
+			const proposal = outcome === "accepted_as_is" && input.counted !== false && !input.hold ? this.#proposeAutoAccept(ctx, { taskType, repo }) : undefined;
 			return proposal ? { proposal, downgraded: false } : { downgraded: false };
 		});
+	}
+
+	/** 该单元最近 n 次有结论的任务：接受了几次，这段时间里有没有出过事。风险引擎据此判断「历史通过率高」 */
+	recentRecord(ctx: Ctx, unit: Unit, n = STREAK): { concluded: number; accepted: number; bad: number } {
+		const rows = this.#db.all<{ seq: number; outcome: string }>(
+			"SELECT seq, outcome FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN ('accepted_as_is','accepted_after_changes','auto_accepted','rejected') ORDER BY seq DESC LIMIT ?",
+			ctx.tenantId, unit.taskType, unit.repo, n);
+		const { bad } = this.#db.get<{ bad: number }>("SELECT COUNT(*) AS bad FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN ('escaped','spot_check_fail') AND seq>=?",
+			ctx.tenantId, unit.taskType, unit.repo, rows.at(-1)?.seq ?? 0)!;
+		return { concluded: rows.length, accepted: rows.filter((r) => r.outcome !== "rejected").length, bad };
+	}
+
+	/** 某个时刻以来的自动验收和抽检结果，一条一个任务；驾驶舱用 */
+	spotChecks(ctx: Ctx, since: number): { taskId: string; outcome: "auto_accepted" | "spot_check_pass" | "spot_check_fail"; at: number }[] {
+		return this.#db.all<{ task_id: string; outcome: "auto_accepted" | "spot_check_pass" | "spot_check_fail"; at: number }>(
+			"SELECT task_id, outcome, MAX(at) AS at FROM review_outcomes WHERE tenant_id=? AND at>=? AND outcome IN ('auto_accepted','spot_check_pass','spot_check_fail') GROUP BY task_id, outcome ORDER BY at DESC", ctx.tenantId, since)
+			.map((r) => ({ taskId: r.task_id, outcome: r.outcome, at: r.at }));
+	}
+
+	/** 有没有哪个仓库开着自动验收 */
+	hasL4(tenantId: string, repos: readonly string[]): boolean {
+		return this.#db.all<{ repo: string }>("SELECT DISTINCT repo FROM review_grants WHERE tenant_id=? AND status='active' AND level='L4'", tenantId).some((r) => r.repo === "*" || repos.includes(r.repo));
 	}
 
 	#proposeAutoAccept(ctx: Ctx, unit: Unit): PolicyProposal | undefined {
@@ -241,7 +290,7 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 		if (last?.status === "open") return undefined;
 		// 被驳回后要重新攒满次数，不能下一次又提
 		const rows = this.#db.all<{ task_id: string; outcome: string }>(
-			`SELECT task_id, outcome FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND seq>? AND outcome IN (${["accepted_as_is", ...BREAKERS].map(() => "?").join(",")}) ORDER BY seq DESC LIMIT ?`,
+			`SELECT task_id, outcome FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND seq>? AND NOT (outcome='accepted_as_is' AND counted=0) AND outcome IN (${["accepted_as_is", ...BREAKERS].map(() => "?").join(",")}) ORDER BY seq DESC LIMIT ?`,
 			ctx.tenantId, unit.taskType, unit.repo, last?.watermark ?? 0, "accepted_as_is", ...BREAKERS, STREAK);
 		if (rows.length < STREAK || rows.some((r) => r.outcome !== "accepted_as_is")) return undefined;
 		return this.#insertProposal(ctx, {
@@ -293,7 +342,7 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 			const p = this.#resolve(ctx, id, "confirmed");
 			if (p.kind === "auto_accept") {
 				const rate = p.payload.sampleRate;
-				this.grant(ctx, { taskType: p.taskType, repo: p.repo, level: "L4", sampleRate: typeof rate === "number" ? rate : PROPOSED_SAMPLE_RATE });
+				this.grant(ctx, { taskType: p.taskType, repo: p.repo, level: "L4", sampleRate: typeof rate === "number" ? Math.max(MIN_SAMPLE_RATE, rate) : PROPOSED_SAMPLE_RATE });
 			}
 			return p;
 		});
@@ -304,6 +353,7 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 		return this.#db.tx(() => this.#resolve(ctx, id, "dismissed"));
 	}
 
+	/** 记下一条人写的修改意见；最近几个任务都说过同一件事就提议 */
 	recordChangeTheme(ctx: Ctx, input: Unit & { taskId: string; text: string; theme?: string }): PolicyProposal | undefined {
 		requireActor(ctx, ["human", "system"], "记录修改主题");
 		const { taskType, repo, taskId, text } = input;
@@ -311,27 +361,49 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 		if (!theme) return undefined;
 		return this.#db.tx(() => {
 			this.#db.run("INSERT OR IGNORE INTO review_themes (tenant_id,task_type,repo,task_id,theme,text,outcome_seq) VALUES (?,?,?,?,?,?,?)", ctx.tenantId, taskType, repo, taskId, theme, text, this.#outcomeSeq());
-			const prior = this.#db.all<{ status: string; payload: string; watermark: number }>(
-				"SELECT status, payload, watermark FROM review_proposals WHERE tenant_id=? AND kind='default_criterion' AND task_type=? AND repo=?", ctx.tenantId, taskType, repo,
-			).filter((p) => (JSON.parse(p.payload) as { theme?: string }).theme === theme);
+			const run = this.changeRun(ctx, { taskType, repo });
+			const picked = run?.map((t) => t.said.find((s) => s.theme === theme) ?? t.said.find((s) => input.theme === undefined && sameTheme(s.text, text)));
+			return run && picked!.every((s) => s !== undefined) ? this.proposeTheme(ctx, { taskType, repo }, picked!.map((s) => s!.seq)) : undefined;
+		});
+	}
+
+	/** 该单元最近连着被要求修改的几个任务，各说了什么。不够数，或中间有别的任务原样接受，就没有 */
+	changeRun(ctx: Ctx, unit: Unit): { taskId: string; said: { seq: number; theme: string; text: string }[] }[] | undefined {
+		const at = [ctx.tenantId, unit.taskType, unit.repo] as const;
+		const ids = this.#db.all<{ task_id: string }>("SELECT task_id FROM review_themes WHERE tenant_id=? AND task_type=? AND repo=? GROUP BY task_id ORDER BY MIN(seq) DESC LIMIT ?", ...at, THEME_RUN).map((r) => r.task_id).reverse();
+		if (ids.length < THEME_RUN) return undefined;
+		const marks = ids.map(() => "?").join(",");
+		const rows = this.#db.all<{ seq: number; task_id: string; theme: string; text: string; outcome_seq: number }>(
+			`SELECT seq, task_id, theme, text, outcome_seq FROM review_themes WHERE tenant_id=? AND task_type=? AND repo=? AND task_id IN (${marks}) ORDER BY seq`, ...at, ...ids);
+		const clean = this.#db.get(
+			`SELECT 1 AS ok FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome='accepted_as_is' AND seq>? AND task_id NOT IN (${marks}) LIMIT 1`,
+			...at, Math.min(...rows.map((r) => r.outcome_seq)), ...ids);
+		if (clean) return undefined;
+		return ids.map((taskId) => ({ taskId, said: rows.filter((r) => r.task_id === taskId).map(({ seq, theme, text }) => ({ seq, theme, text })) }));
+	}
+
+	/** seqs：最近几个任务里各挑一条，说的是同一件事。提过还在等人、已经生效、驳回后没有攒够新任务的，都不再提 */
+	proposeTheme(ctx: Ctx, unit: Unit, seqs: readonly number[]): PolicyProposal | undefined {
+		requireActor(ctx, ["human", "system"], "提议默认验收标准");
+		return this.#db.tx(() => {
+			const run = this.changeRun(ctx, unit);
+			const picked = run?.flatMap((t) => t.said.find((s) => seqs.includes(s.seq)) ?? []);
+			if (!run || picked!.length !== run.length) return undefined;
+			const wordings = [...new Set(picked!.map((s) => s.text))];
+			const prior = this.listProposals(ctx).filter((p) => p.kind === "default_criterion" && p.taskType === unit.taskType && p.repo === unit.repo).filter((p) => {
+				const said = Array.isArray(p.payload.wordings) ? p.payload.wordings as string[] : [String(p.payload.text ?? "")];
+				const shared = run.filter((t) => p.evidenceTaskIds.includes(t.taskId)).length;
+				return picked!.some((s) => s.theme === p.payload.theme || said.some((w) => sameTheme(w, s.text))) || shared >= (p.status === "dismissed" ? 1 : 2);
+			});
 			if (prior.some((p) => p.status !== "dismissed")) return undefined;
-			const since = Math.max(0, ...prior.map((p) => p.watermark));
-			const recent = this.#db.all<{ task_id: string; first: number; hit: number; outcome_seq: number; theme_seq: number }>(
-				`SELECT task_id, MIN(seq) AS first, MAX(theme=?) AS hit, MIN(outcome_seq) AS outcome_seq, MAX(CASE WHEN theme=? THEN seq END) AS theme_seq
-				 FROM review_themes WHERE tenant_id=? AND task_type=? AND repo=? GROUP BY task_id ORDER BY first DESC LIMIT ?`,
-				theme, theme, ctx.tenantId, taskType, repo, THEME_RUN);
 			// 驳回时记下的是主题序号：只有之后的新任务才算数
-			if (recent.length < THEME_RUN || recent.some((r) => !r.hit || r.theme_seq <= since)) return undefined;
-			// 中间有别的任务原样接受，就不算连续
-			const ids = recent.map((r) => r.task_id);
-			const clean = this.#db.get(
-				`SELECT 1 AS ok FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome='accepted_as_is' AND seq>? AND task_id NOT IN (${ids.map(() => "?").join(",")}) LIMIT 1`,
-				ctx.tenantId, taskType, repo, Math.min(...recent.map((r) => r.outcome_seq)), ...ids);
-			if (clean) return undefined;
+			const since = Math.max(0, ...prior.map((p) => this.#db.get<{ watermark: number }>("SELECT watermark FROM review_proposals WHERE tenant_id=? AND id=?", ctx.tenantId, p.id)!.watermark));
+			if (picked!.some((s) => s.seq <= since)) return undefined;
 			const mark = this.#db.get<{ seq: number }>("SELECT MAX(seq) AS seq FROM review_themes")!.seq;
+			const text = criterionOf(wordings);
 			return this.#insertProposal(ctx, {
-				kind: "default_criterion", taskType, repo, evidenceTaskIds: [...ids].reverse(),
-				summary: `连续 ${THEME_RUN} 个任务被要求做同类修改：${text}`, payload: { theme, text },
+				kind: "default_criterion", ...unit, evidenceTaskIds: run.map((t) => t.taskId),
+				summary: `连续 ${THEME_RUN} 个任务被要求做同类修改：${text}`, payload: { theme: picked!.at(-1)!.theme, text, ...(wordings.length > 1 ? { wordings } : {}) },
 			}, mark);
 		});
 	}

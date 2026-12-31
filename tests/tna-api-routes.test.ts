@@ -684,6 +684,48 @@ describe("接真实编排器", () => {
 		}
 	});
 
+	test("驾驶舱有抽检结果和预算占比；授权页说出谁关了校准；对外只写「校准后降级」", async () => {
+		const w = await real();
+		try {
+			const { h, call } = w;
+			const unit = { taskType: "bug-fix", repo: "site" };
+			const low = await call("olivia", "POST", "/grants", { ...unit, level: "L4", sampleRate: 0.01 });
+			assert.equal(low.status, 400);
+			assert.match(low.body.error.message, /不能低于 5%/);
+			const one = await h.run("修复甲");
+			const two = await h.run("修复乙");
+			h.accept(one);
+			const system = { tenantId: "t1", actor: { kind: "system" as const, id: "test" } };
+			const out = (taskId: string, outcome: "auto_accepted" | "spot_check_pass" | "spot_check_fail") => h.app.autonomy.recordOutcome(system, { ...unit, taskId, outcome, by: "alice" });
+			out(one, "auto_accepted");
+			out(one, "spot_check_pass");
+			out(two, "auto_accepted");
+			out(two, "spot_check_fail");
+			out("task_elsewhere", "spot_check_fail");
+			const { spotChecks, budget } = (await call("alice", "GET", "/cockpit")).body;
+			assert.deepEqual({ ...spotChecks, failures: spotChecks.failures.map((t: { id: string }) => t.id) }, { days: 30, autoAccepted: 2, passed: 1, failed: 1, failures: [two] }, "看不见的任务不计入");
+			// 费用 0.1/5 比时长 1s/60min 用得多；已经验收的不在里面
+			assert.deepEqual(budget.tasks.map((b: { task: { id: string }; share: number; by: string }) => [b.task.id, Math.round(b.share * 1000) / 1000, b.by]), [[two, 0.02, "cost"]]);
+			assert.deepEqual([budget.usedUsd, budget.limitUsd], [0.1, 5]);
+			const outsider = (await call("mallory", "GET", "/cockpit")).body;
+			assert.deepEqual([outsider.spotChecks.autoAccepted, outsider.spotChecks.failures, outsider.budget.tasks], [0, [], []]);
+
+			assert.equal((await call("olivia", "POST", "/grants", { ...unit, level: "L4", sampleRate: 0.05 })).status, 200);
+			assert.deepEqual((await call("olivia", "GET", "/grants")).body.uncalibrated, []);
+			h.app.learning.calibration.configure(as("olivia"), "web", { everyDays: 0, verifier: true, humans: true });
+			assert.deepEqual((await call("olivia", "GET", "/grants")).body.uncalibrated, [{ id: "web", name: "web" }]);
+
+			// 升级前写下的原因带着缺陷类别
+			h.app.autonomy.downgrade(system, unit, "校准未检出：边界差一");
+			h.app.store.append(system, two, [{ type: "autonomy.changed", level: "L2", reason: "授权收紧：授权降级（bug-fix × site，sys）：校准未检出：边界差一" }]);
+			const seen = JSON.stringify([(await call("olivia", "GET", "/grants")).body, (await call("alice", "GET", `/tasks/${two}/events`)).body]);
+			assert.doesNotMatch(seen, /边界差一|校准未检出/);
+			assert.match(seen, /授权收紧：授权降级（bug-fix × site，sys）：校准后降级/);
+		} finally {
+			await w.close();
+		}
+	});
+
 	test("抽中复核的任务不进批量分组，批量接受拒绝，审阅卡标明并要求查看", async () => {
 		const w = await real();
 		try {

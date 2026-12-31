@@ -268,7 +268,9 @@ The left side of the task page is the process: what you asked for and the key mi
 
 **Admin.** Tokens, baselines and size re-checks, billing, outgoing webhooks, audit and export. Ordinary members see only their own tokens. Project owners also get members and baselines. The rest is for admins only. Members and owners are changed in the config file; the page is read-only.
 
-**Interruptions.** In settings you can set your daily limit lower than the admin's, and set quiet hours and digest times. Irreversible confirmations and things that block other people aren't affected.
+**Interruptions.** In settings you can set your daily limit lower than the admin's, and set quiet hours and digest times. Once you reach the daily limit, only R3 (irreversible) items still interrupt you. The rest go into the digest by importance, with a count of how many are waiting and how many of those block other tasks. During quiet hours you're still told about irreversible confirmations and things that block other people.
+
+**Calibration.** While a project has an active L4 (auto-accept) grant, a change with a planted defect is sent out every 30 days by default, to see whether the verifier and people catch it. The verifier's samples really call the model. Project owners can change the interval under Calibration in Knowledge, or enter 0 to turn it off; after that, the Autonomy grants section of the cockpit keeps saying there's no regular calibration. The spot-check rate for L4 is at least 5%.
 
 **Context manifest.** If the memories fit, the agent gets all of them. If they don't, the relevant ones are given in full and each of the rest as a one-line title that the agent opens itself. The manifest says why each item is there, and whether it was opened and read, the agent said it used it, or it wasn't seen being used. A line in the index doesn't mean it was used, and whether a real model opens the right line hasn't been tested yet.
 

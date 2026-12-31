@@ -199,6 +199,7 @@ export const inboxView = {
 		// 选中的那一类处理完了就回到全部
 		const picked = data.items.some((i) => i.category === only) ? only : "";
 		const items = data.items.filter((i) => !picked || i.category === picked);
+		const held = data.digest.filter((i) => i.blocking > 0).length;
 		const done = [...batches].filter(([key, b]) => b.results && !data.groups.some((g) => JSON.stringify(g.taskIds) === key));
 		const groups = [
 			...data.groups.map((g) => batchPanel(ctx, g)),
@@ -217,14 +218,14 @@ export const inboxView = {
 			beyond.length > 0 && h("ul", { className: "items practice-rows" }, beyond.map((p) => h("li", null, practiceCard(ctx, p.taskId, p.goal, () => ctx.go({ view: "task", id: p.taskId }))))),
 			categoryChips(ctx, data.items, picked),
 			data.items.length === 0
-				? empty(tr`没有要你处理的事。在下面写一句话可以交办新任务。`)
+				? empty(data.digest.length > 0 ? tr`没有急着要你处理的事，下面几件有空再看。` : tr`没有要你处理的事。在下面写一句话可以交办新任务。`)
 				: h("ul", { className: "items" }, items.map((i) => row(ctx, i))),
 			groups.length > 0 && h("section", { className: "section" }, h("h2", null, tr`可以一起处理`), h("ul", { className: "batches" }, groups)),
 			data.digest.length > 0 && h("details", {
 				className: "digest", open: ctx.isOpen("digest"),
 				on: { toggle: (e) => e.target.open !== ctx.isOpen("digest") && ctx.setOpen("digest", e.target.open) },
 			},
-				h("summary", null, tr`定时摘要（${data.digest.length}）`, data.nextDigestAt && h("span", { className: "hint" }, tr`${formatTime(data.nextDigestAt)} 一起放出`)),
+				h("summary", null, tr`有 ${data.digest.length} 件在等你`, held > 0 && h("span", { className: "hint" }, tr`其中 ${held} 件有别的任务在等`), data.nextDigestAt && h("span", { className: "hint" }, tr`${formatTime(data.nextDigestAt)} 一起放出`)),
 				h("ul", { className: "items" }, data.digest.map((i) => row(ctx, i)))));
 	},
 };

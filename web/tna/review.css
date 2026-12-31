@@ -31,9 +31,11 @@ button.fact { cursor: pointer; }
 .fact-bad::before { content: "!"; }
 .queue { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .phone-only { display: none; }
-.review-grid { grid-template-areas: "main risk" "main try"; grid-template-rows: auto 1fr; }
-.col-try { grid-area: try; }
-@media (max-width: 900px) { .review-grid { grid-template-areas: "risk" "main" "try"; } }
+/* 宽屏两栏只是摆放；先后以文档为准，窄屏不另排 */
+.review-grid { grid-template-areas: "main side" "talk side"; grid-template-rows: auto 1fr; }
+.col-side { grid-area: side; }
+.col-talk { grid-area: talk; }
+@media (max-width: 900px) { .review-grid { grid-template-areas: "main" "side" "talk"; grid-template-rows: none; } }
 /* 等宽文字关掉中英间距（同 app.css） */
 kbd, .region-no, .perf-numbers, .live a, .counter-spots del, .counter-spots ins, .done-files li .path, .done-card .counts, .done-branch code { text-autospace: no-autospace; }
 kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; font: var(--fw-regular) var(--fs-micro)/var(--lh-micro) var(--mono); text-align: center; }

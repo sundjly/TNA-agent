@@ -319,6 +319,8 @@ export function harness(options: HarnessOptions = {}) {
 					await h.verifyGate;
 					return { id: `vr_${++ids}`, model: "other-model", independentModel: true, conclusion: "pass", findings: [], at: clock.now(), ...h.verifyResult() };
 				},
+				// 抽检率有下限，抽没抽中不能碰运气：给 1 才抽中
+				sample: (_seed, _taskId, rate) => rate >= 1,
 				policy: { evaluate: (a) => (a.command?.includes("forbidden") ? { decision: "deny", rule: "no", reason: "不行" } : { decision: "allow" }) },
 				...overrides,
 			};

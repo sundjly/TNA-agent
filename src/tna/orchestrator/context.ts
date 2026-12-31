@@ -4,11 +4,12 @@ import type { MemoryAuthority } from "../memory/gate.ts";
 import { MemoryService } from "../memory/service.ts";
 import { AutonomyService } from "../review/autonomy.ts";
 import { FocusStore } from "../review/focus.ts";
+import type { InboxDraft } from "../review/inbox.ts";
 import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
-import type { Actor, Ctx, DecisionRequest, InboxItem, Task, TaskEventBody, Usage, MemoryEntry } from "../types.ts";
+import type { Actor, Ctx, DecisionRequest, Task, TaskEventBody, Usage, MemoryEntry } from "../types.ts";
 import { looksLikeRunnerAgent } from "../agents/runner-types.ts";
 import { COMMAND_FATE, COMMAND_OUTCOME } from "./command-log.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
@@ -200,6 +201,14 @@ ALTER TABLE tna_orch_approvals ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tna_orch_approvals ADD COLUMN reported INTEGER NOT NULL DEFAULT 0;
 `;
 
+/** 旧的原样接受里，没有够长查看记录的不再算进连续次数。门槛同 review/pace.ts 的 minAttentionMs */
+const UNCOUNTED = {
+	id: "orch-uncounted-accepts",
+	sql: `UPDATE review_outcomes SET counted=0 WHERE outcome='accepted_as_is' AND NOT EXISTS (
+	SELECT 1 FROM review_pace p WHERE p.tenant_id=review_outcomes.tenant_id AND p.task_id=review_outcomes.task_id AND p.actor=review_outcomes.by_id AND p.action='accept'
+	AND p.attention_ms >= CASE p.risk WHEN 'R0' THEN 5000 WHEN 'R1' THEN 10000 WHEN 'R2' THEN 40000 ELSE 100000 END);`,
+};
+
 const JOURNAL = `
 CREATE TABLE tna_orch_journal (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL, call_id TEXT NOT NULL, action TEXT NOT NULL, command INTEGER NOT NULL, outside INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (tenant_id, task_id, run_id, call_id)) STRICT;
 `;
@@ -262,7 +271,7 @@ export class Core {
 	/** 推到本机仓库之后的下一站（代码托管）。这个仓库没配就返回空；送的过程抛错按卡住的交付处理 */
 	publisher: (tenantId: string, repo: string) => ((task: Task, commit: string, submission: number, upstream: Task | undefined) => Promise<void>) | undefined = () => undefined;
 	/** 集成模块往收件箱里放的条目 */
-	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxItem[]) | undefined;
+	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxDraft[]) | undefined;
 	/** 由调度器装上 */
 	pump: () => void = () => {};
 
@@ -274,11 +283,11 @@ export class Core {
 		this.tasks = new TaskService(this.store, db);
 		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob), canExpand: settings.agentTools,
 			...(settings.judge ? { judge: (entry, others) => this.#judge(entry, others) } : {}) });
-		this.autonomy = new AutonomyService(db);
+		this.autonomy = new AutonomyService(db, settings.sample ? { sample: settings.sample } : {});
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME, UNCOUNTED]);
 		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));

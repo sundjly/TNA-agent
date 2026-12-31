@@ -4,7 +4,7 @@
  */
 import { TnaError } from "../db.ts";
 import type { Calibration } from "../orchestrator/calibration.ts";
-import type { InboxItem, Task } from "../types.ts";
+import type { Task } from "../types.ts";
 import { traceIdOf } from "../trace/store.ts";
 import { notFound, Reply } from "./http.ts";
 import type { ApiRequest, Route } from "./router.ts";
@@ -54,13 +54,6 @@ export function withCalibration(routes: Route[], calibration: Calibration, now: 
 
 	return routes.map((route): Route => {
 		const { path, method, handler } = route;
-		if (path === "/inbox") {
-			return { ...route, handler: (r) => {
-				const plants = calibration.inboxItems(r.ctx);
-				const inbox = handler(r) as { items: InboxItem[] };
-				return plants.length ? { ...inbox, items: [...inbox.items, ...plants].sort((a, b) => b.score - a.score || a.since - b.since) } : inbox;
-			} };
-		}
 		if (path === "/batch/accept") {
 			return { ...route, handler: (r) => {
 				const { items } = r.body as { items: (Decision & { taskId: string })[] };

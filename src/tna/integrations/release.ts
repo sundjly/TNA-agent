@@ -5,6 +5,7 @@
  */
 import { TnaError } from "../db.ts";
 import { clip, type Core, errorText } from "../orchestrator/context.ts";
+import type { InboxDraft } from "../review/inbox.ts";
 import { releaseKey } from "../task/effects.ts";
 import { RELEASE_CONFIRMATIONS, releaseOf } from "../task/machine.ts";
 import type { Ctx, InboxItem, Release, Task, TaskEventBody } from "../types.ts";
@@ -270,19 +271,19 @@ export function abandonRelease(d: DeliveryDeps, ctx: Ctx, taskId: string, repo: 
 }
 
 /** 一个任务上等人处理的发布与 PR 事项 */
-function itemsOf(t: Task): InboxItem[] {
-	const out: InboxItem[] = [];
-	const push = (id: string, category: InboxItem["category"], ask: string, since: number, score: number, release?: InboxItem["release"]) =>
-		out.push({ id, category, taskId: t.id, title: t.title, project: t.project, blocking: 0, score, ask, since, digestible: false, ...(t.risk ? { risk: t.risk.level } : {}), ...(release ? { release } : {}) });
+function itemsOf(t: Task): InboxDraft[] {
+	const out: InboxDraft[] = [];
+	const push = (id: string, category: InboxItem["category"], ask: string, since: number, release?: InboxItem["release"]) =>
+		out.push({ id, category, taskId: t.id, title: t.title, project: t.project, blocking: 0, ask, since, digestible: false, ...(t.risk ? { risk: t.risk.level } : {}), ...(release ? { release } : {}) });
 	for (const r of t.releases ?? []) {
 		const ask = r.status === "ready" ? (r.confirmations.length ? `发布「${r.label}」还差一次确认` : `发布「${r.label}」：检查已通过，等你批准`)
 			: r.status === "blocked" ? `发布「${r.label}」前的检查没有通过`
 			: r.status === "failed" ? `发布「${r.label}」失败`
 			: r.status === "unknown" ? `不确定「${r.label}」有没有发布成功，请到生产环境核对` : undefined;
-		if (ask) push(`release:${t.id}:${r.repo}`, r.status === "ready" ? "decision" : "exception", ask, r.at, 8, { repo: r.repo, status: r.status });
+		if (ask) push(`release:${t.id}:${r.repo}`, r.status === "ready" ? "decision" : "exception", ask, r.at, { repo: r.repo, status: r.status });
 	}
 	for (const p of t.pullRequests ?? []) {
-		if (p.state === "open" && p.checks?.state === "failed") push(`pull:${t.id}:${p.repo}`, "notice", `PR #${p.number} 的检查没有通过：${p.checks.failing.slice(0, 3).join("、")}`, t.updatedAt, 1);
+		if (p.state === "open" && p.checks?.state === "failed") push(`pull:${t.id}:${p.repo}`, "notice", `PR #${p.number} 的检查没有通过：${p.checks.failing.slice(0, 3).join("、")}`, t.updatedAt);
 	}
 	return out;
 }
@@ -290,7 +291,7 @@ function itemsOf(t: Task): InboxItem[] {
 /** 已验收的任务会越积越多：只记下哪些还有事，收件箱不必每次全扫 */
 export const refreshAttention = (d: DeliveryDeps, task: Task): void => d.store.setAttention(task.tenantId, task.id, itemsOf(task).length > 0);
 
-export const releaseInbox = (d: DeliveryDeps, ctx: Ctx, mine: (task: Task) => boolean): InboxItem[] =>
+export const releaseInbox = (d: DeliveryDeps, ctx: Ctx, mine: (task: Task) => boolean): InboxDraft[] =>
 	d.store.attention(ctx.tenantId).flatMap((id) => {
 		const task = d.core.store.find(ctx, id);
 		return task && mine(task) ? itemsOf(task) : [];

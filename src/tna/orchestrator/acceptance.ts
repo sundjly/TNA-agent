@@ -16,7 +16,7 @@ export const liveChildren = (core: Core, task: Task): Task[] => childrenOf(core,
 
 /** 同一个人看卡片与点接受走的是同一个函数：mustInspect 与节奏提档不能两样 */
 export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
-	const pace = ctx.actor.kind === "human" ? core.pace.assess(ctx, ctx.actor.id) : { depthBump: 0 as const };
+	const pace = ctx.actor.kind === "human" ? core.pace.assess(ctx, ctx.actor.id, task.taskType) : { depthBump: 0 as const };
 	const card = buildCard({
 		task,
 		...(isParent(task) ? { children: liveChildren(core, task) } : {}),
@@ -37,10 +37,33 @@ export function unitsOf(core: Core, task: Task): { taskType: string; repo: strin
 	});
 }
 
-export function recordOutcome(core: Core, ctx: Ctx, task: Task, outcome: Outcome): void {
+/** 接受的人看得够不够认真：不够的不计入连续次数；节奏报警期间不提议放宽授权 */
+export interface AcceptQuality { counted: boolean; hold: boolean }
+
+export function recordOutcome(core: Core, ctx: Ctx, task: Task, outcome: Outcome, quality?: AcceptQuality): void {
 	for (const unit of unitsOf(core, task)) {
-		core.autonomy.recordOutcome(ctx, { ...unit, outcome, by: ctx.actor.id });
+		core.autonomy.recordOutcome(ctx, { ...unit, outcome, by: ctx.actor.id, ...quality });
 		core.settings.db.run("INSERT OR IGNORE INTO tna_orch_outcomes (tenant_id, task_type, repo, task_id, outcome) VALUES (?,?,?,?,?)", ctx.tenantId, unit.taskType, unit.repo, unit.taskId, outcome);
+	}
+}
+
+/**
+ * 把人写的修改意见记到单元上。界面自动填的不算；先按关键词归并，归不出来又配了模型时再问一次。
+ * 模型不可用、答不合格式都只是少一条提议，不影响退回。
+ */
+export function recordChanges(core: Core, ctx: Ctx, task: Task, said: readonly string[], theme?: string): void {
+	const mine = [...new Set(said.map((t) => clip(t, 500)))].filter(Boolean);
+	if (mine.length === 0 && theme === undefined) return;
+	const { db, sameTheme } = core.settings;
+	for (const { taskType, repo, taskId } of unitsOf(core, task)) {
+		const unit = { taskType, repo };
+		const proposed = (mine.length ? mine : [theme!]).map((text, i) => core.autonomy.recordChangeTheme(ctx, { ...unit, taskId, text, ...(theme !== undefined && i === 0 ? { theme } : {}) }));
+		const run = proposed.some(Boolean) || !sameTheme ? undefined : core.autonomy.changeRun(ctx, unit);
+		if (!run) continue;
+		db.afterCommit(() => void core.job(`theme\0${ctx.tenantId}\0${JSON.stringify([taskType, repo, taskId])}`, async () => {
+			const seqs = await core.withTimeout(sameTheme!({ tasks: run.map((t) => ({ said: t.said.map((s) => ({ id: s.seq, text: s.text })) })) }, core.meter(ctx.tenantId, task.id))).catch(() => []);
+			if (!core.stopped && seqs.length > 0) core.autonomy.proposeTheme(core.sys(ctx.tenantId), unit, seqs);
+		}));
 	}
 }
 
@@ -72,9 +95,9 @@ export function autoDecide(core: Core, tenantId: string, taskId: string): void {
 }
 
 /** 验收事务内：记结果、记见过的文件类型、登记待交付 */
-export function finishAccepted(core: Core, ctx: Ctx, taskId: string, outcome: Outcome): void {
+export function finishAccepted(core: Core, ctx: Ctx, taskId: string, outcome: Outcome, quality?: AcceptQuality): void {
 	const task = core.store.get(ctx, taskId);
-	recordOutcome(core, ctx, task, outcome);
+	recordOutcome(core, ctx, task, outcome, quality);
 	const { db } = core.settings;
 	for (const t of [task, ...childrenOf(core, task).filter((c) => c.state === "accepted")]) {
 		const submission = core.state(t.tenantId, t.id).submission;

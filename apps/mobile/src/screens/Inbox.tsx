@@ -58,7 +58,7 @@ export function InboxScreen() {
 	const several = servers.length > 1;
 	const sections = servers.flatMap((snapshot) => [
 		{ key: snapshot.server.id, title: several ? snapshot.server.name : "", snapshot, data: snapshot.inbox?.items ?? [], first: true },
-		...(snapshot.inbox?.digest.length ? [{ key: `${snapshot.server.id}:digest`, title: tr`定时摘要（${snapshot.inbox.digest.length}）`, snapshot, data: snapshot.inbox.digest, first: false }] : []),
+		...(snapshot.inbox?.digest.length ? [{ key: `${snapshot.server.id}:digest`, title: tr`有 ${snapshot.inbox.digest.length} 件在等你`, snapshot, data: snapshot.inbox.digest, first: false }] : []),
 	]);
 	const refresh = async () => {
 		setPulling(true);

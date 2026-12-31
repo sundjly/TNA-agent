@@ -216,8 +216,8 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
-| `GET /grants` | — | `{ grants: AutonomyGrant[] }` |
-| `POST /grants` | `{ taskType, repo, level, sampleRate }` | `{ grant }` |
+| `GET /grants` | — | `{ grants: AutonomyGrant[], uncalibrated: { id, name }[] }`；`uncalibrated` 是自动验收开着、定期校准却被关掉的项目 |
+| `POST /grants` | `{ taskType, repo, level, sampleRate }`；`level: "L4"` 时 `sampleRate` 不低于 0.05，否则 `invalid_input` | `{ grant }` |
 | `POST /grants/rollback` | `{ by: "unit", taskType, repo, reason }` · `{ by: "confirmer", confirmer, reason }` · `{ by: "all", reason }` | `{ grants }` |
 | `GET /proposals` | — | `{ proposals: PolicyProposal[] }` |
 | `POST /proposals/:id/confirm` · `/dismiss` | `{ content? }`（只对 `confirm` 的记忆提议有意义：确认前改过措辞） | `{ proposal }` |
@@ -235,6 +235,10 @@ Cockpit = {
   requirements: { task: TaskSummary, progress: AggregateProgress }[],
   blocked: { task: TaskSummary, reason: string }[],
   spend: { todayUsd: number, totalUsd: number },
+  // 近 days 天，按任务计；抽检失败过的只算 failed
+  spotChecks: { days: number, autoAccepted: number, passed: number, failed: number, failures: TaskSummary[] },
+  // 进行中的任务用掉额度的几成（时间、费用取高的），最多 8 件；分解过的需求列子任务
+  budget: { usedUsd: number, limitUsd: number, tasks: { task: TaskSummary, share: number, by: "cost" | "time" }[] },
 }
 Metrics = {
   // 分母为零时 value 为 null，前端显示「暂无数据」，不得显示 0
@@ -418,7 +422,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /routing-policy/activate` · `/rollback` | `{ project?, change, note }` · `{ project?, note }` | `{ version }` |
 | `GET /calibration` | — | 本人的校准记录，任何人都只能看自己的 |
 | `GET /projects/:id/calibration` | — | `{ settings, verifier }`；不含任何人的个人结果 |
-| `POST /projects/:id/calibration` | `{ everyDays, verifier, humans }`，`everyDays: 0` = 不定期投放 | `{ settings }` |
+| `POST /projects/:id/calibration` | `{ everyDays, verifier, humans }`，`everyDays: 0` = 不定期投放。没人设过时 `settings.byDefault: true`：项目里有生效的 L4 授权就按每 30 天，没有就不投放 | `{ settings }` |
 | `POST /projects/:id/calibration/start` | `{ verifier, humans }` | `{ started }` |
 
 - `/import/` 下的请求体上限 2 MB；历史需求只提炼常见验收标准与术语，原文不入库。

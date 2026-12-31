@@ -362,7 +362,7 @@ it("父任务满足条件时策略自动验收，三个仓库各交付一次", a
 	for (const repo of ["a", "b", "c"]) {
 		for (let i = 0; i < 20; i++) h.db.run("INSERT INTO tna_orch_outcomes (tenant_id,task_type,repo,task_id,outcome) VALUES ('t1','bug-fix',?,?,'accepted_as_is')", repo, `old${i}`);
 		h.db.run("INSERT INTO tna_orch_extensions (tenant_id,repo,ext) VALUES ('t1',?,'ts')", repo);
-		h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo, level: "L4", sampleRate: 0 });
+		h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo, level: "L4", sampleRate: 0.05 });
 	}
 	const parent = await h.run("暗色模式", { project: "multi", kind: "requirement" }, { autonomy: "L4" });
 	assert.equal(h.task(parent).state, "accepted", JSON.stringify(h.task(parent).risk));
@@ -483,7 +483,7 @@ function trust(h: Harness) {
 	h.executor.proven();
 	for (let i = 0; i < 20; i++) h.db.run("INSERT INTO tna_orch_outcomes (tenant_id,task_type,repo,task_id,outcome) VALUES ('t1','bug-fix','site',?,'accepted_as_is')", `old${i}`);
 	h.db.run("INSERT INTO tna_orch_extensions (tenant_id,repo,ext) VALUES ('t1','site','ts')");
-	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0 });
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0.05 });
 }
 
 it("撤回的评论不挡策略自动验收", async (h) => {

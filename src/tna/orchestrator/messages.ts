@@ -1,8 +1,9 @@
 /** 委派入口：归属判断、归属更正与合并、外部触发、契约起草。 */
 import { hashOf, TnaError } from "../db.ts";
 import { localDay } from "../review/focus.ts";
+import type { InboxDraft } from "../review/inbox.ts";
 import type { Span } from "../trace/store.ts";
-import type { AutonomyLevel, Contract, ContractDraft, Ctx, InboxItem, Scope, Task, Usage } from "../types.ts";
+import type { AutonomyLevel, Contract, ContractDraft, Ctx, Scope, Task, Usage } from "../types.ts";
 import type { RouteHistory } from "./attribution.ts";
 import { INPUT_LIMITS } from "./commands.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
@@ -522,7 +523,7 @@ function pendingRows(core: Core, where: string, ...args: (string | number)[]): (
 }
 
 /** 收件箱里的决策请求：挂在第一个候选任务上，和别的决策走同一个回答接口 */
-export function pendingAsks(core: Core, ctx: Ctx): InboxItem[] {
+export function pendingAsks(core: Core, ctx: Ctx): InboxDraft[] {
 	if (ctx.actor.kind !== "human") return [];
 	return pendingRows(core, "tenant_id=? AND actor=?", ctx.tenantId, ctx.actor.id).flatMap(({ id, at, record }) => {
 		const tasks = record.pending.options.map((taskId) => core.store.find(ctx, taskId));
@@ -534,7 +535,7 @@ export function pendingAsks(core: Core, ctx: Ctx): InboxItem[] {
 		];
 		const question = `「${clip(record.text, 200)}」归到哪个任务？`;
 		return [{
-			id: `route:${id}`, category: "decision" as const, taskId: first.id, title: clip(record.text.split("\n")[0]!, 80), project: first.project, blocking: 0, score: 4, ask: question, since: at, digestible: false, routes: record.pending.options,
+			id: `route:${id}`, category: "decision" as const, taskId: first.id, title: clip(record.text.split("\n")[0]!, 80), project: first.project, blocking: 0, ask: question, since: at, digestible: false, routes: record.pending.options,
 			decision: {
 				id, taskId: first.id, kind: "choice" as const, question, options, recommended: 0,
 				timeout: { afterMin: ASK_TIMEOUT_MIN, defaultOption: options.length - 1 }, createdAt: at, status: "open" as const,

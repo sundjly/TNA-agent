@@ -1,5 +1,6 @@
 import { TnaError } from "../db.ts";
 import { hasAuthority } from "../memory/gate.ts";
+import { publicReason } from "../review/autonomy.ts";
 import type { AutonomyLevel, Ctx, MemoryEntry, RiskLevel, Task, TaskEvent, TaskEventBody } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 
@@ -94,7 +95,9 @@ export class View {
 		};
 	}
 
-	publicEvents(events: TaskEvent[]): TaskEvent[] {
+	publicEvents(raw: TaskEvent[]): TaskEvent[] {
+		// 早先的降级原因带着漏掉的缺陷类别，事件又不能改：给人看之前抹掉
+		const events = raw.map((e) => (e.body.type === "autonomy.changed" ? { ...e, body: { ...e.body, reason: publicReason(e.body.reason) } } : e));
 		const hidden = this.#hidden(events.flatMap(({ body: b }) => {
 			switch (b.type) {
 				case "task.created": return [b.parent, ...(b.dependsOn ?? [])];

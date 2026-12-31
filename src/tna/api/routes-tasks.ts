@@ -257,8 +257,9 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			// 决定可以直接在收件箱里做：看到列表就算打开了那个任务
 			for (const i of inbox.items) if (i.category === "decision" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
 			// 人自己开的会话报上来的不是任务：只有本人看得到，没有可遮的关联
-			const shape = (items: typeof inbox.items) => items.filter((i) => i.session !== undefined || r.view.canRead(i.taskId)).map((i) =>
-				(i.session ? i : r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) })));
+			const planted = (id: string) => app.learning?.calibration.owns(r.ctx, id) ?? false;
+			const shape = (items: typeof inbox.items) => items.filter((i) => i.session !== undefined || r.view.canRead(i.taskId) || planted(i.taskId)).map((i) =>
+				(i.session || !r.view.canRead(i.taskId) ? i : r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) })));
 			const budget = budgetAlert(r as ApiRequest);
 			return {
 				...(budget ? { budget } : {}),

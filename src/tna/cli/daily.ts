@@ -394,7 +394,9 @@ const inbox: Handler = async (c) => {
 	// 为什么排在前面：停着多少需求点、多少任务在干等。谁都没有就不占这一列
 	const why = (i: InboxItem) => [i.points ? ts(`关系到 ${i.points} 个需求点`) : "", i.blocking > 0 ? ts(`阻塞 ${i.blocking} 个任务`) : ""].filter(Boolean).join(" · ");
 	const reasons = items.some((i) => why(i) !== "");
-	console.log(table(items.map((i) => [cyan(i.session ? i.session.id : shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title])));
+	const list = (rows: InboxItem[]) => table(rows.map((i) => [cyan(i.session ? i.session.id : shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title]));
+	if (out.items.length) console.log(list(out.items));
+	if (out.digest.length) console.log(`${out.items.length ? "\n" : ""}${dim(ts(`有 ${out.digest.length} 件在等你，不急，先没有打扰你：`))}\n${list(out.digest)}`);
 	for (const { decision, routes, ask } of items) {
 		if (!routes || !decision) continue;
 		console.log(`\n${ts(ask)}`);

@@ -249,7 +249,7 @@ function riskBlock(ctx, card, version) {
 			reasons(),
 			reviewNote(card),
 			card.sensitiveSurfaces.length > 0 && h("p", null, tr`触及：`, card.sensitiveSurfaces.map((s) => tag(ts(s)))),
-			card.decisions.length > 0 && h("div", null, h("h4", null, tr`过程中的决定`), h("ul", { className: "plain" }, card.decisions.map((d) => h("li", null, tr`${ts(d.question)} → ${ts(d.choice)}（${d.by.id}）`)))),
+			card.decisions.length > 0 && h("div", null, h("h4", null, tr`过程中的决定`), h("ul", { className: "plain" }, card.decisions.map((d) => h("li", null, d.by.kind === "system" ? tr`${ts(d.question)} → ${ts(d.choice)}（超时没人答，系统选了推荐的那项）` : tr`${ts(d.question)} → ${ts(d.choice)}（${d.by.id}）`)))),
 		],
 	});
 }
@@ -517,14 +517,21 @@ function actionBar(ctx, card, version, task) {
 
 const KEYS = () => [["a", tr`接受`], ["r", tr`要求修改`], ["j k", tr`换一件`], ["e", tr`展开证据`]];
 
+const factsStrip = (ctx, card, facts) => {
+	const MARK = { ok: tr`通过`, ask: tr`留意`, bad: tr`有问题` };
+	return h("ul", { className: "facts-strip", ariaLabel: tr`检查结果` }, facts.map((f, i) => h("li", null,
+		h("button", { type: "button", className: `fact fact-${f.tone}`, data: { key: `fact:${i}` }, on: { click: () => jump(ctx, card, f.block) } }, h("span", { className: "sr-only" }, MARK[f.tone], " "), f.text))));
+};
+
 /** 第一屏：第一句话是决定胜负的那句（或改了什么），数目由下面的事实逐条说，点哪条看哪条 */
 function verdictHero(ctx, card) {
 	if (card.state !== "in_review") {
 		const verdict = verdictView(card);
-		return h("div", { className: `verdict ${verdict.tone}` }, h("p", { className: "verdict-answer" }, verdict.text));
+		// 不等人审的时候也要说清还有几项没验证过
+		return h("div", { className: `verdict ${verdict.tone}` }, h("p", { className: "verdict-answer" }, verdict.text),
+			card.unverified.length > 0 && factsStrip(ctx, card, cardFacts(card).filter((f) => f.block === "unverified")));
 	}
 	const { tone, text } = answer(card, ctx.inspection.list(card));
-	const MARK = { ok: tr`通过`, ask: tr`留意`, bad: tr`有问题` };
 	const parts = card.verdictParts ?? [];
 	const headline = parts.length > 0 ? ts(parts[0]) : text;
 	// 挡住接受的那句后面跟着原话；其余情形后面是数目，和事实条重复，不另写
@@ -534,8 +541,7 @@ function verdictHero(ctx, card) {
 	return h("div", { className: `verdict ${tone}` },
 		h("p", { className: "verdict-answer" }, headline),
 		quote && h("p", { className: "verdict-why" }, quote),
-		h("ul", { className: "facts-strip", ariaLabel: tr`检查结果` }, cardFacts(card).map((f, i) => h("li", null,
-			h("button", { type: "button", className: `fact fact-${f.tone}`, data: { key: `fact:${i}` }, on: { click: () => jump(ctx, card, f.block) } }, h("span", { className: "sr-only" }, MARK[f.tone], " "), f.text)))),
+		factsStrip(ctx, card, cardFacts(card)),
 		headline !== text && tone !== "bad" && h("p", { className: "verdict-next" }, text),
 		wrong(ctx, card, quote));
 }
@@ -746,9 +752,10 @@ export const reviewView = {
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },
-				h("div", { className: "col col-risk" }, riskBlock(ctx, card, version), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card), card.stepReview && stepsBlock(ctx, card)),
-				h("div", { className: "col col-main" }, returnedCard(ctx, card, last), criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
-				h("div", { className: "col col-try" }, liveView(ctx, card), reproView(ctx, card))),
+				// 先后按 PRD：契约 → 变更 → 风险与未验证 → 自陈 → 操作。宽屏只是把后面几块摆到右边，读屏和窄屏都按这里的顺序
+				h("div", { className: "col col-main" }, returnedCard(ctx, card, last), criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment)),
+				h("div", { className: "col col-side" }, riskBlock(ctx, card, version), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card), card.stepReview && stepsBlock(ctx, card), liveView(ctx, card), reproView(ctx, card)),
+				h("div", { className: "col col-talk" }, commentsSection(ctx, card, addComment, mayAct))),
 			actionBar(ctx, card, version, task));
 	},
 };

@@ -9,7 +9,7 @@ import { declareWait } from "./wait.ts";
 import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./journal.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
-import { type AgentReport, parseReport } from "./report.ts";
+import { type AgentReport, parseReport, type ReportResult } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
 import { grantStep, stepFilter } from "./triage.ts";
 import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
@@ -531,7 +531,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	if (!current(core, driver)) return;
 	const state = core.state(tenantId, taskId);
 	const run = state.activeRun!;
-	const parsed = parseReport(outcome.finalText);
+	const parsed = needWaysOut(parseReport(outcome.finalText), core.settings.practice === true);
 	if (!parsed.ok && state.formatRepairs < core.settings.maxFormatRepairs) {
 		core.update(tenantId, taskId, (s) => {
 			s.formatRepairs++;
@@ -540,7 +540,9 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		});
 		return;
 	}
-	const report: AgentReport = parsed.ok ? parsed.report : { status: "done", summary: clip(outcome.finalText.trim() || "（无内容）", 1000) };
+	const report: AgentReport = parsed.ok ? parsed.report
+		// 它是停下来要人定，只是给不出像样的选项：转给人，不能当成做完了
+		: parsed.stuck !== undefined ? { status: "blocked", summary: `${parsed.stuck}（没给出可选的办法）` } : { status: "done", summary: clip(outcome.finalText.trim() || "（无内容）", 1000) };
 
 	let diff: WorkspaceDiff | undefined;
 	if (report.status === "done" && run.purpose === "work") {
@@ -585,7 +587,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		else if (report.status === "blocked" && report.wait) enterWait(core, fresh, run, report.summary, report.wait);
 		// 练习剧本之外的活没有人能「处理」：直接结束，不占着人的收件箱
 		else if (report.status === "blocked" && report.practiceOnly && core.settings.practice) core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "task.cancelled", reason: "练习里只会做示例任务", practiceOnly: true });
-		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
+		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary, decision);
 		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
 		else if (Object.values(openOperations(core, fresh)).some((l) => l.length > 0)) askSkipped(core, fresh, run, report, diff, !parsed.ok);
 		else submit(core, fresh, run, report, diff, !parsed.ok);
@@ -636,6 +638,22 @@ function askUnknown(core: Core, task: Task, runId: string, commands: string[]): 
 	}, "unsettled");
 }
 
+/** 说到这些就按撤不回算：认错了只是多等一会儿人，认漏了就替人做了撤不回的事 */
+const DATA_ZH = /(?:数据|资料|记录|用户|账号|账户|客户|订单|备份|快照|日志|密钥|证书|域名|邮件|消息|表|库|列|字段|索引|桶|卷|镜像|集群|实例|环境|分支|标签|仓库|版本)/.source;
+const DATA_EN = /(?:data|records?|rows?|tables?|columns?|index(?:es)?|database|db|schema|users?|accounts?|customers?|orders?|backups?|snapshots?|logs?|keys?|certificates?|buckets?|volumes?|images?|clusters?|instances?|environments?|branch(?:es)?|tags?|repo(?:s|sitory|sitories)?|releases?|emails?|messages?)/.source;
+/** 删一段代码撤得回，删数据、账号、分支这类撤不回 */
+const IRREVERSIBLE_WORDS = [
+	/删(?:库|表|号)|清空|清库|销毁|擦除|抹掉|作废|吊销|注销|付款|支付|扣款|退款|转账|打款|发布|上线|部署|生产环境|线上|群发|发(?:送|出)?(?:邮件|短信|通知|消息)|不可逆|撤不回|(?:无法|不能|不可)(?:恢复|撤销|撤回|回滚|还原)/u,
+	new RegExp([/(?:删(?:除|掉|了)?|清理|去掉)[^，。；、\n]{0,12}/.source, DATA_ZH, "|", DATA_ZH, /[^，。；、\n]{0,8}(?:删|清理)/.source].join(""), "u"),
+	/\b(?:truncat(?:e|es|ing)|wip(?:e|es|ing)|eras(?:e|es|ing)|purg(?:e|es|ing)|destroy(?:s|ing)?|revok(?:e|es|ing)|pay(?:s|ing|ments?)?|refund(?:s|ing)?|charg(?:e|es|ing)|publish(?:es|ing)?|releas(?:e|es|ing)|deploy(?:s|ing|ment)?|production|send(?:s|ing)? (?:an? |the )?(?:e-?mails?|sms|messages?|notifications?)|irreversible|(?:can ?not|can't) be (?:undone|reverted|restored))\b/iu,
+	new RegExp(`\\b(?:delet(?:e|es|ing)|drop(?:s|ping)?|remov(?:e|es|ing))\\b[^,.;\\n]{0,40}\\b${DATA_EN}\\b`, "iu"),
+];
+
+function touchesIrreversible(task: Task, decision: Pick<DecisionRequest, "question" | "options">): boolean {
+	return (task.scope?.effects.some((e) => IRREVERSIBLE_EFFECTS.has(e)) ?? false) || (task.risk?.irreversible.length ?? 0) > 0
+		|| [decision.question, ...decision.options.flatMap((o) => [o.label, o.consequence])].some((t) => IRREVERSIBLE_WORDS.some((re) => re.test(t)));
+}
+
 export function askDecision(core: Core, task: Task, run: ActiveRun, decision: Pick<DecisionRequest, "question" | "options" | "recommended">): void {
 	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
 	// 打断额度用完：不再拿 agent 的问题打扰人，先问要不要追加
@@ -645,11 +663,11 @@ export function askDecision(core: Core, task: Task, run: ActiveRun, decision: Pi
 		core.tasks.enterBudgetWait(core.sys(task.tenantId), task.id, exceeded);
 		return;
 	}
-	const risky = task.scope?.effects.some((e) => IRREVERSIBLE_EFFECTS.has(e));
-	const autonomous = task.contract!.autonomy === "L3" || task.contract!.autonomy === "L4";
+	// L2 及以上、撤得回的才替人选；L0、L1 和撤不回的一直等
+	const waits = task.contract!.autonomy === "L0" || task.contract!.autonomy === "L1" || touchesIrreversible(task, decision);
 	ask(core, task, run, {
 		kind: "choice", question: decision.question, options: decision.options, recommended: decision.recommended,
-		timeout: { afterMin: AGENT_DECISION_TIMEOUT_MIN, defaultOption: autonomous && !risky ? decision.recommended : "keep_waiting" },
+		timeout: { afterMin: AGENT_DECISION_TIMEOUT_MIN, defaultOption: waits ? "keep_waiting" : decision.recommended },
 	}, "decision");
 }
 
@@ -664,11 +682,20 @@ function enterWait(core: Core, task: Task, run: ActiveRun, summary: string, wait
 	core.append(task.tenantId, core.agent(task).actor, task.id, { type: "waiting.entered", on });
 }
 
-export function askBlocked(core: Core, task: Task, run: Pick<ActiveRun, "runId">, summary: string): void {
+/** 受阻却没给出路：先退回去让它想，和格式错误共用重写次数。等外部的事、练习里做不了的不走这一步 */
+function needWaysOut(parsed: ReportResult, practice: boolean): ReportResult {
+	if (!parsed.ok || parsed.report.status !== "blocked") return parsed;
+	const { decision, wait, practiceOnly, summary } = parsed.report;
+	if (decision || wait || (practiceOnly && practice)) return parsed;
+	return { ok: false, reason: "你说做不下去了，但没有给出路。在 decision 里写 2 到 4 个能解开它的具体方案、各自的后果和你的推荐，让人挑一条；status 仍写 blocked", stuck: summary };
+}
+
+/** 末尾总是「停止任务」：resolveDecision 按它是最后一项认。受阻多半要人先做点什么，所以不替人选 */
+export function askBlocked(core: Core, task: Task, run: Pick<ActiveRun, "runId">, summary: string, ways?: Pick<DecisionRequest, "question" | "options" | "recommended">): void {
 	ask(core, task, run, {
-		kind: "choice", question: clip(`agent 被卡住了：${summary}`, 500),
-		options: [{ label: "已处理，继续", consequence: "agent 带着你的备注接着做" }, { label: "停止任务", consequence: "任务取消，已产出的内容保留" }],
-		recommended: 0, timeout: { afterMin: PLAN_TIMEOUT_MIN, defaultOption: "keep_waiting" },
+		kind: "choice", question: clip(`agent 被卡住了：${summary}${ways ? `\n${ways.question}` : ""}`, 1000),
+		options: [...(ways?.options ?? [{ label: "已处理，继续", consequence: "agent 带着你的备注接着做" }]), { label: "停止任务", consequence: "任务取消，已产出的内容保留" }],
+		recommended: ways?.recommended ?? 0, timeout: { afterMin: PLAN_TIMEOUT_MIN, defaultOption: "keep_waiting" },
 	}, "blocked");
 }
 

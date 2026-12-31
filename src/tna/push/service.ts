@@ -17,7 +17,7 @@ export interface PushApp {
 	inbox(ctx: Ctx): InboxResult;
 	readableTask(ctx: Ctx, taskId: string): Task;
 	/** 不由任务事件引起的收件箱变化 */
-	onInboxNotice?(fn: (ctx: Ctx, item?: InboxItem) => void): () => void;
+	onInboxNotice?(fn: (ctx: Ctx, item?: { id: string }) => void): () => void;
 }
 
 interface Row { endpoint: string; p256dh: string; auth: string; lang: string }
@@ -71,7 +71,7 @@ export class PushService {
 		this.#off = () => { off(); unnotice?.(); };
 	}
 
-	/** 在收件箱里、没被免打扰扣下才推。每日打断上限只管任务，不管这一类 */
+	/** 还在收件箱里、没被免打扰或每日上限并进摘要才推 */
 	#notice(ctx: Ctx, id: string): void {
 		const { items } = this.#app.inbox(ctx);
 		const item = items.find((i) => i.id === id);

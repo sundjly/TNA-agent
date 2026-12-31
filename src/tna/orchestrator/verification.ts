@@ -410,11 +410,12 @@ function riskInput(core: Core, task: Task, repo: string, diff: WorkspaceDiff | u
 	const count = (outcomes: string[]) => db.get<{ n: number }>(
 		`SELECT COUNT(DISTINCT task_id) AS n FROM tna_orch_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN (${outcomes.map(() => "?").join(",")})`,
 		tenantId, taskType, repo, ...outcomes)!.n;
+	const recent = core.autonomy.recentRecord(core.sys(tenantId), { taskType, repo });
 	return {
 		task,
 		diffs: diff ? [{ repo, text: diff.text }] : [],
 		commands,
-		history: { accepted: count(["accepted_as_is", "accepted_after_changes", "auto_accepted"]), rejected: count(["rejected"]), escaped: count(["escaped"]) },
+		history: { accepted: count(["accepted_as_is", "accepted_after_changes", "auto_accepted"]), rejected: count(["rejected"]), escaped: count(["escaped"]), ...(recent.concluded > 0 ? { recent } : {}) },
 		knownExtensions: db.all<{ ext: string }>("SELECT ext FROM tna_orch_extensions WHERE tenant_id=? AND repo=?", tenantId, repo).map((r) => r.ext),
 		criteriaCommandFiles: criteriaCommandFiles((task.contract?.criteria ?? []).flatMap((c) => c.command ?? [])),
 	};

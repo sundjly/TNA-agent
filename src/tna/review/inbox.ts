@@ -11,8 +11,14 @@ export interface InboxNotice {
 	to?: string;
 }
 
+/** 别处来的条目（交付、追回、发布、会话报告、校准……）：不带分数，由这里按同一个算式算 */
+export type InboxDraft = Omit<InboxItem, "score">;
+
 export interface InboxInput {
 	tasks: Task[];
+	extras?: readonly InboxDraft[];
+	/** 不占打断额度的条目（校准用的埋点）：额度用完时照样进摘要，免得一眼认出来 */
+	free?: (item: InboxDraft) => boolean;
 	/** 正在等该任务的下游任务数（含传递） */
 	blocking: (taskId: string) => number;
 	/** 有没有人在等，连看不见的项目也算：决定急不急，不显示是谁、多少。缺省看 blocking */
@@ -20,7 +26,6 @@ export interface InboxInput {
 	/** 这件事牵着的需求点：它所属的需求，加上在等它的别的需求。没给或 0 = 不属于任何定了规模的需求 */
 	points?: (taskId: string) => number;
 	actor: string;
-	now: number;
 	/** 每人每日打断上限 */
 	interruptLimit: number;
 	interruptsToday: number;
@@ -33,6 +38,14 @@ const WEIGHT: Record<RiskLevel, number> = { R0: 1, R1: 2, R2: 4, R3: 8 };
 const TERMINAL = new Set<Task["state"]>(["accepted", "cancelled"]);
 /** 尚未评估风险时各类条目的取值 */
 const UNKNOWN: Record<InboxItem["category"], RiskLevel> = { decision: "R1", review: "R3", exception: "R2", notice: "R1" };
+
+const levelOf = (item: Pick<InboxItem, "risk" | "category">): RiskLevel => item.risk ?? UNKNOWN[item.category];
+
+/**
+ * 分数 = 风险 × 阻塞成本。阻塞成本按北极星的分子算：停着的需求点，加上干等着的任务数；没定规模的当 1 点。
+ * 等了多久不进来，只在同分时排先后：乘进去会让放了几天的小事越过刚来的 R3。
+ */
+export const scoreOf = (item: Pick<InboxItem, "risk" | "category" | "points" | "blocking">): number => WEIGHT[levelOf(item)] * (Math.max(1, item.points ?? 0) + item.blocking);
 
 /**
  * 一件事牵着多少需求点：传进来的是它自己和在等它的任务，各自往上找到所属的需求，同一个需求只算一次。
@@ -59,30 +72,22 @@ export function pointsAtStake(tasks: readonly Task[], find: (id: string) => Task
 const responsible = (t: Task, actor: string): boolean => t.ownership.delegator === actor || t.ownership.reviewers.includes(actor);
 
 export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: InboxItem[] } {
-	const { actor, now } = input;
+	const { actor } = input;
 	const byId = new Map(input.tasks.map((t) => [t.id, t]));
 	const all: InboxItem[] = [];
 
-	/** 只是免打扰扣不住，每天的打断上限照样管 */
-	const capped = new Set<string>();
+	const add = (item: InboxDraft) => all.push({ ...item, score: scoreOf(item) });
 	const push = (task: Task, category: InboxItem["category"], id: string, ask: string, since: number, decision?: InboxItem["decision"]) => {
 		const blocking = input.blocking(task.id);
 		const points = input.points?.(task.id) ?? 0;
 		const level = task.risk?.level;
 		const waited = input.waited?.(task.id) ?? blocking > 0;
-		const days = Math.max(0, now - since) / 86_400_000;
-		if (waited && blocking === 0 && category !== "decision" && level !== "R3") capped.add(id);
-		const item: InboxItem = {
+		add({
 			id, category, taskId: task.id, title: task.title, project: task.project, blocking, ask, since,
-			// 阻塞成本按北极星的分子算：停着的需求点，加上干等着的任务数。没定规模的当 1 点，和以前一样
-			score: WEIGHT[level ?? UNKNOWN[category]] * (Math.max(1, points) + blocking) * (1 + days),
-			// 等的人在看不见的项目里：条目上没有数字可依，直接不让它进摘要
+			// 等的人在看不见的项目里：条目上没有数字可依，直接不让免打扰扣下它
 			digestible: level !== "R3" && !(waited && (category === "decision" || blocking === 0)),
-		};
-		if (level) item.risk = level;
-		if (points > 0) item.points = points;
-		if (decision) item.decision = decision;
-		all.push(item);
+			...(level ? { risk: level } : {}), ...(points > 0 ? { points } : {}), ...(decision ? { decision } : {}),
+		});
 	};
 
 	for (const task of input.tasks) {
@@ -121,15 +126,23 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 		push(task, "notice", `notice:${n.id}`, n.ask, n.since);
 	}
 
+	for (const e of input.extras ?? []) {
+		// 通知、会话报告、归属反问没有谁在等：阻塞成本就是它自己
+		const stakes = e.category !== "notice" && !e.session && !e.routes;
+		const points = stakes ? input.points?.(e.taskId) ?? 0 : 0;
+		add({ ...e, ...(stakes ? { blocking: input.blocking(e.taskId) } : {}), ...(points > 0 ? { points } : {}) });
+	}
+
 	all.sort((a, b) => b.score - a.score || a.since - b.since || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-	// 不可并入摘要的条目照常打断，但同样占用当日额度
-	let slots = input.interruptLimit - input.interruptsToday - all.filter((i) => !i.digestible && !capped.has(i.id)).length;
+	// 到了每天的上限只有 R3 还打断；它们照常占额度，其余按分数分剩下的
+	let slots = input.interruptLimit - input.interruptsToday - all.filter((i) => levelOf(i) === "R3").length;
 	const items: InboxItem[] = [];
 	const digest: InboxItem[] = [];
 	for (const item of all) {
-		if ((!item.digestible && !capped.has(item.id)) || (!input.hold?.(item) && slots-- > 0)) items.push(item);
-		else digest.push(item);
+		const interrupts = levelOf(item) === "R3" || (!input.hold?.(item) && slots > 0);
+		if (interrupts && levelOf(item) !== "R3" && !input.free?.(item)) slots--;
+		(interrupts ? items : digest).push(item);
 	}
 	return { items, digest };
 }

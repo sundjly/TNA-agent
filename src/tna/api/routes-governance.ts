@@ -14,6 +14,36 @@ import type { View } from "./views.ts";
 
 const ACTIVE: ReadonlySet<TaskState> = new Set<TaskState>(["ready", "running", "waiting", "verifying", "changes_requested"]);
 const CLOSED: ReadonlySet<TaskState> = new Set<TaskState>(["accepted", "cancelled"]);
+const SPOT_DAYS = 30;
+const TOP_BUDGETS = 8;
+
+/** 近 30 天自动验收了几件、抽检结果怎样；每件任务只算一次，抽检失败过就算没通过 */
+function spotChecks(app: TnaAppPort, ctx: Ctx, tasks: readonly Task[], since: number) {
+	const byId = new Map(tasks.map((t) => [t.id, t]));
+	const rows = app.autonomy.spotChecks(ctx, since).filter((r) => byId.has(r.taskId));
+	const ids = (outcome: string) => new Set(rows.filter((r) => r.outcome === outcome).map((r) => r.taskId));
+	const failed = ids("spot_check_fail");
+	return {
+		days: SPOT_DAYS, autoAccepted: ids("auto_accepted").size, passed: [...ids("spot_check_pass")].filter((id) => !failed.has(id)).length, failed: failed.size,
+		failures: [...failed].slice(0, TOP_BUDGETS).map((id) => byId.get(id)!),
+	};
+}
+
+/** 进行中的任务用掉了额度的几成。停在哪按各自的额度算，所以分解过的需求看子任务，不看它自己 */
+function budgetUse(tasks: readonly Task[]) {
+	const open = tasks.filter((t) => t.contract !== undefined && t.contractConfirmed && !CLOSED.has(t.state) && t.relations.children.length === 0);
+	const share = (used: number, limit: number) => (limit > 0 ? used / limit : 0);
+	const rows = open.map((t) => {
+		const { budget } = t.contract!;
+		const cost = share(t.usage.costUsd, budget.costUsd);
+		const time = share(t.usage.activeMs / 60_000, budget.timeMin);
+		return { task: t, share: Math.max(cost, time), by: cost >= time ? "cost" as const : "time" as const };
+	});
+	return {
+		usedUsd: open.reduce((n, t) => n + t.usage.costUsd, 0), limitUsd: open.reduce((n, t) => n + t.contract!.budget.costUsd, 0),
+		tasks: rows.filter((r) => r.share > 0).sort((a, b) => b.share - a.share || (a.task.id < b.task.id ? -1 : 1)).slice(0, TOP_BUDGETS),
+	};
+}
 
 export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig[], stream: StreamHub, now: () => number, deps: MetricsDeps): Route[] {
 	const projectsOf = (ctx: Ctx) => tenants.find((t) => t.id === ctx.tenantId)?.projects ?? [];
@@ -51,7 +81,11 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 	const routes: Route[] = [
 		route("GET", "/grants", {}, (r) => {
 			requireGovernor(r.ctx);
-			return { grants: app.autonomy.listGrants(r.ctx).filter((g) => governs(r.ctx, g.repo)) };
+			return {
+				grants: app.autonomy.listGrants(r.ctx).filter((g) => governs(r.ctx, g.repo)),
+				// 自动验收开着、定期校准却被关掉的项目：授权页要醒目写出来
+				uncalibrated: (app.learning?.calibration.unguarded(r.ctx) ?? []).filter((p) => app.isAdmin(r.ctx) || app.isProjectOwner(r.ctx, p.id)),
+			};
 		}),
 		route("POST", "/grants", { body: obj({ taskType: str(64), repo: ID, level: oneOf(AUTONOMY), sampleRate: num(0, 1) }) }, (r) => {
 			requireGovernor(r.ctx);
@@ -97,6 +131,8 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 				if (t.updatedAt < midnight || t.usage.costUsd === 0) continue;
 				for (const e of app.store.events(r.ctx, t.id)) if (e.at >= midnight && e.body.type === "usage.recorded") todayUsd += e.body.usage.costUsd;
 			}
+			const checks = spotChecks(app, r.ctx, tasks, now() - SPOT_DAYS * 86_400_000);
+			const budget = budgetUse(tasks);
 			return {
 				byState,
 				active: tasks.filter((t) => ACTIVE.has(t.state)).length,
@@ -109,6 +145,8 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 					return reason === undefined ? [] : [{ task: r.view.summary(t), reason: r.view.scrubFor(t, reason) }];
 				}),
 				spend: { todayUsd, totalUsd: tasks.reduce((sum, t) => sum + t.usage.costUsd, 0) },
+				spotChecks: { ...checks, failures: checks.failures.map((t) => r.view.summary(t)) },
+				budget: { ...budget, tasks: budget.tasks.map((b) => ({ ...b, task: r.view.summary(b.task) })) },
 			};
 		}),
 		route("GET", "/metrics", { query: { project: opt(ID), from: opt(intText(0, Number.MAX_SAFE_INTEGER)), to: opt(intText(0, Number.MAX_SAFE_INTEGER)) } }, (r) => {

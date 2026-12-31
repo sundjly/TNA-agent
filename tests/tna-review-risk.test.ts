@@ -33,6 +33,18 @@ test("基线为 R0，且标注集上 R3 召回 100%", () => {
 
 const proven = (path: string, over: object = {}) => ({ repo: "app", checks: [], dropped: [], idle: [], unreached: [], tried: 2, caught: 2, missed: [], left: 0, held: [], live: true, proof: [{ path, blind: [] }], ...over });
 
+test("新颖：最近 20 次接受不到九成，或期内出过逃逸缺陷、抽检失败，就不是 R0；历史够久远也不抵", () => {
+	const at = (recent: { concluded: number; accepted: number; bad: number }) => change((i) => { i.history = { accepted: 500, rejected: 3, escaped: 0, recent }; });
+	assert.equal(at({ concluded: 20, accepted: 18, bad: 0 }).level, "R0", "正好九成");
+	const low = at({ concluded: 20, accepted: 17, bad: 0 });
+	assert.equal(low.level, "R1");
+	assert.match(low.novelty.join("\n"), /同类任务最近 20 次只接受了 17 次/);
+	const bad = at({ concluded: 20, accepted: 20, bad: 1 });
+	assert.equal(bad.level, "R1");
+	assert.match(bad.novelty.join("\n"), /逃逸缺陷或抽检失败/);
+	assert.equal(change((i) => { i.history = { accepted: 100, rejected: 0, escaped: 9 }; }).level, "R1", "没有最近记录就按累计数");
+});
+
 test("R0 要有正面证据：没跑反证、试了 0 处、没改到这个文件的反证都不算", () => {
 	const at = (mutate: (i: RiskInput) => void) => change((i) => { delete i.counter; mutate(i); });
 	assert.equal(at((i) => { i.counter = proven("src/a.ts"); }).level, "R0");

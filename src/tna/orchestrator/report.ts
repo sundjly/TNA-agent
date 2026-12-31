@@ -15,6 +15,7 @@ export interface AgentReport {
 	uncertainties?: string[];
 	cited?: { cite: string; step?: string }[];
 	learned?: { content: string; subject?: string }[];
+	/** status=decision 时必有；status=blocked 时是「怎么解开」的可选方案 */
 	decision?: { question: string; options: ReportOption[]; recommended: number };
 	/** status=blocked 时：在等外部的事，不用打扰人 */
 	wait?: { at: number } | { task: string } | { pr: { repo: string; number: number; event: "merged" | "checks" } };
@@ -23,7 +24,8 @@ export interface AgentReport {
 /** file 是工作区内的相对路径，此时还没读过，只校验了写法 */
 export interface ReportOption { label: string; consequence: string; preview?: { markdown: string } | { file: string } }
 
-export type ReportResult = { ok: true; report: AgentReport } | { ok: false; reason: string };
+/** stuck：agent 停下来要人定，只是给不出像样的选项。重写几次仍这样，照样要转给人，不能当成做完了 */
+export type ReportResult = { ok: true; report: AgentReport } | { ok: false; reason: string; stuck?: string };
 
 export const REPORT_MAX_CHARS = 64 * 1024;
 const MAX_OPTIONS = 6;
@@ -87,7 +89,42 @@ function trailingFence(text: string): { ok: true; body: string } | { ok: false; 
 	return { ok: true, body: lines.slice(open + 1, close).join("\n") };
 }
 
-function parseDecision(value: unknown): NonNullable<AgentReport["decision"]> | string {
+const NOUN = /(?:的|方案|选项|办法|做法|意见|想法|建议|情况|方式|要求|内容)*/.source;
+const JOINER = /(?: ?(?:或者|或|or|and)? ?(?=.))?/.source;
+/** 占位的说法。整句由它们拼成才算，「其他模块也一起改」这种说得清的不算 */
+const PLACEHOLDER = new RegExp(`^(?:(?:${[
+	/其他|其它|别的|另外|自定义/,
+	/(?:请|你|您|或|并)*(?:自行|另行|具体|详细|直接|手动|在备注里|在备注中)*(?:说明|补充|填写|描述|指定|输入|注明|告知|告诉我)(?:一下|你|您)*/,
+].map((r) => r.source).join("|")})${NOUN}|${[
+	/(?:待|有待)(?:定|确认|讨论|商议|商量|补充|决定)|暂定|再说|再议|再定|(?:以后|之后|回头|到时候?)(?:再说|再定|再议|决定)/,
+	/(?:看|视|根据)(?:具体|实际)?情况(?:而定|再定|决定|再说|定)?|(?:由|听|看)?(?:你|您)(?:来|们)*(?:决定|定|选|看着办|说了算|的)/,
+	/都(?:可以|行|好)|随便|随意|均可|皆可|不确定|不知道|不清楚|不好说|没想好|(?:以上)?(?:都|皆|均)不(?:是|选|合适)|以上皆非/,
+	/others?(?: (?:options?|approach(?:es)?|choices?|ideas?|solutions?))?|something else|anything else|none of (?:the above|these|them)|custom(?: (?:option|approach|answer))?/,
+	/(?:please |or |and |let me know |tell me )*(?:specify|explain|describe|clarify|elaborate|advise|fill in)(?: (?:below|here|it|your own|in (?:the )?(?:note|notes|comment|comments)))?/,
+	/t ?b ?[da]|n a|to be (?:determined|decided|discussed|confirmed|defined)|(?:it )?depends(?: on (?:the )?(?:situation|context|case|circumstances))?|case by case/,
+	/(?:it s )?(?:up to you|your call)|you (?:decide|choose|pick)|let me know|(?:i m |i am )?(?:not sure|unsure)|unknown|i don t know|undecided|decide later|later/,
+	/whatever(?: you (?:want|prefer|like))?|either(?: (?:one|is fine|works))?|any(?: of them)?/,
+].map((r) => r.source).join("|")})${JOINER}`, "u");
+/** 没说后果的后果 */
+const NO_CONSEQUENCE = /^(?:无|没有|没|暂无|同上|略|n a|none|nothing|same(?: as above)?)$/u;
+
+/** 只剩字母数字，中文之间不留空格，英文词之间留一个 */
+const plain = (text: string): string => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/(?<=\p{Script=Han}) | (?=\p{Script=Han})/gu, "").trim();
+
+/** 整句都是占位的说法：选了它等于什么都没定 */
+export function isPlaceholder(text: string): boolean {
+	let rest = plain(text);
+	for (const whole = rest; rest; ) {
+		const hit = PLACEHOLDER.exec(rest)?.[0];
+		// 英文词要整个对上，「otherwise」不是「other」
+		if (!hit || (/[a-z0-9]$/.test(hit) && /^[a-z0-9]/.test(rest.slice(hit.length)))) return false;
+		rest = rest.slice(hit.length).trim();
+		if (rest === whole) return false;
+	}
+	return plain(text) !== "";
+}
+
+function parseDecision(value: unknown): NonNullable<AgentReport["decision"]> | string | { empty: string } {
 	const d = asObject(value);
 	if (!d) return "决策必须是对象";
 	const question = cleanText(own(d, "question"), 500);
@@ -101,6 +138,8 @@ function parseDecision(value: unknown): NonNullable<AgentReport["decision"]> | s
 		const label = o && cleanText(own(o, "label"), 200);
 		const consequence = o && cleanText(own(o, "consequence"), 500);
 		if (!label || !consequence) return "每个选项都要有 label 与 consequence";
+		if (isPlaceholder(label)) return { empty: `选项「${label.slice(0, 60)}」是占位，人选了它你也不知道该做什么。每个选项都要写成选中就能照着做的具体方案；想不出第三个就只给两个` };
+		if (isPlaceholder(consequence) || NO_CONSEQUENCE.test(plain(consequence))) return { empty: `选项「${label.slice(0, 60)}」没有写清后果：选了它会怎样、要付出什么` };
 		const preview = parsePreview(own(o!, "preview"));
 		options.push({ label, consequence, ...(preview ? { preview } : {}) });
 	}
@@ -195,8 +234,9 @@ export function parseReport(finalText: string): ReportResult {
 		const rawDecision = own(o, "decision");
 		if (status === "decision" || (rawDecision !== undefined && rawDecision !== null)) {
 			const decision = parseDecision(rawDecision);
-			if (typeof decision === "string") return { ok: false, reason: decision };
-			if (status === "decision") report.decision = decision;
+			if (typeof decision === "string") return { ok: false, reason: decision, ...(status === "blocked" ? { stuck: summary } : {}) };
+			if ("empty" in decision) return { ok: false, reason: decision.empty, ...(status === "done" ? {} : { stuck: summary }) };
+			if (status !== "done") report.decision = decision;
 		}
 		return { ok: true, report };
 	} catch {

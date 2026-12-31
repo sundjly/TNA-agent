@@ -299,6 +299,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 
 		await go(page, "#/cockpit");
 		assert.match(await page.locator("table").innerText(), /暂无数据/);
+		assert.match(await page.locator(".notice.warn").innerText(), /账户体系 开着自动验收，但定期校准被关掉了/, "授权页要醒目写明");
 		assert.match(await page.locator('[data-id="pr-1"] .payload').innerText(), /npm run test:flags -- --strict/);
 		await page.locator('[data-id="pr-1"]').getByRole("button", { name: "确认生效" }).click();
 		await until(() => fx.db.proposals[0].status === "confirmed", "提议确认");
@@ -307,6 +308,39 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.getByRole("button", { name: "确定回滚" }).click();
 		await until(() => fx.db.grants[0].status === "revoked", "回滚");
 
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("审阅页先后：结论、契约、变更、风险与未验证、自陈、操作；未验证项数在第一屏，和对勾一样大", async () => {
+		const s = await open({ hash: "#/review/t-auth", viewport: { width: 390, height: 844 } });
+		const { page, fx } = s;
+		await page.locator('[data-block="notes"]').waitFor();
+		const seen: { name: string; top: number; fixed: boolean }[] = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("#view .verdict, #view [data-block], #view .action-bar")].map((el) => ({ name: el.dataset.block ?? el.classList[0]!, top: el.getBoundingClientRect().top, fixed: el.classList.contains("action-bar") })));
+		assert.deepEqual(seen.map((b) => b.name), ["verdict", "criteria", "changes", "risk", "unverified", "verifier", "notes", "action-bar"]);
+		const flow = seen.filter((b) => !b.fixed).map((b) => b.top);
+		assert.deepEqual(flow, [...flow].sort((a, b) => a - b), "窄屏看到的先后和文档一致");
+		const chips = await page.locator(".verdict .fact").evaluateAll((els: HTMLElement[]) => els.map((el) => {
+			const { fontSize, fontWeight } = getComputedStyle(el);
+			const box = el.getBoundingClientRect();
+			return { text: el.textContent, size: `${fontSize}/${fontWeight}/${Math.round(box.height)}`, bottom: box.bottom, ok: el.classList.contains("fact-ok") };
+		}));
+		const gap = chips.find((c: any) => /2 项未验证/.test(c.text))!;
+		assert.ok(gap.bottom < 844 / 2, "不用滚动就看得到");
+		assert.equal(gap.size, chips.find((c: any) => c.ok)!.size);
+		// 已经不等人审了，也要看得见还有几项没验证过
+		fx.touch("t-auth", (t: any) => { t.state = "running"; t.ball = "agent"; });
+		await page.locator(".verdict .fact").first().waitFor();
+		await until(async () => (await page.locator(".verdict .fact").allInnerTexts()).join().endsWith("2 项未验证"), "只剩未验证项数");
+		await s.close();
+	});
+
+	test("到了打断上限：只有 R3 留在上面，其余进摘要并写明有几件在等", async () => {
+		const s = await open();
+		const { page, fx } = s;
+		fx.db.interruptsToday = 8;
+		await s.reload();
+		assert.match(await page.locator("details.digest summary").innerText(), /有 8 件在等你\s*其中 1 件有别的任务在等/);
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});
@@ -619,6 +653,8 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.match(text, /3\/3 已完成/);
 		assert.match(text, /指标/);
 		assert.doesNotMatch(text, /自主授权|待确认的提议|读取失败/);
+		assert.match(text, /近 30 天自动验收 6 件，抽检 2 件：1 件通过，1 件没通过/);
+		assert.match(text, /预算消耗[\s\S]*(?:费用|时间)用掉 \d+%/);
 		await page.getByRole("button", { name: "多个站点登录页接入新验证码组件" }).click();
 		await page.locator('#view[data-view="task"] h2', { hasText: "子任务" }).waitFor();
 		assert.match(await page.locator("#view").innerText(), /3\/3 已完成/);

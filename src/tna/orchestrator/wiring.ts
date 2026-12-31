@@ -1,11 +1,11 @@
 /** 用模型客户端装配起草、归属与独立验证，服务端与演示共用。 */
-import { judgeConflicts, routeAttribution } from "./attribution.ts";
+import { findSameTheme, judgeConflicts, routeAttribution } from "./attribution.ts";
 import { draftContract } from "./drafter.ts";
 import { TnaApp } from "./app.ts";
 import { ModelError } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import type { Usage } from "../types.ts";
-import type { DraftFn, Meter, RouteFn, JudgeFn, TnaAppOptions, ReviewIrreversibleFn, TriageAgent, VerifyFn } from "./settings.ts";
+import type { DraftFn, Meter, RouteFn, JudgeFn, ThemeFn, TnaAppOptions, ReviewIrreversibleFn, TriageAgent, VerifyFn } from "./settings.ts";
 import { activeSpan } from "../trace/store.ts";
 import { reviewIrreversible } from "./irreversible.ts";
 import { judgeStep } from "./triage.ts";
@@ -24,7 +24,7 @@ export interface TnaModels {
 	verifier?: { same?: ModelClient; different?: ModelClient | readonly ModelClient[] };
 }
 
-export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" | "verify" | "judge" | "triage" | "reviewIrreversible"> {
+export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" | "verify" | "judge" | "sameTheme" | "triage" | "reviewIrreversible"> {
 	models?: TnaModels;
 	attribution?: { threshold: number; margin: number };
 }
@@ -94,10 +94,11 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 
 	const calibrateSameModel = Boolean(models.verifier?.same) && [models.verifier?.different ?? []].flat().length > 0;
 	const judge: JudgeFn | undefined = models.attribution && ((request, meter) => judgeConflicts({ ...request, ...timeout, model: metered(models.attribution, meter)! }));
+	const sameTheme: ThemeFn | undefined = models.attribution && ((request, meter) => findSameTheme({ ...request, ...timeout, model: metered(models.attribution, meter)! }));
 	const { triage: filter } = models;
 	const triage = filter && { id: filter.id, timeoutMs: TRIAGE_MS, judge: ((question, meter, signal) => judgeStep(question, metered(filter, meter)!, TRIAGE_MS, signal)) satisfies TriageAgent["judge"] };
 	const second: ReviewIrreversibleFn | undefined = models.irreversible && (({ goal, ...request }, meter) => reviewIrreversible({
 		...request, language: /\p{Script=Han}/u.test(goal) ? "zh" : "en", now: options.db.clock.now(), timeoutMs: options.modelTimeoutMs ?? 120_000,
 	}, metered(models.irreversible, meter)!));
-	return new TnaApp({ ...rest, draft, route, verify: check, ...(calibrateSameModel ? { calibrateSameModel } : {}), ...(judge ? { judge } : {}), ...(triage ? { triage } : {}), ...(second ? { reviewIrreversible: second } : {}) });
+	return new TnaApp({ ...rest, draft, route, verify: check, ...(calibrateSameModel ? { calibrateSameModel } : {}), ...(judge ? { judge } : {}), ...(sameTheme ? { sameTheme } : {}), ...(triage ? { triage } : {}), ...(second ? { reviewIrreversible: second } : {}) });
 }
