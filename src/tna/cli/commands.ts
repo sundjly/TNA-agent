@@ -73,7 +73,7 @@ const GROUPS: Row[] = [
 	["release check <id> <repo>", "POST /tasks/:id/release/check", "发布前检查", "Run the pre-release checks"],
 	["release confirm <id> <repo>", "POST /tasks/:id/release/confirm", "确认发布", "Confirm a release"],
 	["release abandon <id> <repo> <reason...>", "POST /tasks/:id/release/abandon", "放弃发布", "Give up on a release"],
-	["release record <id> <note...>", "POST /tasks/:id/release/record", "没接发布的，登记这个需求已经上线：--at 给上线时间，不写就是现在", "Not wired up to releases? Record that this requirement went live; --at sets when, default now"],
+	["release record <id> <note...>", "POST /tasks/:id/release/record", "没接发布的，登记这个需求已经上线：--at 给上线时间，不写就是现在；有 PR 关掉了没合并的，核对过再加 --ack-closed", "Not wired up to releases? Record that this requirement went live; --at sets when, default now. If a PR was closed without merging, check first, then add --ack-closed"],
 	["release resolve <id> <repo> <note...>", "POST /tasks/:id/release/resolve", "人工核实后登记结果：--released 或 --no-released", "Record what actually happened: --released or --no-released"],
 	["preview status <id>", "GET /tasks/:id/preview", "活预览的状态与地址", "Live preview status and address"],
 	["preview start <id>", "POST /tasks/:id/preview", "把送审的那一版跑起来", "Run the version under review"],

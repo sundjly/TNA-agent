@@ -77,7 +77,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
 | `GET /tasks?project=&state=a,b&parent=&kind=&limit=&before=` | — | `{ tasks: TaskSummary[], next?: string }` |
-| `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, draftHash?: string, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[] }`（`rollup`：有子任务时，父子合计；`draftHash`：当前契约草案的标识） |
+| `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, draftHash?: string, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[], unreleased?: { repo, why }[] }`（`unreleased`：已验收、还没见到上线时，还差哪个仓库；`why` 是 `pending` 代码没合到位、`closed` PR 关掉了没合并、`releasing` 发布没走完、`abandoned` 交付或发布被放弃、`unset` 没配发布也没写明合并即上线；`rollup`：有子任务时，父子合计；`draftHash`：当前契约草案的标识） |
 | `GET /tasks/:id?at=` | 事件序号，或带时区的 ISO 时间 | `{ task, history: { seq, time, version, readOnly: true } }`：按事件重放出当时的任务；只读，权限同现查；那时任务还不存在返回 404。命令行 `tna show <id> --at <…>` |
 | `GET /tasks/:id/events?from=` | — | `{ events: TaskEvent[] }` |
 | `GET /tasks/:id/brief` | — | `{ brief: TaskBrief, markdown: string }`：`nextStep` 写明谁做什么；含不确定、取舍、按意图的改动、验证与风险、成果位置、返工原因；`context` 是最近一次运行装了全文、只列标题、agent 自己读的条数；`markdown` 约一页 |
@@ -254,7 +254,8 @@ Metrics = {
   // 按项目与规模档分别报告，不跨项目平均。size=null 是该项目全部规模
   groups: Record<"voah"|"cycle_ms"|"escaped_rate", { project, size: "S"|"M"|"L"|null, value, numerator, denominator,
            baseline: { version, value, samples, tenantSamples, sufficient } | null,   // 没有锁定的基线时为 null，界面显示「未校准」
-           multiple: number | null, pending?: string }[]>,   // pending：为什么不给倍数（样本不够、系统外时间没登记齐、周期是代理值……）；escaped_rate 只算需求
+           multiple: number | null, pending?: string, outsideHours?: number }[]>,   // outsideHours：只有 voah 有，计入分母的系统外小时，要和倍数一起显示
+                                                          // pending：为什么不给倍数（样本不够、系统外时间没登记齐、周期是代理值……）；escaped_rate 只算需求
   generatedAt: number,
 }
 ```
@@ -303,11 +304,11 @@ Connection = {
 | `POST /tasks/:id/release/confirm` | `{ repo, attempt, commit, confirmed }` | `{ task, confirmed, required: 2 }` |
 | `POST /tasks/:id/release/resolve` | `{ repo, released: boolean, note }` | `{ task }`；只用于 `status: "unknown"` |
 | `POST /tasks/:id/release/abandon` | `{ repo, reason }` | `{ task }` |
-| `POST /tasks/:id/release/record` | `{ note, at? }` | `{ task }`；没接发布的，由人登记已经上线。`at` 是带时区的 ISO 时间，缺省现在 |
+| `POST /tasks/:id/release/record` | `{ note, at?, ackClosed? }` | `{ task }`；没接发布的，由人登记已经上线。`at` 是带时区的 ISO 时间，缺省现在。`ackClosed: true`：登记的人确认过，关掉了没合并的 PR，改动是从别的途径上线的 |
 
 - 确认的是看到的那一次检查：`attempt`、`commit` 与当前不符，或 `confirmed`（页面上已有的确认次数，0 或 1）已经变了，返回 409。前端必须把两次确认做成两个明确动作。
 - 第二次确认后立即在后台执行配置里的命令；请求不能指定或改动命令。
-- 手工登记只限已验收的顶层任务，只有委派人或项目负责人本人能做，访问令牌不行（403）；时间不早于验收、不早于最后一次合并或交付、不晚于现在（400）；还有 PR 没合并、交付没推完、有发布审批在走，或想把已登记的时间往前改，返回 409。14 天观察期从登记那一刻起算。
+- 手工登记只限已验收的顶层任务，只有委派人或项目负责人本人能做，访问令牌不行（403）；时间不早于验收、不早于最后一次合并、交付或发布、不晚于现在（400）；还有 PR 开着、有 PR 关掉了没合并又没带 `ackClosed`、交付没推完、有发布审批在走，或想把已登记的时间往前改，返回 409。14 天观察期从登记那一刻起算。
 - 收件箱条目带 `InboxItem.release?: { repo, status }`：等确认的是 `decision`，检查没过、失败与查不清的是 `exception`。
 
 ## 9. 事件流

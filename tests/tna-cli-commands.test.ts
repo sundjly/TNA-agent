@@ -228,6 +228,11 @@ describe("对着真的服务", () => {
 		assert.equal(JSON.parse(json.out).items.find((i: { id: string }) => i.id === "voah").value, null);
 	});
 
+	test("度量：给了倍数就在旁边写系统外时间合计", () => {
+		const row = { project: "alpha", size: null, value: 1, numerator: 5, denominator: 5, baseline: null, multiple: 12, outsideHours: 0.54 };
+		assert.match(VIEWS.metrics!({ items: [], groups: { voah: [row] } } as never), /12\.0×，系统外时间合计 0\.5 小时/);
+	});
+
 	test("记一条、删一条记忆：回一句话，删成了不说「没有」", async () => {
 		const added = await run("alice", ["memory", "add", "project:alpha", "金额用整数分", "--layer", "project"]);
 		assert.equal(added.code, 0, added.err);

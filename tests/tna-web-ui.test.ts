@@ -896,6 +896,31 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("还差哪个仓库没上线写在任务页；有 PR 关掉了没合并的，勾选确认才能登记，记进时间线", async () => {
+		const s = await open({ hash: "#/task/t-auto" });
+		const { page, fx } = s;
+		const auto = fx.db.tasks.get("t-auto");
+		auto.pullRequests = [{ repo: "web-help", number: 7, url: "https://github.example/acme/web-help/pull/7", state: "closed", head: "33" }];
+		fx.db.unreleased.set("t-auto", [{ repo: "web-help", why: "closed" }, { repo: "web-shop", why: "unset" }]);
+		await page.reload();
+		const facts = page.locator(".facts-col");
+		await facts.getByText("还差 web-help：PR 关掉了，没有合并").waitFor();
+		await facts.getByText("还差 web-shop：没配发布，也没写明合并即上线").waitFor();
+		await facts.locator("summary", { hasText: "登记上线" }).click();
+		await facts.getByText("PR #7（web-help）关掉了，没有合并。").waitFor();
+		await facts.getByLabel("怎么知道上线了").fill("手工拷过去的");
+		await facts.getByRole("button", { name: "登记" }).click();
+		await page.getByText("先勾选确认").waitFor();
+		assert.equal(auto.releasedAt, undefined);
+		await facts.getByLabel("我核对过，改动是从别的途径上线的").check();
+		await facts.getByRole("button", { name: "登记" }).click();
+		await facts.getByText("已上线").waitFor();
+		await page.locator("#view", { hasText: "确认过 PR #7 关掉了没有合并" }).waitFor();
+		assert.equal(await facts.getByText("还差").count(), 0);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("集成页：连接状态、错误与没同步成的任务；负责人能立即重试", async () => {
 		const s = await open({ hash: "#/integrations" });
 		const { page, fx } = s;

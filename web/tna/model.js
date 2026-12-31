@@ -501,7 +501,7 @@ const EVENTS = {
 	"release.checked": (b) => (b.ok ? tr`发布前检查通过` : tr`发布前检查没有通过：${b.detail}`),
 	"release.confirmed": () => tr`批准发布，完成一次确认`,
 	"release.finished": (b) => (b.outcome === "released" ? tr`发布成功` : b.outcome === "failed" ? tr`发布失败：${b.detail}` : b.outcome === "unknown" ? tr`不确定有没有发布成功：${b.detail}` : tr`放弃发布：${b.detail}`),
-	"release.recorded": (b) => (b.note ? tr`登记 ${b.repo} 已上线：${b.note}` : tr`${b.repo} 已上线`),
+	"release.recorded": (b) => (!b.note ? tr`${b.repo} 已上线` : b.closedPulls ? tr`登记 ${b.repo} 已上线：${b.note}（确认过 PR ${b.closedPulls.map((p) => `#${p.number}`).join(tr`、`)} 关掉了没有合并）` : tr`登记 ${b.repo} 已上线：${b.note}`),
 	"dependency.resubmitted": (b) => tr`依赖的「${b.title}」已重新提交，现有结果基于旧版`,
 };
 const ACTOR = labels({ human: "", agent: "Agent", verifier: "验证器", system: "系统", policy: "策略" });

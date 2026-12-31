@@ -9,7 +9,7 @@ import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
-import type { Actor, Ctx, DecisionRequest, Task, TaskEventBody, Usage, MemoryEntry } from "../types.ts";
+import type { Actor, Ctx, DecisionRequest, Task, TaskEventBody, Usage, MemoryEntry, Unreleased } from "../types.ts";
 import { looksLikeRunnerAgent } from "../agents/runner-types.ts";
 import type { CounterInfo } from "../evidence/counter.ts";
 import { COMMAND_FATE, COMMAND_OUTCOME } from "./command-log.ts";
@@ -305,6 +305,8 @@ export class Core {
 	/** 推到本机仓库之后的下一站（代码托管）。这个仓库没配就返回空；送的过程抛错按卡住的交付处理 */
 	publisher: (tenantId: string, repo: string) => ((task: Task, commit: string, submission: number, upstream: Task | undefined) => Promise<void>) | undefined = () => undefined;
 	/** 集成模块往收件箱里放的条目 */
+	/** 接了代码托管与发布的才知道；没接就没有自动的上线信号可等 */
+	unreleased: ((task: Task) => Unreleased[]) | undefined;
 	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxDraft[]) | undefined;
 	/** 验证阶段各路模型调用见过的最贵一次，预留余额用 */
 	readonly prices: Prices = new Map();

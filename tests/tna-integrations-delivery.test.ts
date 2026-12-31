@@ -507,6 +507,76 @@ describe("GitHub 交付与发布", () => {
 		assert.equal(h.task(root).releasedHow, "manual");
 	});
 
+	const missing = (id: string) => h.app.unreleased(alice, id).map((u) => `${u.repo}:${u.why}`);
+
+	test("几个仓库里只有一个配了发布：它发布成功不算需求上线，写明还差哪个；人登记，或另一个也见到上线才算", async () => {
+		await boot({ github: false });
+		config.repos.find((r) => r.repo === "a")!.release = release();
+		const root = await split();
+		assert.deepEqual(missing(root), [], "没验收的不列");
+		h.accept(root);
+		await h.idle();
+		const [a, b] = h.task(root).relations.children as [string, string];
+		assert.deepEqual(missing(root), ["a:releasing", "b:unset"]);
+		assert.throws(() => h.app.recordRelease(alice, root, { note: "x" }), /请在发布那里处理/);
+		const at = h.clock.at += MIN;
+		const go = () => integrations.confirmRelease(alice, root, (({ repo, attempt, commit, confirmations }) => ({ repo, attempt, commit: commit!, confirmed: confirmations.length }))(h.task(root).releases![0]!));
+		go();
+		go();
+		await h.idle();
+		assert.equal(h.task(root).releases![0]!.status, "released");
+		assert.deepEqual([h.task(a).releasedHow, h.task(b).releasedAt, h.task(root).releasedAt], ["command", undefined, undefined]);
+		assert.deepEqual([missing(root), missing(a)], [["b:unset"], []]);
+		h.clock.at += MIN;
+		assert.throws(() => h.app.recordRelease(alice, root, { note: "x", at: at - 1 }), /不能早于最后一次合并、交付或发布/);
+		h.app.recordRelease(alice, root, { note: "b 跟着整包发的" });
+		assert.deepEqual([h.task(root).releasedHow, missing(root)], ["manual", []]);
+	});
+
+	test("一个仓库发布、另一个合并即上线：两边都到了一次记齐，按晚的那个算", async () => {
+		await boot({ mergeIsRelease: true });
+		config.repos.find((r) => r.repo === "a")!.release = release();
+		const root = await split();
+		h.accept(root);
+		await h.idle();
+		const [a, b] = h.task(root).relations.children as [string, string];
+		assert.deepEqual(missing(root), ["a:pending", "b:pending"]);
+		mergeNow(b);
+		await later(30 * MIN);
+		assert.deepEqual([h.task(b).releasedHow, h.task(root).releasedAt, missing(root)], ["merge", undefined, ["a:pending"]]);
+		mergeNow(a);
+		await later(30 * MIN);
+		assert.deepEqual([h.task(a).releasedAt, missing(root)], [undefined, ["a:releasing"]]);
+		for (let i = 0; i < 2; i++) {
+			const r = h.task(root).releases![0]!;
+			integrations.confirmRelease(alice, root, { repo: r.repo, attempt: r.attempt, commit: r.commit!, confirmed: r.confirmations.length });
+		}
+		await h.idle();
+		const recorded = h.events(root).filter((e) => e.body.type === "release.recorded").map((e) => e.body as any);
+		assert.deepEqual(recorded.map((r) => [r.repo, r.how, r.at]), [["b", "merge", h.task(b).releasedAt], ["a", "command", h.task(a).releasedAt]]);
+		assert.deepEqual([h.task(root).releasedAt, h.task(root).releasedHow], [h.task(a).releasedAt, "command"]);
+	});
+
+	test("PR 关掉了没合并：不自动算上线；登记的人明确确认才行，确认过哪个 PR 记进事件", async () => {
+		await boot({ mergeIsRelease: true });
+		const root = await split();
+		h.accept(root);
+		await h.idle();
+		const [a, b] = h.task(root).relations.children as [string, string];
+		mergeNow(a);
+		await later(30 * MIN);
+		assert.throws(() => h.app.recordRelease(alice, root, { note: "x", ackClosed: true }), /PR #\d+（b）还没有合并/, "还开着的，确认也没用");
+		const { number } = pull(b)!;
+		gh.pulls.find((p) => p.number === number)!.state = "closed";
+		await later(30 * MIN);
+		assert.deepEqual([pull(b)!.state, h.task(root).releasedAt, missing(root)], ["closed", undefined, ["b:closed"]]);
+		assert.throws(() => h.app.recordRelease(alice, root, { note: "手工拷过去的" }), (e: any) => e.code === "conflict" && e.message === `PR #${number}（b） 关掉了，没有合并：确认改动是从别的途径上线的，才能登记`);
+		h.app.recordRelease(alice, root, { note: "手工拷过去的", ackClosed: true });
+		const last = h.events(root).findLast((e) => e.body.type === "release.recorded")!.body as any;
+		assert.deepEqual([last.how, last.closedPulls], ["manual", [{ repo: "b", number }]]);
+		assert.deepEqual(h.app.store.rebuild("t1").mismatched, []);
+	});
+
 	test("需求拆到几个仓库：子任务各开各的 PR，都合并了需求才算上线", async () => {
 		await boot({ mergeIsRelease: true });
 		const root = await split();

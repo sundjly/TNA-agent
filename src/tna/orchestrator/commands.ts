@@ -7,7 +7,7 @@
  */
 import type { EvidenceConfig } from "../evidence/ports.ts";
 import type {
-	AutonomyLevel, Budget, Ctx, DecisionRequest, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task, TaskOrigin,
+	AutonomyLevel, Budget, Ctx, DecisionRequest, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task, TaskOrigin, Unreleased,
 } from "../types.ts";
 import type { TemplateConfig } from "./templates.ts";
 
@@ -214,5 +214,7 @@ export interface TnaCommands {
 	retryDelivery(ctx: Ctx, taskId: string, repo?: string): Promise<Task>;
 	abandonDelivery(ctx: Ctx, taskId: string, repo: string, reason: string): Task;
 	/** 没接发布的团队由人登记上线。at 缺省是现在 */
-	recordRelease(ctx: Ctx, taskId: string, input: { note: string; at?: number }): Task;
+	recordRelease(ctx: Ctx, taskId: string, input: { note: string; at?: number; ackClosed?: boolean }): Task;
+	/** 已验收、还没见到上线的顶层任务：还差哪个仓库、差在哪 */
+	unreleased(ctx: Ctx, taskId: string): Unreleased[];
 }

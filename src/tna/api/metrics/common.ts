@@ -31,6 +31,8 @@ export interface GroupRow {
 	multiple: number | null;
 	/** 不给倍数的原因 */
 	pending?: string;
+	/** 只有 voah 有：计入分母的系统外小时。登记的数系统核实不了，和倍数一起给人看 */
+	outsideHours?: number;
 }
 
 type Unit = MetricItem["unit"];

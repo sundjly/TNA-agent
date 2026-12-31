@@ -342,6 +342,7 @@ function seed(now) {
 		interruptsToday: 3,
 		messages: new Map(),
 		removals: new Map(),
+		unreleased: new Map(),
 		connections: [
 			{ id: "repo:web-shop", kind: "delivery", provider: "github", project: "account", name: "acme/web-shop", status: "ok", lastAt: now - 3 * MIN, linked: 1, problems: [] },
 			{ id: "issues", kind: "requirement", provider: "github", project: "account", name: "acme/web-shop", status: "ok", lastAt: now - 4 * MIN, linked: 12, problems: [] },
@@ -549,7 +550,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	route("GET", "/tasks/:id", ({ params: [id] }) => {
 		const t = get(id);
 		const children = childrenOf(id).map(summary);
-		return { task: t, summary: summary(t), children, ...(t.draft ? { draftHash: hashOf(t.draft) } : {}), ...(children.length ? { progress: progress(id), rollup: rollup([t, ...childrenOf(id)]) } : {}) };
+		return { task: t, summary: summary(t), children, ...(db.unreleased.has(id) ? { unreleased: db.unreleased.get(id) } : {}), ...(t.draft ? { draftHash: hashOf(t.draft) } : {}), ...(children.length ? { progress: progress(id), rollup: rollup([t, ...childrenOf(id)]) } : {}) };
 	});
 	route("GET", "/tasks/:id/events", ({ params: [id] }) => ({ events: taskEvents(id) }));
 	route("GET", "/tasks/:id/brief", ({ params: [id] }) => {
@@ -771,8 +772,11 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	route("POST", "/tasks/:id/release/abandon", ({ params: [id], body }) => finish(id, releaseOf(id, body, "ready", "blocked", "failed"), "abandoned", text(body.reason, "原因")));
 	route("POST", "/tasks/:id/release/record", ({ params: [id], body, actor }) => {
 		const at = body.at === undefined ? Date.now() : Date.parse(body.at);
+		const closedPulls = [get(id), ...childrenOf(id)].flatMap((t) => t.pullRequests ?? []).filter((p) => p.state === "closed").map(({ repo, number }) => ({ repo, number }));
+		if (closedPulls.length && body.ackClosed !== true) throw new Fail(409, "conflict", "PR 关掉了，没有合并：确认改动是从别的途径上线的，才能登记");
 		Object.assign(get(id), { releasedAt: at, releasedHow: "manual" });
-		emit(id, { type: "release.recorded", repo: "account", at, ref: "manual", by: actor, how: "manual", note: text(body.note, "说明") }, actor);
+		db.unreleased.delete(id);
+		emit(id, { type: "release.recorded", repo: "account", at, ref: "manual", by: actor, how: "manual", note: text(body.note, "说明"), ...(closedPulls.length ? { closedPulls } : {}) }, actor);
 		return { task: get(id) };
 	});
 	route("GET", "/integrations", () => ({ connections: db.connections }));

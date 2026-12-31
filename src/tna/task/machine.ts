@@ -408,6 +408,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	},
 	"release.recorded": (t, b, actor) => {
 		need(text(b.repo) && text(b.ref) && text(b.by) && amount(b.at), "上线记录缺少字段");
+		need(b.closedPulls === undefined || (actor.kind === "human" && b.closedPulls.length > 0 && b.closedPulls.every((p) => text(p.repo) && amount(p.number))), "确认过的 PR 写得不对");
 		if (actor.kind !== "human") return;
 		need(t.state === "accepted" && !t.relations.parent, "只有已验收的顶层任务能登记上线", "invalid_transition");
 		need(b.by === actor.id && text(b.note), "手工登记上线要写明怎么知道上线了");

@@ -13,7 +13,7 @@ import { GitHub } from "./github.ts";
 import { RemoteError } from "./http.ts";
 import { applyIncident, applyIssue } from "./intake.ts";
 import { commentMarker, stageOf, statusComment } from "./pull-request.ts";
-import { abandonRelease, advance, confirmRelease, recheckRelease, refreshAttention, releaseInbox, resolveRelease } from "./release.ts";
+import { abandonRelease, advance, confirmRelease, recheckRelease, refreshAttention, releaseInbox, resolveRelease, unreleasedOf } from "./release.ts";
 import { createSource, type RequirementSource } from "./requirement-source.ts";
 import { backoff, type InboundRow, IntegrationStore, type LinkRow } from "./store.ts";
 
@@ -86,6 +86,7 @@ export class Integrations {
 			const cfg = this.#deps.repo(tenantId, repo);
 			return cfg?.github && ((task, commit, submission, upstream) => publish(this.#deps, cfg as RepoIntegration & { github: GitHubTarget }, task, commit, submission, upstream));
 		};
+		core.unreleased = (task) => unreleasedOf(this.#deps, task);
 		core.inboxExtras = (ctx, mine) => releaseInbox(this.#deps, ctx, mine);
 		core.store.subscribe((e) => {
 			if (core.stopped) return;

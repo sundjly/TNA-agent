@@ -317,6 +317,12 @@ export interface PullRequest {
 /** 怎么知道上线了：发布命令成功、配置写明合并即上线、具名的人登记 */
 export type ReleasedHow = "command" | "merge" | "manual";
 
+/**
+ * 还没见到上线的仓库差在哪：pending 代码没合到位，closed PR 关掉了没合并，releasing 发布没走完，
+ * abandoned 交付或发布被放弃了，unset 代码到位了，但没配发布、也没写明合并即上线。后三种等不来信号的要人登记
+ */
+export interface Unreleased { repo: string; why: "pending" | "closed" | "releasing" | "abandoned" | "unset" }
+
 /** 一次发布的审批与执行。confirmations 只认具名的人 */
 export interface Release {
 	repo: string;
@@ -613,7 +619,7 @@ export type TaskEventBody =
 	| { type: "release.confirmed"; repo: string; attempt: number; commit: string }
 	| { type: "release.finished"; repo: string; outcome: "released" | "failed" | "unknown" | "abandoned"; detail?: string; log?: string }
 	/** 已上线：交付周期从这里算到头。note 只有手工登记的才有，写怎么知道上线了 */
-	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string; how?: ReleasedHow; note?: string }
+	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string; how?: ReleasedHow; note?: string; /** 登记的人确认过：关掉了、没有合并 */ closedPulls?: { repo: string; number: number }[] }
 	| { type: "attention.recorded"; actor: string; surface: "contract" | "decision" | "review" | "other"; ms: number }
 	| { type: "defect.escaped"; description: string; reportedBy: string }
 	| { type: "dependency.resubmitted"; taskId: string; title: string };

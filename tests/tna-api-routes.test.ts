@@ -295,7 +295,7 @@ describe("各接口的正常路径", () => {
 			["POST", `${t}/comments`, { text: "c", anchor: { artifactId: "art1", path: "a.ts", line: 3 } }],
 			["POST", `${t}/delivery/retry`, { repo: "web" }],
 			["POST", `${t}/delivery/abandon`, { repo: "web", reason: "手工推过了" }],
-			["POST", `${t}/release/record`, { note: "发布单完成了", at: "2026-01-01T10:00:00+08:00" }],
+			["POST", `${t}/release/record`, { note: "发布单完成了", at: "2026-01-01T10:00:00+08:00", ackClosed: true }],
 			["GET", "/outside-time?project=alpha"], ["POST", "/outside-time", { project: "alpha", from: "2025-01-06", role: "pm", hours: 6.5, source: "calendar", note: "周会" }],
 			["POST", "/batch/accept", { items: [{ taskId: w.task, expectedVersion: version(), inspected: [] }] }],
 			["POST", "/attention", { taskId: w.task, surface: "review", ms: 1200 }],
@@ -337,6 +337,10 @@ describe("各接口的正常路径", () => {
 			assert.equal(res.body.proposal.status, expected);
 			assert.deepEqual(res.body.proposal.evidenceTaskIds, [w.task]);
 		}
+		assert.deepEqual(h.calls.find((c) => c.name === "recordRelease")!.args, [w.task, { note: "发布单完成了", at: Date.parse("2026-01-01T02:00:00Z"), ackClosed: true }]);
+		assert.equal("unreleased" in (await h.call("alice", "GET", t)).body, false);
+		h.app.unreleased = () => [{ repo: "web", why: "unset" }];
+		assert.deepEqual((await h.call("alice", "GET", t)).body.unreleased, [{ repo: "web", why: "unset" }]);
 		const confirm = h.calls.find((c) => c.name === "confirmContract")!;
 		assert.equal(confirm.ctx!.actor.id, "alice");
 		assert.deepEqual(h.calls.find((c) => c.name === "resolveDecision")!.args, [w.task, "dec1", 0, "好"]);

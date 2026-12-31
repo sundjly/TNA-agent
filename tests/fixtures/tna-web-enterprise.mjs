@@ -84,7 +84,7 @@ export function enterpriseRoutes(route, { projects, summary, isGovernor, Fail, m
 		return {
 			generatedAt: Date.now(), items: metricItems(),
 			groups: {
-				voah: [row("account", null, 9.4, 5.2, 0.07, 9.4 / 0.07), row("account", "M", 6.2, 3, 0.1, 62), row("pay", null, 3, 1, null, null, "线上时间不含会议")],
+				voah: [{ ...row("account", null, 9.4, 5.2, 0.07, 9.4 / 0.07), outsideHours: 1.25 }, row("account", "M", 6.2, 3, 0.1, 62), row("pay", null, 3, 1, null, null, "线上时间不含会议")],
 				cycle_ms: [row("account", null, 30 * 3_600_000, 9, 260 * 3_600_000, 260 / 30), row("account", "M", 26 * 3_600_000, 6, 250 * 3_600_000, 250 / 26), row("pay", null, 40 * 3_600_000, 3, null, null)],
 				escaped_rate: [row("account", null, 0.04, 9, 0.11, null), row("account", "M", 0, 6, 0.1, null), row("pay", null, 0, 3, null, null)],
 			},

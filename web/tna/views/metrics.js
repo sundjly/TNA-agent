@@ -57,6 +57,7 @@ function versus(row, unit) {
 	const then = row.baseline?.value ?? null;
 	return h("td", null, h("strong", { className: row.multiple === null ? "nodata" : "multiple" }, times(row.multiple) ?? (row.pending || then === null ? tr`未校准` : tr`暂无数据`)),
 		row.pending && h("span", { className: "hint block-hint" }, ts(row.pending)),
+		row.outsideHours !== undefined && (row.multiple !== null || row.outsideHours > 0) && h("span", { className: "hint block-hint" }, tr`系统外时间合计 ${Math.round(row.outsideHours * 10) / 10} 小时`),
 		h("span", { className: "hint block-hint" }, tr`现在 ${as(row.value)}`, then === null ? null : tr` · 基线 ${as(then)}`));
 }
 

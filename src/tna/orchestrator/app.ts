@@ -15,7 +15,7 @@ import { renderBrief, type TaskService } from "../task/service.ts";
 import type { TaskStore } from "../task/store.ts";
 import type { TraceStore } from "../trace/store.ts";
 import type {
-	AutonomyLevel, Budget, Ctx, Criterion, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody,
+	AutonomyLevel, Budget, Ctx, Criterion, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody, Unreleased,
 } from "../types.ts";
 import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordChanges, recordOutcome, release, startDeliveries, startDelivery } from "./acceptance.ts";
 import type {
@@ -1034,8 +1034,12 @@ export class TnaApp implements TnaCommands {
 		});
 	}
 
+	unreleased(ctx: Ctx, taskId: string): Unreleased[] {
+		return this.#core.unreleased?.(this.#core.readable(ctx, taskId)) ?? [];
+	}
+
 	/** 上线时间决定观察期和交付周期，所以只认具名的委派人或项目负责人本人，审阅人和代人办事的都不行 */
-	recordRelease(ctx: Ctx, taskId: string, input: { note: string; at?: number }): Task {
+	recordRelease(ctx: Ctx, taskId: string, input: { note: string; at?: number; ackClosed?: boolean }): Task {
 		const core = this.#core;
 		return core.once(ctx, "recordRelease", { taskId, ...input }, (plain) => {
 			const task = core.readable(plain, taskId);
@@ -1045,27 +1049,31 @@ export class TnaApp implements TnaCommands {
 			const at = input.at ?? core.now();
 			if (!Number.isSafeInteger(at) || at > core.now()) throw new TnaError("invalid_input", "上线时间不能晚于现在");
 			if (task.releases?.some((r) => r.status !== "abandoned" && (r.status !== "released" || liveAt(task) !== undefined))) throw new TnaError("conflict", "这个任务有发布审批在走，请在发布那里处理");
-			if (at < this.#landedAt(plain.tenantId, task)) throw new TnaError("invalid_input", "上线时间不能早于最后一次合并或交付");
+			const landed = this.#landedAt(plain.tenantId, task);
+			if (at < landed.at) throw new TnaError("invalid_input", "上线时间不能早于最后一次合并、交付或发布");
 			const note = text(input.note, "说明");
+			if (landed.closed.length > 0 && input.ackClosed !== true) throw new TnaError("conflict", `PR ${landed.closed.map((p) => `#${p.number}（${p.repo}）`).join("、")} 关掉了，没有合并：确认改动是从别的途径上线的，才能登记`);
 			const repos = task.scope?.resources.filter((r) => r.kind === "repo").map((r) => r.id) ?? [];
-			return core.store.append(plain, taskId, [{ type: "release.recorded", repo: repos.join("、") || task.project, at, ref: "manual", by: actor.id, how: "manual", note }]);
+			return core.store.append(plain, taskId, [{ type: "release.recorded", repo: repos.join("、") || task.project, at, ref: "manual", by: actor.id, how: "manual", note, ...(landed.closed.length > 0 ? { closedPulls: landed.closed } : {}) }]);
 		});
 	}
 
-	/** 代码全部到位的时间；还有 PR 没合并、交付没推完就不能说上线了。人放弃了交付的仓库，由登记的人自己负责 */
-	#landedAt(tenantId: string, root: Task): number {
+	/** 代码全部到位的时间；还有 PR 开着、交付没推完就不能说上线了。放弃了交付的、关掉了没合并的（closed），由登记的人自己负责 */
+	#landedAt(tenantId: string, root: Task): { at: number; closed: { repo: string; number: number }[] } {
 		const core = this.#core;
-		let at = 0;
+		const closed: { repo: string; number: number }[] = [];
+		let at = Math.max(0, ...(root.releases ?? []).filter((r) => r.status === "released").map((r) => r.at));
 		for (const t of [root, ...root.relations.children.map((id) => core.store.get(core.sys(tenantId), id))]) {
 			if (t.state !== "accepted") continue;
-			const open = t.pullRequests?.find((p) => p.state !== "merged");
+			const open = t.pullRequests?.find((p) => p.state === "open");
 			if (open) throw new TnaError("conflict", `PR #${open.number}（${open.repo}）还没有合并，不能登记上线`);
 			const stuck = core.settings.db.get<{ repo: string }>("SELECT repo FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND status NOT IN ('done','abandoned')", tenantId, t.id);
 			if (stuck) throw new TnaError("conflict", `${stuck.repo} 的交付还没有完成，不能登记上线`);
+			closed.push(...(t.pullRequests ?? []).filter((p) => p.state === "closed").map(({ repo, number }) => ({ repo, number })));
 			at = Math.max(at, ...t.delivery.map((d) => d.at), ...(t.pullRequests ?? []).map((p) => p.mergedAt ?? 0));
 		}
 		// 合并时间来自 GitHub 的时钟，可能比这边快
-		return Math.min(at, core.now());
+		return { at: Math.min(at, core.now()), closed };
 	}
 
 	recordAttention(ctx: Ctx, taskId: string, surface: "contract" | "decision" | "review" | "other", ms: number): void {

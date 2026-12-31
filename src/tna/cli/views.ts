@@ -131,7 +131,7 @@ function metrics({ items, groups }: { items: MetricItem[]; groups: { voah?: Grou
 	return [
 		// 名字放最后一列：那里不截断
 		table([head("当前", "目标", "样本", "指标"), ...items.map((m) => [formatMetric(m), m.target ? ts(m.target) : "—", formatSample(m), ts(m.label)])]),
-		...(rows.length ? [heading("相对各自的基线"), table(rows.map((r) => [`  ${clean(r.project)}`, r.size ?? ts("全部"), formatMetric({ unit: "points_per_hour", value: r.value }), r.multiple === null ? (r.pending ? `${ts("未校准")}${ts("：")}${ts(r.pending)}` : ts(r.baseline?.value === undefined || r.baseline.value === null ? "未校准" : "暂无数据")) : `${r.multiple.toFixed(1)}×`]))] : []),
+		...(rows.length ? [heading("相对各自的基线"), table(rows.map((r) => [`  ${clean(r.project)}`, r.size ?? ts("全部"), formatMetric({ unit: "points_per_hour", value: r.value }), r.multiple === null ? (r.pending ? `${ts("未校准")}${ts("：")}${ts(r.pending)}` : ts(r.baseline?.value === undefined || r.baseline.value === null ? "未校准" : "暂无数据")) : `${r.multiple.toFixed(1)}×${r.outsideHours === undefined ? "" : `${ts("，")}${ts(`系统外时间合计 ${Math.round(r.outsideHours * 10) / 10} 小时`)}`}`]))] : []),
 	].join("\n");
 }
 

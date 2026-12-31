@@ -11,6 +11,9 @@ const CHECKS = labels({ pending: "检查进行中", passed: "检查通过", fail
 const RELEASE = labels({
 	proposed: "正在跑发布前检查", ready: "等你批准", blocked: "检查没有通过", releasing: "正在发布", released: "已上线", failed: "发布失败", unknown: "不确定有没有上线", abandoned: "已放弃",
 });
+const WHY = labels({
+	pending: "代码还没合到位", closed: "PR 关掉了，没有合并", releasing: "发布还没走完", abandoned: "交付或发布被放弃了", unset: "没配发布，也没写明合并即上线",
+});
 /** 第二次确认出现后停一下才能点：确认是两次独立的决定 */
 const ARM_MS = 1500;
 const armed = new Map();
@@ -38,7 +41,7 @@ function pullLine(task, pull) {
 }
 
 /** 没接发布的，由委派人或项目负责人说一声上线了；观察期和交付周期从这里起算 */
-function recordForm(ctx, task) {
+function recordForm(ctx, task, children) {
 	const mine = task.ownership.delegator === ctx.me.actor || Boolean(ctx.project(task.project)?.isOwner);
 	const live = liveAt(task);
 	const running = (task.releases ?? []).some((r) => r.status !== "abandoned" && (r.status !== "released" || live));
@@ -48,14 +51,18 @@ function recordForm(ctx, task) {
 	if (!mine) return hint;
 	const key = `live:${task.id}`;
 	const busyKey = `release:${task.id}:record`;
+	const closed = [task, ...children].flatMap((t) => t.pullRequests ?? []).filter((p) => p.state === "closed");
+	const ack = closed.length > 0 && ctx.draft(`${key}:ack`, false);
 	const send = () => {
 		const note = ctx.draft(`${key}:note`, "").trim();
 		if (!note) return ctx.say(tr`请填写：${tr`怎么知道上线了`}`, "bad");
+		if (closed.length > 0 && !ack) return ctx.say(tr`有 PR 关掉了没有合并，先勾选确认。`, "bad");
 		const at = ctx.draft(`${key}:at`, "");
 		return ctx.act(busyKey, async () => {
-			await ctx.api.write(`/tasks/${encodeURIComponent(task.id)}/release/record`, { note, ...(at ? { at: new Date(at).toISOString() } : {}) });
+			await ctx.api.write(`/tasks/${encodeURIComponent(task.id)}/release/record`, { note, ...(at ? { at: new Date(at).toISOString() } : {}), ...(ack ? { ackClosed: true } : {}) });
 			ctx.clearDraft(`${key}:note`);
 			ctx.clearDraft(`${key}:at`);
+			ctx.clearDraft(`${key}:ack`);
 			ctx.say(tr`已登记上线，14 天观察期从现在算起。`);
 			await ctx.reload();
 		});
@@ -64,18 +71,22 @@ function recordForm(ctx, task) {
 		live && hint,
 		field(tr`怎么知道上线了`, input(ctx, `${key}:note`, { placeholder: tr`例如：周三的发布单已完成` })),
 		field(tr`上线时间`, input(ctx, `${key}:at`, { type: "datetime-local" }), tr`空着就是现在`),
+		closed.length > 0 && [
+			h("p", { className: "error-text" }, closed.map((p) => tr`PR #${p.number}（${p.repo}）关掉了，没有合并。`)),
+			checkbox(ctx, `${key}:ack`, tr`我核对过，改动是从别的途径上线的`)],
 		button(ctx, tr`登记`, send, { kind: "primary", busyKey, key: `${key}:send` }));
 	return live ? fold(ctx, `${key}:edit`, tr`改上线时间`, body) : [hint, fold(ctx, key, tr`登记上线`, body)];
 }
 
 /** 需求页连同子任务的一起列 */
-export function pullsSection(ctx, task, children = []) {
+export function pullsSection(ctx, task, children = [], unreleased = []) {
 	const rows = [task, ...children].flatMap((t) => (t.pullRequests ?? []).map((p) => pullLine(t, p)));
-	const record = recordForm(ctx, task);
+	const record = recordForm(ctx, task, children);
 	const live = liveAt(task);
-	return (rows.length > 0 || live || record) && section(tr`交付`,
+	return (rows.length > 0 || live || record || unreleased.length > 0) && section(tr`交付`,
 		rows.length > 0 && h("ul", { className: "plain" }, rows),
 		live && h("p", null, tag(tr`已上线`, "ok"), " ", h("span", { className: "hint" }, formatTime(live))),
+		unreleased.length > 0 && h("ul", { className: "plain hint" }, unreleased.map((u) => h("li", null, tr`还差 ${u.repo}：${WHY[u.why] ?? u.why}`))),
 		record);
 }
 

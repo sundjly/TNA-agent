@@ -320,7 +320,7 @@ export const taskView = {
 	},
 	snapshot: (data) => data?.task,
 	describe: describeChanges,
-	render(ctx, { task, progress, children, rollup, events, spans }) {
+	render(ctx, { task, progress, children, rollup, events, spans, unreleased }) {
 		const briefKey = `brief:${task.id}`;
 		const brief = ctx.isOpen(briefKey) && ctx.lazy(`${briefKey}:${task.version}`, () => ctx.api.get(path(task.id, "brief")));
 		// 有子任务时看合计：预算是分下去花的，决定也多半在子任务里做
@@ -342,7 +342,7 @@ export const taskView = {
 					askDock(ctx, task)),
 				h("aside", { className: "facts-col", ariaLabel: tr`任务信息` },
 					originSection(task),
-					pullsSection(ctx, task, children),
+					pullsSection(ctx, task, children, unreleased),
 					task.plan.length > 0 && section(tr`计划`, h("ol", { className: "plan" }, task.plan.map((p) => h("li", { className: `step-${toneOf(p.status, Object.keys(PLAN))}` },
 						h("span", { className: "step-mark", ariaHidden: "true" }), h("span", null, p.text), h("span", { className: "hint" }, PLAN[p.status] ?? p.status))))),
 					children.length > 0 && section(tr`子任务`,

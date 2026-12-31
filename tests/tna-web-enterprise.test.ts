@@ -53,7 +53,7 @@ describe("企业功能的界面", { skip: chromium ? false : "没有可用的 Pl
 
 	test("度量：倍数按团队分开，没有基线写未校准，缺数据的周留空，目标线与判断都有文字", async () => {
 		const { page, problems } = await open("#/metrics");
-		assert.match(await page.locator('.team[data-id="account"]').innerText(), /基线第 1 版[\s\S]*134×[\s\S]*8\.7×/);
+		assert.match(await page.locator('.team[data-id="account"]').innerText(), /基线第 1 版[\s\S]*134×[\s\S]*系统外时间合计 1\.3 小时[\s\S]*8\.7×/);
 		const pay = await page.locator('.team[data-id="pay"]').innerText();
 		assert.match(pay, /未校准[\s\S]*线上时间不含会议/);
 		assert.doesNotMatch(pay, /×/);

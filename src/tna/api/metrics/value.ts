@@ -175,14 +175,15 @@ export function groupRows(input: ValueInput): Groups {
 		// 团队合计含该项目上不属于任何需求的零散任务；分档只含该档需求自己的
 		const ms = [...attention].filter(([id]) => input.byId.get(id)?.project === project && mine(id)).reduce((n, [, v]) => n + v, 0);
 		const told = outside.filter((r) => r.project === project && mine(r.taskId));
-		const hours = ms / HOUR + told.reduce((n, r) => n + r.hours, 0);
+		const outsideTotal = told.reduce((n, r) => n + r.hours, 0);
+		const hours = ms / HOUR + outsideTotal;
 		const counted = countedIn(input).filter((r) => own.includes(r));
 		const points = pointsOf(counted);
 		const few = counted.length < input.minMeasured;
 		const missing = few ? `期满且有查看记录的需求只有 ${counted.length} 个，至少要 ${input.minMeasured} 个`
 			: size !== null && outside.some((r) => r.project === project && r.taskId === undefined) ? "按时段登记的系统外时间分不到规模档"
 				: outsideGap(input, project, counted);
-		out.voah.push(row(points, hours, hours === 0 || !baseline?.sufficient || few ? null : points / hours, (b) => b.voah, (now, then) => (then === 0 ? null : now / then), missing));
+		out.voah.push({ ...row(points, hours, hours === 0 || !baseline?.sufficient || few ? null : points / hours, (b) => b.voah, (now, then) => (then === 0 ? null : now / then), missing), outsideHours: outsideTotal });
 		const live = shipped(own);
 		const cycle = middle(live.map(cycleOf));
 		const proxies = live.filter((r) => proposedAt(r) === undefined).length;

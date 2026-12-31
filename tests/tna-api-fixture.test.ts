@@ -127,6 +127,7 @@ export function makeApp(db: TnaDb) {
 		agents: () => [],
 		setAutonomy: (ctx, id, level, reason) => onTask("setAutonomy")(ctx, id, level, reason),
 		reportDefect: (ctx, id, d) => onTask("reportDefect")(ctx, id, d),
+		unreleased: (ctx, id) => (readableTask(ctx, id), []),
 		recordRelease: (ctx, id, input) => onTask("recordRelease")(ctx, id, input),
 		inbox: (ctx) => {
 			// 故意不按项目过滤：API 层必须自己再过一遍

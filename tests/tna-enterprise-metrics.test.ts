@@ -183,6 +183,7 @@ describe("14 天观察期与按组报告", () => {
 		// 8 + 2 + 1 + chore 时段内的 1，加上时段之外登记的 20
 		const o = compute({ ...range, outside: [told("kid", 20), told("chore", 9)] });
 		assert.deepEqual([triple(byId(o.items).voah!), rowOf(o, "voah", "p", null).denominator, rowOf(o, "voah", "p", null).pending], [[3, 32, 3 / 32], 32, undefined]);
+		assert.equal(rowOf(o, "voah", "p", null).outsideHours, 20, "倍数旁边给出计入分母的系统外合计");
 		// 按两周登记的往前放宽到需求进入系统那天：第 2 天起的 12 天，加上之后整段 14 天
 		const span = (from: number): OutsideTime => ({ id: `p${from}`, project: "p", from: from * DAY, to: (from + 14) * DAY, role: "pm", hours: 14, source: "self", note: "", by: "a", at: 40 * DAY });
 		assert.equal(rowOf(compute({ ...range, outside: [span(0), span(14)] }), "voah", "p", null).denominator, 12 + 26);

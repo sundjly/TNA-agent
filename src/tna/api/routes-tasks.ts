@@ -196,8 +196,10 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			if (r.query.at !== undefined) return pastTask(app, r.view, task, r.query.at);
 			app.observed(r.ctx, task.id);
 			const children = readableChildren(r.view, task);
+			const unreleased = app.unreleased(r.ctx, task.id);
 			return {
 				task: r.view.publicTask(task), summary: r.view.summary(task),
+				...(unreleased.length > 0 ? { unreleased } : {}),
 				// 判据 id（c1…）跨草案复用，确认时靠它认出「看的是哪一版」
 				...(task.draft ? { draftHash: hashOf(task.draft) } : {}),
 				...(children.length > 0 ? { progress: progressOf(r.view, task.id, children), rollup: rollupOf(r.view, task, children) } : {}),
@@ -337,10 +339,10 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			return { task: r.view.publicTask(r.view.task(id)), pending };
 		}),
 		command("delivery/abandon", obj({ repo: ID, reason: TEXT }), (r, id) => app.abandonDelivery(r.ctx, id, r.body.repo, r.body.reason)),
-		command("release/record", obj({ note: TEXT, at: opt(str(40)) }), (r, id) => {
+		command("release/record", obj({ note: TEXT, at: opt(str(40)), ackClosed: opt(bool) }), (r, id) => {
 			const at = r.body.at === undefined ? undefined : ISO_TIME.test(r.body.at) ? Date.parse(r.body.at) : Number.NaN;
 			if (Number.isNaN(at)) invalid("at", "要给带时区的 ISO 时间");
-			return app.recordRelease(r.ctx, id, { note: r.body.note, ...(at === undefined ? {} : { at }) });
+			return app.recordRelease(r.ctx, id, { note: r.body.note, ...(at === undefined ? {} : { at }), ...(r.body.ackClosed === undefined ? {} : { ackClosed: r.body.ackClosed }) });
 		}),
 		route("POST", "/batch/accept", { body: obj({ items: arr(obj({ taskId: ID, expectedVersion: VERSION, inspected: INSPECTED }), 100) }) }, (r) => ({
 			results: r.body.items.map(({ taskId, ...input }) => {
