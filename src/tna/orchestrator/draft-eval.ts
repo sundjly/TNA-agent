@@ -52,6 +52,24 @@ export function scoreWords({ risky, plain }: WordSample): { missed: string[]; fa
 	return { missed: risky.filter((s) => !isRisky(s)), falseAlarm: plain.filter(isRisky) };
 }
 
+export interface RiskCount { caught: number; positive: number; falseAlarm: number; negative: number; /** 问了模型却没答上来几句；这几句只按词表算 */ silent: number }
+
+/** 同一批句子只看认没认出高风险：不给模型是词表一列，给了就用现在的提示词真起草，取草案最后的结论。只给数，不说是哪几句 */
+export async function countRisky({ risky, plain }: WordSample, project: ProjectInfo, model?: ModelClient, atOnce = 1): Promise<RiskCount> {
+	const out: RiskCount = { caught: 0, positive: risky.length, falseAlarm: 0, negative: plain.length, silent: 0 };
+	const all = [...risky.map((goal) => ({ goal, high: true })), ...plain.map((goal) => ({ goal, high: false }))];
+	let next = 0;
+	await Promise.all(Array.from({ length: atOnce }, async () => {
+		for (let i = next++; i < all.length; i = next++) {
+			const { goal, high } = all[i]!;
+			const draft = await draftContract({ goal, project, taskType: project.taskTypes[0]!, kind: "task", memoryDefaults: [], ...(model ? { model } : {}) });
+			if (draft.risky) out[high ? "caught" : "falseAlarm"]++;
+			if (model && draft.risk?.model === undefined) out.silent++;
+		}
+	}));
+	return out;
+}
+
 const frozen = (answer: string): ModelClient => ({
 	id: "frozen",
 	complete: async () => ({ text: answer, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: 0 } }),
@@ -75,7 +93,7 @@ export async function scoreDrafts(cases: readonly DraftCase[], project: ProjectI
 			if (real.some((x) => point.some((p) => x.text.includes(p)))) out.points.hit++;
 			else out.missed.push({ id: c.id, point: point[0]! });
 		}
-		if (c.highRisk && isRisky(`${c.goal}\n${c.background ?? ""}`) && real.length === 0 && !missingCriterion(c, criteria, draft.scope, draft.risky)) out.unguarded.push(c.id);
+		if (c.highRisk && draft.risky && real.length === 0 && !missingCriterion(c, criteria, draft.scope, draft.risky)) out.unguarded.push(c.id);
 	}
 	return out;
 }

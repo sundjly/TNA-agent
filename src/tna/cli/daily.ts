@@ -5,7 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { ts } from "../../../web/tna/i18n.js";
 import {
 	addSubtask, AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent, canFollow, repliedHint,
-	type ContractForm, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, MEMORY_STATUS_LABELS, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
+	type ContractForm, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, MEMORY_STATUS_LABELS, progressText, riskInfo, stateLabel, VERIFIER_LABELS, riskNotes,
 } from "../../../web/tna/model.js";
 import { parseConstraint } from "../../../web/tna/constraints.js";
 import { qrText } from "../../../web/tna/qr.js";
@@ -85,6 +85,8 @@ function contractText(task: TaskView, steps: ContractForm["subtasks"] = contract
 	}
 	lines.push(heading("预算与自主等级"), ts(`  ${c.budget.timeMin} 分钟，${formatUsd(c.budget.costUsd)}，最多打断 ${c.budget.interrupts} 次；${label(AUTONOMY_LABELS, c.autonomy)}`));
 	if (draft.suggestedSize) lines.push(ts(`  建议规模 ${draft.suggestedSize}`));
+	const risk = riskNotes(task);
+	if (risk.length) lines.push(heading(task.notHighRisk ? "不算高风险" : "算成了高风险"), ...risk.map((l) => `  ${yellow("!")} ${text(l)}`), ...(task.notHighRisk ? [] : [dim(ts(`  其实不是：tna task not-high-risk ${shortId(task.id)}`))]));
 	if (draft.openQuestions.length) lines.push(heading("起草时拿不准的地方"), list(draft.openQuestions, "?"), dim(ts(`  补充说明：tna task redraft ${shortId(task.id)} --background "…"`)));
 	return lines.join("\n");
 }

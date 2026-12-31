@@ -19,6 +19,7 @@ Object.assign(SERVER_EN, {
 	"只改了文档和测试代码，没有要让模型看的": "Only docs and test code changed; nothing for the model to check",
 	"没有配复核模型，不可逆动作只靠规则认": "No review model; irreversible actions are spotted by rules only",
 	"说错了？tna task dismiss-finding {0} {1} \"为什么\"": "Wrong? tna task dismiss-finding {0} {1} \"why\"",
+	"算成了高风险": "Counted as high risk", "不算高风险": "Not high risk", "  其实不是：tna task not-high-risk {0}": "  Not really? tna task not-high-risk {0}",
 	"看过了？": "Read it?",
 	"这些区块要先看：{0}\n在终端里运行 tna accept {1} 逐条确认；脚本里用 --inspected 点名，会记为没查看就接受": "Read these sections first: {0}\nRun tna accept {1} in a terminal to confirm them one by one. Scripts name them with --inspected, and the accept is recorded as not viewed",
 	"验证意见说错了：标为误报，那条标准回到由你判断": "A verifier finding is wrong: mark it a false alarm and judge the criterion yourself",

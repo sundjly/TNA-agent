@@ -127,6 +127,17 @@ export interface SubtaskPlan {
 	executor?: ExecutorChoice;
 }
 
+export interface DraftRisk {
+	/** 词表（含危险命令）认出来了 */
+	words: boolean;
+	/** 模型怎么说；没有这一项 = 没配模型、没答或答得不合格式 */
+	model?: "yes" | "no";
+	/** 模型给的一句原因 */
+	reason?: string;
+	/** 因为它才写进 openQuestions 的几句；人标了「不是」就一起去掉 */
+	asks?: string[];
+}
+
 export interface ContractDraft {
 	contract: Contract;
 	scope: Scope;
@@ -137,8 +148,10 @@ export interface ContractDraft {
 	origin: { kind: "model" | "template" | "fallback"; templateId?: string; templateName?: string; model?: string };
 	/** 起草者认为有歧义、需要人看一眼的点 */
 	openQuestions: string[];
-	/** 目标是高风险的事。任务层的词表认不全（话里直接写了命令的），起草时认出来记在这里，确认时照样要有像样的判据 */
+	/** 目标是高风险的事。任务层的词表认不全（话里直接写了命令的、只有模型看得出来的），起草时认出来记在这里，确认时照样要有像样的判据 */
 	risky?: true;
+	/** 是谁认出来的 */
+	risk?: DraftRisk;
 }
 
 export interface PlanStep {
@@ -483,6 +496,8 @@ export interface Task {
 	contract?: Contract;
 	contractConfirmed: boolean;
 	draft?: ContractDraft;
+	/** 人说这份草案不是高风险的事；重新起草后作废 */
+	notHighRisk?: { by: string; at: number; reason?: string };
 	scope?: Scope;
 	state: TaskState;
 	ball: BallHolder;
@@ -595,6 +610,7 @@ export type TaskEventBody =
 	| { type: "constraints.checked"; results: ConstraintResult[] }
 	/** 人认定验证方的一条阻断意见说错了：它指的标准回到由人判断，并记一次误报 */
 	| { type: "finding.dismissed"; evidenceId: string; reason: string }
+	| { type: "high_risk.dismissed"; reason?: string }
 	| { type: "self_check.failed"; reason: string }
 	| { type: "review.ready" }
 	| { type: "comment.added"; comment: ReviewComment }

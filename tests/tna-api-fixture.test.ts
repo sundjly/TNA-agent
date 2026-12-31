@@ -115,6 +115,7 @@ export function makeApp(db: TnaDb) {
 		},
 		redraft: async (ctx, id, input) => onTask("redraft")(ctx, id, input),
 		confirmContract: (ctx, id, input) => onTask("confirmContract")(ctx, id, input),
+		notHighRisk: (ctx, id, input) => onTask("notHighRisk")(ctx, id, input),
 		cancel: (ctx, id, reason) => onTask("cancel")(ctx, id, reason),
 		retry: (ctx, id, reason) => onTask("retry")(ctx, id, reason),
 		takeOver: (ctx, id) => onTask("takeOver")(ctx, id),

@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
 import { parseConstraint } from "../constraints.js";
-import { addSubtask, agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, formatTime, orderOptions, rebaseContract, restoreSubtask, rivalOptions, splitTask, stateLabel } from "../model.js";
+import { addSubtask, agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, formatTime, orderOptions, rebaseContract, restoreSubtask, riskNotes, rivalOptions, splitTask, stateLabel } from "../model.js";
 import { button, empty, field, heading, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
@@ -25,7 +25,11 @@ const MAX_RIVALS = 3;
 const PLACES = [[/子任务|subtask/i, ".subtasks-edit"], [/标准|criteri/i, ".criteria-edit"], [/预算|budget/i, ".grid-fields"], [/规模|size/i, ".sizes"]];
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 
-const stampOf = (task) => JSON.stringify([task.intent.goal, task.intent.background, task.draft]);
+/** 人标了「不是高风险」只少几个问题，契约没变：正在改的表单不算过期 */
+const stampOf = (task) => {
+	const { openQuestions = [], ...rest } = task.draft ?? {};
+	return JSON.stringify([task.intent.goal, task.intent.background, rest, openQuestions.filter((q) => !rest.risk?.asks?.includes(q))]);
+};
 const fresh = (task) => ({ stamp: stampOf(task), base: contractForm(task), form: contractForm(task) });
 
 /**
@@ -155,6 +159,15 @@ function renderForm(ctx, task) {
 		!outdated && held.rebased && h("div", { className: "notice warn", role: "status" }, tr`你的修改已套到新草案上；草案里已经换掉的条目以新草案为准。请核对后再确认。`),
 		draft.origin.templateId && h("p", { className: "hint from-template" }, tr`按模板「${draft.origin.templateName ?? draft.origin.templateId}」起草。`,
 			button(ctx, tr`看模板`, () => ctx.go({ view: "knowledge", id: "templates", task: task.project }), { kind: "link" })),
+		task.notHighRisk ? h("p", { className: "hint not-high-risk" }, riskNotes(task).join(" "))
+			: draft.risky && h("div", { className: "notice warn high-risk", role: "status" },
+				h("strong", null, tr`这件事算成了高风险：确认之前要有一条写明结果的验收标准。`),
+				h("ul", null, riskNotes(task).map((line) => h("li", null, line))),
+				h("div", { className: "row" }, button(ctx, tr`不是高风险`, () => ctx.act(busyKey, async () => {
+					await ctx.api.write(path(task.id, "not-high-risk"), { expectedVersion: task.version });
+					ctx.say(tr`已记下：这件事不是高风险。`);
+					await ctx.reload();
+				}), { busyKey })), h("p", { className: "hint" }, tr`标了之后这一份草案不再要求多一条标准；重新起草会再看一遍，做完之后的风险分级不受影响。`)),
 		draft.openQuestions.length > 0 && h("div", { className: "questions" },
 			h("h2", null, tr`先看这几个问题`),
 			h("ul", null, draft.openQuestions.map((q) => h("li", null, ts(q)))),

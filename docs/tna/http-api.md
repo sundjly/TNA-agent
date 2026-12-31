@@ -85,6 +85,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | `GET /tasks/:id/evidence/:evidenceId` | — | 同上；截图为 `image/png` |
 | `POST /tasks/:id/confirm` | `ConfirmRequest` | `{ task }` |
 | `POST /tasks/:id/redraft` | `{ goal?, background? }` | `{ task }` |
+| `POST /tasks/:id/not-high-risk` | `{ expectedVersion, reason? }`：说这份草案不是高风险的事（只限本人，令牌不行）。`task.draft.risky` 为真时才能标，标过投影到 `task.notHighRisk = { by, at, reason? }`；重新起草后作废。为什么算高风险在 `task.draft.risk = { words, model?: "yes"\|"no", reason?, asks? }` | `{ task }` |
 | `POST /tasks/:id/cancel` | `{ reason }` | `{ task }` |
 | `POST /tasks/:id/retry` | `{ reason }` | `{ task }` |
 | `POST /tasks/:id/takeover` | — | `{ task }` |

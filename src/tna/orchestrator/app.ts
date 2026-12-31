@@ -338,6 +338,19 @@ export class TnaApp implements TnaCommands {
 		});
 	}
 
+	notHighRisk(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason?: string }): Task {
+		const core = this.#core;
+		return core.once(ctx, "notHighRisk", { taskId, input }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (plain.actor.via !== undefined) throw new TnaError("forbidden", "是不是高风险只能本人在界面或命令行说");
+			expect(task, input.expectedVersion);
+			if (task.state !== "clarifying") throw new TnaError("invalid_transition", "当前没有待确认的契约草案");
+			const reason = input.reason?.trim();
+			core.store.append(plain, taskId, [{ type: "high_risk.dismissed", ...(reason ? { reason: text(reason, "原因") } : {}) }]);
+			return core.store.get(plain, taskId);
+		});
+	}
+
 	confirmContract(ctx: Ctx, taskId: string, input: ConfirmInput): Task {
 		const core = this.#core;
 		return core.once(ctx, "confirm", { taskId, input }, (plain) => {
@@ -371,7 +384,7 @@ export class TnaApp implements TnaCommands {
 				{ type: "contract.confirmed", contract, scope, subtasks: plans, ...(input.size ? { size: input.size } : {}), ...(millis(input.tookMs) ? { tookMs: millis(input.tookMs) } : {}) },
 				...(watched ? [{ type: "attention.recorded" as const, actor: plain.actor.id, surface: "contract" as const, ms: watched }] : []),
 			], { expectedVersion: input.expectedVersion });
-			if (plans.length) createChildren(core, confirmed, plans);
+			if (plans.length) createChildren(core, plain, confirmed, plans);
 			if (rivals.length) {
 				const names = new Map(this.agents(plain.tenantId).map((a) => [a.id, a.name]));
 				enterRivals(core, plain, { ...confirmed, draft }, contract, scope, rivals.map((executor) => ({ executor, name: executor.model ? `${names.get(executor.agent)} ${executor.model}` : names.get(executor.agent)! })));

@@ -3,7 +3,7 @@ import { hashOf, TnaError } from "../db.ts";
 import { localDay } from "../review/focus.ts";
 import type { InboxDraft } from "../review/inbox.ts";
 import type { Span } from "../trace/store.ts";
-import type { AutonomyLevel, Contract, ContractDraft, Criterion, Ctx, Scope, Task, Usage } from "../types.ts";
+import type { AutonomyLevel, Contract, ContractDraft, Criterion, Ctx, Scope, Task, TaskEventBody, Usage } from "../types.ts";
 import type { RouteHistory } from "./attribution.ts";
 import { INPUT_LIMITS } from "./commands.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
@@ -13,7 +13,7 @@ import { attachedMessages, sameMessages } from "./run-loop.ts";
 import { consumed, retract } from "./rerun.ts";
 import { listLeftovers } from "./leftovers.ts";
 import { goalCriterion, missingCriterion } from "../task/high-risk.ts";
-import { isRisky, newRisk } from "./risky.ts";
+import { isRisky, newRisk, type RiskAnswer } from "./risky.ts";
 import type { DraftRequest, Meter, RouteResult } from "./settings.ts";
 import { reopenParent } from "./subtasks.ts";
 
@@ -96,10 +96,12 @@ export function createTask(core: Core, ctx: Ctx, delegator: string, project: Pro
 // ───────────────────────────── 起草 ─────────────────────────────
 
 /** 起草失败时的最简契约：只有一条人判据，系统降级而不停摆 */
-function fallbackDraft(project: ProjectConfig, goal: string, background?: string): ContractDraft {
+function fallbackDraft(project: ProjectConfig, goal: string, background?: string, said?: RiskAnswer): ContractDraft {
 	const { budget, autonomy } = project.defaults;
 	const criteria: Criterion[] = [{ id: "c1", text: goalCriterion(clip(goal, 200)), check: "human", filler: true, status: "pending", evidenceRefs: [] }];
-	const missing = missingCriterion({ goal, ...(background ? { background } : {}) }, criteria, undefined, isRisky(`${goal}\n${background ?? ""}`));
+	const words = isRisky(`${goal}\n${background ?? ""}`);
+	const risky = words || said?.yes === true;
+	const missing = missingCriterion({ goal, ...(background ? { background } : {}) }, criteria, undefined, risky);
 	return {
 		contract: {
 			criteria, constraints: [], budget, autonomy: lowestAutonomy(autonomy, project.maxAutonomy, "L2"),
@@ -110,57 +112,95 @@ function fallbackDraft(project: ProjectConfig, goal: string, background?: string
 			effects: ["repo_write", "branch_push"], credentialTtlMin: 60,
 		},
 		subtasks: [], origin: { kind: "fallback" }, openQuestions: ["自动起草失败，请补充验收标准", ...(missing ? [missing] : [])],
-		...(isRisky(`${goal}\n${background ?? ""}`) ? { risky: true as const } : {}),
+		...(risky ? { risky: true as const, risk: { words, ...(said ? { model: "yes" as const, ...(said.reason ? { reason: said.reason } : {}) } : {}), ...(missing ? { asks: [missing] } : {}) } } : {}),
 	};
 }
 
+type AutoEvents = Extract<TaskEventBody, { type: "intent.revised" | "contract.drafted" | "contract.confirmed" }>[];
+
 /**
  * 触发建的任务按模板直接确认（PRD S-2）。判据、约束、预算、范围全部出自模板与项目配置，不经模型，
- * 事件里的话只留在背景资料里。任何一条不满足就照常起草、等人确认。
+ * 事件里的话只留在背景资料里。任何一条不满足就返回 undefined：照常起草、等人确认。
  */
-function autoConfirm(core: Core, task: Task, project: ProjectConfig): boolean {
+function autoPlan(core: Core, task: Task, project: ProjectConfig): { source: string; events: AutoEvents } | undefined {
 	const { tenantId, id } = task;
-	if (task.state !== "draft" || task.kind !== "task" || task.relations.parent) return false;
+	if (task.state !== "draft" || task.kind !== "task" || task.relations.parent) return undefined;
 	const ctx = core.sys(tenantId);
 	const source = /^trigger:(.+)$/.exec(core.store.events(ctx, id)[0]!.actor.id)?.[1];
 	// 没人看过，也就没人能说这件危险的事该做、怎样算做对：模板里写了什么都一样
-	if (isRisky([task.intent.goal, task.title, task.intent.background].join("\n"))) return false;
+	if (isRisky([task.intent.goal, task.title, task.intent.background].join("\n"))) return undefined;
 	const rule = source === undefined ? undefined : core.templates.autoRule(tenantId, project.id, task.taskType, source);
-	if (!rule) return false;
+	if (!rule) return undefined;
 	const template = core.templates.forDraft(tenantId, project.id, task.taskType, "")!;
 	const multi = project.repos.length > 1;
 	const repos = multi ? [...new Set(template.criteria.flatMap((c) => c.repo ?? []))] : [project.repos[0]!.id];
-	if (template.notes?.length || template.subtasks?.length || !repos.length || !template.criteria.some((c) => c.command)) return false;
+	if (template.notes?.length || template.subtasks?.length || !repos.length || !template.criteria.some((c) => c.command)) return undefined;
 	const wanted = lowestAutonomy(template.autonomy ?? project.defaults.autonomy, project.maxAutonomy, "L3");
 	const autonomy = lowestAutonomy(wanted, ...repos.map((repo) => core.autonomy.effective(ctx, task.taskType, repo, wanted)));
-	if (autonomy !== "L2" && autonomy !== "L3") return false;
-	return core.tx(() => {
-		const { n } = core.settings.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_orch_auto WHERE tenant_id=? AND project=? AND task_type=? AND source=? AND at>?",
-			tenantId, project.id, task.taskType, source!, core.now() - DAY)!;
-		if (n >= rule.dailyLimit) return false;
-		const budget = template.budget ?? project.defaults.budget;
-		const contract: Contract = {
-			criteria: template.criteria.map((c, i) => ({ id: `c${i + 1}`, text: c.text, check: c.check, ...(c.command ? { command: c.command } : {}), ...(multi && c.repo ? { repo: c.repo } : {}), ...(c.filler ? { filler: true } : {}), status: "pending", evidenceRefs: [] })),
-			constraints: template.constraints ?? [], budget, autonomy,
-		};
-		const scope: Scope = {
-			resources: repos.map((repo) => ({ kind: "repo", id: repo, access: "write" })), memoryNamespaces: ["org", `project:${project.id}`, `procedural:${project.id}`],
-			effects: ["repo_write", "branch_push"], credentialTtlMin: Math.min(60, Math.max(1, Math.ceil(budget.timeMin))),
-		};
-		const name = clip(`${rule.template.name}（${source}）`, 80);
-		core.append(tenantId, ctx.actor, id,
+	if (autonomy !== "L2" && autonomy !== "L3") return undefined;
+	const { n } = core.settings.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_orch_auto WHERE tenant_id=? AND project=? AND task_type=? AND source=? AND at>?",
+		tenantId, project.id, task.taskType, source!, core.now() - DAY)!;
+	if (n >= rule.dailyLimit) return undefined;
+	const budget = template.budget ?? project.defaults.budget;
+	const contract: Contract = {
+		criteria: template.criteria.map((c, i) => ({ id: `c${i + 1}`, text: c.text, check: c.check, ...(c.command ? { command: c.command } : {}), ...(multi && c.repo ? { repo: c.repo } : {}), ...(c.filler ? { filler: true } : {}), status: "pending", evidenceRefs: [] })),
+		constraints: template.constraints ?? [], budget, autonomy,
+	};
+	const scope: Scope = {
+		resources: repos.map((repo) => ({ kind: "repo", id: repo, access: "write" })), memoryNamespaces: ["org", `project:${project.id}`, `procedural:${project.id}`],
+		effects: ["repo_write", "branch_push"], credentialTtlMin: Math.min(60, Math.max(1, Math.ceil(budget.timeMin))),
+	};
+	const name = clip(`${rule.template.name}（${source}）`, 80);
+	return {
+		source: source!,
+		events: [
 			// 事件标题是外人写的：没人看过就不能当目标
 			{ type: "intent.revised", title: name, goal: `按模板「${rule.template.name}」处理来自 ${source} 的事件，事件内容见背景资料`, background: `${task.intent.background}\n事件标题：${task.title}` },
 			{ type: "contract.drafted", draft: { contract, scope, subtasks: [], openQuestions: [], origin: { kind: "template", templateId: template.id, templateName: rule.template.name } } },
-			{ type: "contract.confirmed", contract, scope, subtasks: [], auto: { source: source!, setBy: rule.setBy, templateId: template.id } });
-		core.settings.db.run("INSERT INTO tna_orch_auto (tenant_id, project, task_type, source, task_id, at) VALUES (?,?,?,?,?,?)", tenantId, project.id, task.taskType, source!, id, core.now());
-		return true;
+			{ type: "contract.confirmed", contract, scope, subtasks: [], auto: { source: source!, setBy: rule.setBy, templateId: template.id } },
+		],
+	};
+}
+
+type Auto = { done: true } | { done: false; risk?: RiskAnswer; why?: string };
+
+/** 能自动确认的，配了模型就先问它一句；没有明确说不会，就等人（技术方案 §6.0.1） */
+async function autoConfirm(core: Core, task: Task, project: ProjectConfig): Promise<Auto> {
+	const { tenantId, id } = task;
+	if (!autoPlan(core, task, project)) return { done: false };
+	const { askRisk } = core.settings;
+	let said: RiskAnswer | undefined;
+	if (askRisk) {
+		// 草案里会另写预算用完了
+		if (draftShortfall(task, project)) return { done: false };
+		const { title, intent: { goal, background } } = task;
+		try {
+			said = await core.trace.begin(task, { kind: "draft", name: "问模型会不会动到收不回来的东西" }).run(
+				() => core.withTimeout(askRisk({ title, goal, ...(background ? { background } : {}) }, core.meter(tenantId, id))), (r) => ({ attrs: { answer: r ? (r.yes ? "yes" : "no") : "none" } }));
+		} catch (err) {
+			console.error("[tna] 自动确认之前没问成模型", errorText(err));
+		}
+		if (!said) return { done: false, why: "没有自动开工：这件事会不会动到收不回来的东西，模型没有答上来，要你看过再确认" };
+		if (said.yes) return { done: false, risk: said };
+	}
+	if (core.stopped) return { done: true };
+	return core.tx(() => {
+		// 问的这会儿有人补了话（也记在 intent 里）、规则或额度变了，都按现在的再核一遍
+		const fresh = core.store.get(core.sys(tenantId), id);
+		const plan = hashOf(fresh.intent) === hashOf(task.intent) ? autoPlan(core, fresh, project) : undefined;
+		if (!plan) return { done: false };
+		const events = plan.events.map((e) => (e.type === "contract.drafted" && said ? { ...e, draft: { ...e.draft, risk: { words: false, model: "no" as const } } } : e));
+		core.append(tenantId, core.sys(tenantId).actor, id, ...events);
+		core.settings.db.run("INSERT INTO tna_orch_auto (tenant_id, project, task_type, source, task_id, at) VALUES (?,?,?,?,?,?)", tenantId, project.id, task.taskType, plan.source, id, core.now());
+		return { done: true };
 	});
 }
 
 export function draftTask(core: Core, tenantId: string, taskId: string): Promise<void> {
 	return core.job(`draft\0${tenantId}\0${taskId}`, async () => {
 		const ctx = core.sys(tenantId);
+		// 自动确认之前问出来的「会」，目标没变就一直算数
+		let risk: RiskAnswer | undefined;
 		for (;;) {
 			const task = core.store.get(ctx, taskId);
 			if (task.state !== "draft" && task.state !== "clarifying") return;
@@ -169,11 +209,16 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 			const { goal } = task.intent;
 			const supplements = attachedMessages(core, task);
 			const background = [task.intent.background, ...supplements.map((m) => `补充说明：${m.text}`)].filter(Boolean).join("\n");
-			if (!supplements.length && autoConfirm(core, task, project)) return;
+			const auto: Auto = supplements.length ? { done: false } : await autoConfirm(core, task, project);
+			if (auto.done) return;
+			risk = auto.risk ?? risk;
+			const { risk: last } = task.draft ?? {};
+			// 上一份草案里模型说过会，这次又问不成：不能因此就当没说过
+			const riskBefore = last?.model === "yes" ? { yes: true, ...(last.reason ? { reason: last.reason } : {}) } : undefined;
 			const template = core.templates.forDraft(tenantId, project.id, task.taskType, goal);
 			const request: DraftRequest = {
 				...(template ? { template } : {}),
-				goal, ...(background ? { background } : {}),
+				goal, ...(background ? { background } : {}), ...(risk ? { risk } : {}), ...(riskBefore ? { riskBefore } : {}),
 				project: {
 					id: project.id, name: project.name, owner: project.owners[0] ?? "", aliases: project.aliases, repos: project.repos,
 					defaults: { ...project.defaults, maxAutonomy: project.maxAutonomy }, taskTypes: project.taskTypes,
@@ -193,15 +238,19 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 					(d) => ({ attrs: { origin: d.origin.kind, criteria: d.contract.criteria.length, subtasks: d.subtasks.length } }));
 			} catch (err) {
 				console.error("[tna] 契约起草失败", errorText(err));
-				draft = fallbackDraft(project, goal, background);
+				draft = fallbackDraft(project, goal, background, risk ?? riskBefore);
 			}
+			if (auto.why) draft = { ...draft, openQuestions: [auto.why, ...draft.openQuestions] };
 			if (short) draft = { ...draft, openQuestions: [short, ...draft.openQuestions] };
 			if (core.stopped) return;
 			const fresh = core.store.get(ctx, taskId);
 			if (fresh.state !== "draft" && fresh.state !== "clarifying") return;
 			const ids = supplements.map((m) => m.id);
 			// 起草期间目标或补充说明又变了：按新的再来一次
-			if (hashOf(fresh.intent) !== hashOf(task.intent) || !sameMessages(core, fresh, ids)) continue;
+			if (hashOf(fresh.intent) !== hashOf(task.intent) || !sameMessages(core, fresh, ids)) {
+				if (fresh.intent.goal !== goal || fresh.intent.background !== task.intent.background) risk = undefined;
+				continue;
+			}
 			core.tx(() => {
 				core.append(tenantId, ctx.actor, taskId, { type: "contract.drafted", draft });
 				core.update(tenantId, taskId, (s) => { s.drafted = ids; });

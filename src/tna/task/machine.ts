@@ -1,6 +1,6 @@
 import { TnaError, type TnaErrorCode } from "../db.ts";
 import { IRREVERSIBLE_EFFECTS, TASK_STATES } from "../types.ts";
-import { isHighRiskGoal, missingCriterion } from "./high-risk.ts";
+import { isHighRiskGoal, missingCriterion, riskSaid } from "./high-risk.ts";
 import type {
 	Actor, BallHolder, Budget, DecisionRequest, Release, ResourceGrant, Scope, Task, TaskEvent, TaskEventBody, TaskEventType, TaskState,
 } from "../types.ts";
@@ -65,6 +65,8 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"risk.assessed": { from: OPEN_STATES, actors: ["system"] },
 	"constraints.checked": { from: OPEN_STATES, actors: ["system"] },
 	"finding.dismissed": { from: ["in_review"], actors: H },
+	// draft：派生的子任务没有自己的草案
+	"high_risk.dismissed": { from: ["draft", "clarifying"], actors: H },
 	"autonomy.changed": { from: OPEN_STATES, actors: HS },
 	"executor.changed": { from: OPEN_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
@@ -220,7 +222,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 			need(c.check !== "machine" || text(c.command), `机器判据缺少 command：${c.id}`);
 			need(c.status === "pending" && c.evidenceRefs?.length === 0, "确认时判据只能是 pending 且不带证据");
 		}
-		const missing = missingCriterion(t.intent, criteria, b.scope, t.draft?.risky);
+		const missing = missingCriterion(t.intent, criteria, b.scope, riskSaid(t));
 		need(!missing, missing ?? "");
 		need(isBudget(b.contract.budget), "预算必须是非负数");
 		need(AUTONOMY.includes(b.contract.autonomy), "未知的自主等级");
@@ -314,6 +316,10 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	"finding.dismissed": (t, b) => {
 		need(text(b.reason), "需要说明为什么是误报");
 		need(t.evidence.some((e) => e.id === b.evidenceId && (e.kind === "verifier" || e.kind === "irreversible") && e.ok === false && !e.dismissed), "没有这条可以驳回的验证意见");
+	},
+	"high_risk.dismissed": (t, b) => {
+		need(!t.notHighRisk && (t.draft?.risky || isHighRiskGoal(`${t.intent.goal}\n${t.intent.background ?? ""}`)), "这件事没有算成高风险，或者已经标过了", "invalid_transition");
+		need(b.reason === undefined || text(b.reason), "原因不能是空的");
 	},
 	"self_check.failed": (_t, b) => need(text(b.reason), "需要说明自检失败原因"),
 	"review.ready": (t) => need(t.risk, "尚未评估风险，不能进入审阅", "invalid_transition"),
@@ -539,7 +545,16 @@ function dismiss(t: Task, evidenceId: string, by: { by: string; reason: string; 
 function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 	switch (b.type) {
 		case "task.created": fail("invalid_transition", "任务已存在");
-		case "contract.drafted": t.draft = b.draft; break;
+		case "contract.drafted":
+			t.draft = b.draft;
+			delete t.notHighRisk;
+			break;
+		case "high_risk.dismissed": {
+			t.notHighRisk = { by: e.actor.id, at: e.at, ...(b.reason === undefined ? {} : { reason: b.reason }) };
+			const asks = t.draft?.risk?.asks ?? [];
+			if (t.draft) t.draft = { ...t.draft, openQuestions: t.draft.openQuestions.filter((q) => !asks.includes(q)) };
+			break;
+		}
 		case "contract.confirmed":
 			t.contract = b.contract;
 			assignAgent(t);
@@ -631,6 +646,8 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "review.ready": t.submissions++; break;
 		case "comment.withdrawn": t.comments.find((c) => c.id === b.commentId)!.status = "withdrawn"; break;
 		case "intent.revised":
+			// 说「不是」是对着原来那几句话说的；新草案还没出来，这会儿也不能沿用
+			if (b.goal !== t.intent.goal || (b.background ?? t.intent.background) !== t.intent.background) delete t.notHighRisk;
 			t.intent = { ...t.intent, goal: b.goal, ...(b.background === undefined ? {} : { background: b.background }) };
 			if (b.title) t.title = b.title;
 			break;

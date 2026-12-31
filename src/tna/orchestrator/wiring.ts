@@ -5,10 +5,11 @@ import { TnaApp } from "./app.ts";
 import { ModelError } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import type { Task, Usage } from "../types.ts";
-import type { DecisionClearer, DraftFn, Meter, RouteFn, JudgeFn, ThemeFn, TnaAppOptions, ReviewIrreversibleFn, TriageAgent, VerifyFn } from "./settings.ts";
+import type { AskRiskFn, DecisionClearer, DraftFn, Meter, RouteFn, JudgeFn, ThemeFn, TnaAppOptions, ReviewIrreversibleFn, TriageAgent, VerifyFn } from "./settings.ts";
 import { activeSpan } from "../trace/store.ts";
 import { reviewIrreversible } from "./irreversible.ts";
 import { judgeReversible } from "./reversibility-prompt.ts";
+import { askRisk } from "./risky.ts";
 import { judgeStep } from "./triage.ts";
 import { verify } from "./verifier.ts";
 
@@ -25,7 +26,7 @@ export interface TnaModels {
 	verifier?: { same?: ModelClient; different?: ModelClient | readonly ModelClient[] };
 }
 
-export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" | "verify" | "judge" | "sameTheme" | "triage" | "reviewIrreversible" | "clearDecision"> {
+export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "askRisk" | "route" | "verify" | "judge" | "sameTheme" | "triage" | "reviewIrreversible" | "clearDecision"> {
 	models?: TnaModels;
 	attribution?: { threshold: number; margin: number };
 }
@@ -74,6 +75,8 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 		return draftContract({ ...rest, ...timeout, ...(model ? { model } : {}) });
 	};
 
+	const ask: AskRiskFn | undefined = models.drafter && ((about, meter) => askRisk(metered(models.drafter, meter)!, about, options.modelTimeoutMs));
+
 	const route: RouteFn = async (text, actor, tasks, projects, confirmationsLeft, meter, history) => {
 		const model = metered(models.attribution, meter);
 		const { decision, scores, byModel } = await routeAttribution(
@@ -110,5 +113,5 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 	}, metered(models.irreversible, meter)!));
 	const { irreversible } = models;
 	const clearDecision: DecisionClearer | undefined = irreversible && { id: irreversible.id, judge: (question, meter) => judgeReversible(question, metered(irreversible, meter)!, options.modelTimeoutMs ?? 120_000) };
-	return new TnaApp({ ...rest, draft, route, verify: check, ...(calibrateSameModel ? { calibrateSameModel } : {}), ...(judge ? { judge } : {}), ...(sameTheme ? { sameTheme } : {}), ...(triage ? { triage } : {}), ...(second ? { reviewIrreversible: second } : {}), ...(clearDecision ? { clearDecision } : {}) });
+	return new TnaApp({ ...rest, draft, route, verify: check, ...(ask ? { askRisk: ask } : {}), ...(calibrateSameModel ? { calibrateSameModel } : {}), ...(judge ? { judge } : {}), ...(sameTheme ? { sameTheme } : {}), ...(triage ? { triage } : {}), ...(second ? { reviewIrreversible: second } : {}), ...(clearDecision ? { clearDecision } : {}) });
 }

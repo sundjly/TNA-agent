@@ -1,5 +1,5 @@
 /** 高风险任务要有一条能判断做没做对的验收标准，才能开工（技术方案 §4.1）。纯函数。 */
-import { IRREVERSIBLE_EFFECTS, type Criterion, type Scope } from "../types.ts";
+import { IRREVERSIBLE_EFFECTS, type Criterion, type Scope, type Task } from "../types.ts";
 
 /** 出现就算。按类别列，补词时补进对应的一类 */
 const ALWAYS = [
@@ -65,9 +65,12 @@ export function isFiller(c: Criterion, goal: string): boolean {
 	return said.startsWith(HOLLOW) && wanted.startsWith(said.slice(HOLLOW.length));
 }
 
-/** 不能确认的理由；可以确认返回 undefined。risky：任务层自己认不出、编排层认出来的（目标里写了危险命令） */
+/** 起草时的结论；人标过「不是」的以人为准。undefined = 没有结论，按词表 */
+export const riskSaid = (t: Pick<Task, "draft" | "notHighRisk">): boolean | undefined => (t.notHighRisk ? false : t.draft?.risky);
+
+/** 不能确认的理由；可以确认返回 undefined。risky：true = 编排层或模型认出来的；false = 人说了不是，不再看词表；不给就按词表 */
 export function missingCriterion(intent: { goal: string; background?: string }, criteria: readonly Criterion[], scope?: Scope, risky?: boolean): string | undefined {
-	const high = risky || isHighRiskGoal(`${intent.goal}\n${intent.background ?? ""}`) || scope?.effects.some((e) => IRREVERSIBLE_EFFECTS.has(e));
+	const high = (risky ?? isHighRiskGoal(`${intent.goal}\n${intent.background ?? ""}`)) || scope?.effects.some((e) => IRREVERSIBLE_EFFECTS.has(e));
 	if (!high || criteria.some((c) => !isFiller(c, intent.goal))) return undefined;
-	return `这件事风险高，还缺一条能判断做没做对的验收标准：现在只有系统补的（${criteria.map((c) => c.text).join("；")}）。补一条再确认，写明看到什么结果才算对。网页在「验收标准」里加，命令行用 tna confirm <任务> --add "……"`;
+	return `这件事风险高，还缺一条能判断做没做对的验收标准：现在只有系统补的（${criteria.map((c) => c.text).join("；")}）。补一条再确认，写明看到什么结果才算对。网页在「验收标准」里加，命令行用 tna confirm <任务> --add "……"。其实不是高风险的，在网页点「不是高风险」，或用 tna task not-high-risk <任务>`;
 }

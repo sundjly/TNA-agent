@@ -80,3 +80,4 @@ export function inboxRoute(item: { id: string; category: string; taskId: string 
 export function sidebarGroups(tasks: object[], items: object[], project?: string): { needs: SideRow[]; working: SideRow[]; settled: SideRow[]; waiting: Set<string> };
 export function formatWhen(ts: number, now: number): string;
 export function searchEntries<T extends { title: string; hint?: string; keywords?: string }>(query: string, entries: T[]): T[];
+export function riskNotes(task: object): string[];

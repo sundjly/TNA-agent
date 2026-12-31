@@ -3,7 +3,8 @@
  * 前三项用合成标注样本，数字不代表真实流量；给了库文件时，把库里每份上下文清单重新编译并比对。
  * 归属判断的两份「开发样本」是调规则时看着的，只防退步；「独立样本」先于代码提交、不用来调，只报告不设闸。
  * 契约起草：不给模型时用冻结的回答守起草逻辑，给了 `--model` 再用现在的提示词真起草一遍，只报告。
- * `--model claude|codex|claude/<模型>|<tna.json>` 让独立样本、契约起草和历史重放走模型（会真的调用模型、花钱）。
+ * `--model claude|codex|claude/<模型>|<tna.json>|<端点.json>` 让独立样本、契约起草、高风险识别和历史重放走模型（会真的调用模型、花钱）。
+ * `--high-risk`（可配 `--model`）：只跑高风险识别，比「词表」和「词表 + 模型」两列。没照着调过的那份只报数，不打印是哪几句。
  * `--history`（要给库文件）：用人改过的归属给归属判断打分，用人确认过的契约给草案打分，默认不打印消息原文，`--show-text` 才打印。
  * 再给 `--policy <change.json> --project <id> [--tenant <id>]`，就拿新的路由参数把该项目的历史任务重编译一遍，和现行策略比。
  * `--irreversible <样本.json>`（可重复）配 `--model <配置>`：不可逆复核的收益，见 tna-eval-irreversible.ts。配置是 tna.json（取 models.irreversible）
@@ -22,7 +23,7 @@ import { makePolicy } from "../src/tna/memory/policies.ts";
 import { MemoryService } from "../src/tna/memory/service.ts";
 import { AgentModelClient } from "../src/tna/agents/model-client.ts";
 import { type AttributionDecision, type AttributionInput, type AttributionProject, decide, routeAttribution, scoreAttribution } from "../src/tna/orchestrator/attribution.ts";
-import { againstConfirmed, type DraftCase, type DraftScore, scoreDrafts, scoreHighRisk, scoreWords, type WordSample } from "../src/tna/orchestrator/draft-eval.ts";
+import { againstConfirmed, countRisky, type DraftCase, type DraftScore, type RiskCount, scoreDrafts, scoreHighRisk, scoreWords, type WordSample } from "../src/tna/orchestrator/draft-eval.ts";
 import { draftContract, type ProjectInfo } from "../src/tna/orchestrator/drafter.ts";
 import { isRisky } from "../src/tna/orchestrator/risky.ts";
 import { isFiller } from "../src/tna/task/high-risk.ts";
@@ -89,13 +90,26 @@ function unseen(): void {
 	}
 }
 
-/** 写词表之前就定下、没照着调过的句子：要看认得出多少，看这两行。只报告；照着它改过词表就得另换一份 */
-function unseenWords(): void {
-	const sample = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-high-risk-holdout.json"), "utf8")) as WordSample;
-	const { missed, falseAlarm } = scoreWords(sample);
-	for (const [name, n, total] of [["认出", sample.risky.length - missed.length, sample.risky.length], ["把平常的话当成高风险", falseAlarm.length, sample.plain.length]] as const) {
-		results.push({ name: `高风险认词，没照着调过的样本：${name}`, value: `${percent(n / total)}（${n}/${total}）`, n: `n=${total}`, threshold: "只报告", ok: undefined, detail: [] });
+const fixture = <T>(name: string): T => JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures", name), "utf8")) as T;
+interface DraftFixture { cases: DraftCase[]; project: ProjectInfo; promptHash: string; promptRun: string }
+
+/**
+ * 高风险识别，两列：词表、词表 + 模型。没照着调过的那份是写词表和提示词之前就定下的，要看认得出多少看它；
+ * 只报数，不说漏了哪几句：照着它改过词表或提示词，就得另换一份。
+ */
+async function highRisk(by: Judge | undefined): Promise<string[]> {
+	const { project, promptHash, promptRun } = fixture<DraftFixture>("tna-draft-cases.json");
+	const of = (n: number, total: number) => `${percent(n / total)}（${n}/${total}）`;
+	const lines = [`高风险识别（只报告，不设闸）：词表 | 词表 + 模型${by ? ` ${by.model.id}` : "（没跑：要给 --model）"}`, `  起草提示词 ${promptHash}：${promptRun}`];
+	for (const [label, file] of [["没照着调过的样本", "tna-high-risk-holdout.json"], ["照着调过词表的样本", "tna-high-risk-words.json"]] as const) {
+		const sample = fixture<WordSample>(file);
+		const words = await countRisky(sample, project);
+		const both = by && await quietly(() => countRisky(sample, project, by.model, AT_ONCE));
+		const row = (name: string, pick: (c: RiskCount) => [number, number]) => `  ${label}：${name}  ${of(...pick(words))} | ${both ? of(...pick(both)) : "—"}`;
+		lines.push(row("该认的认出", (c) => [c.caught, c.positive]), row("平常的误报", (c) => [c.falseAlarm, c.negative]));
+		if (both) lines.push(`  ${label}：模型没答上来  ${both.silent}/${both.positive + both.negative}（这些只按词表算）`);
 	}
+	return lines;
 }
 
 const AT_ONCE = 4;
@@ -107,6 +121,9 @@ function judge(spec: string, role: "attribution" | "drafter"): Judge {
 	if (kind === "claude" || kind === "codex") {
 		return { model: new AgentModelClient({ id: kind, name: kind, kind, command: kind, args: [], passEnv: [], env: {} }, named ?? (kind === "claude" ? "sonnet" : undefined)) };
 	}
+	// 单独写的一个端点，和 --irreversible 认的是同一种
+	const raw = JSON.parse(readFileSync(resolve(spec), "utf8")) as { baseUrl?: string; model?: string };
+	if (raw.baseUrl && raw.model) return { model: reviewer(spec).model };
 	const config = loadServerConfig(resolve(spec));
 	const source: ModelSource | undefined = config.models[role];
 	if (!source) throw new Error(role === "drafter" ? "配置里没有起草用的模型" : "配置里没有归属判断用的模型");
@@ -116,19 +133,18 @@ function judge(spec: string, role: "attribution" | "drafter"): Judge {
 
 /** 契约起草：冻结的回答守逻辑（设闸），真模型守提示词（只报告） */
 async function drafting(by: Judge | undefined): Promise<string[]> {
-	const { cases, project } = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-draft-cases.json"), "utf8")) as { cases: DraftCase[]; project: ProjectInfo };
+	const { cases, project } = fixture<DraftFixture>("tna-draft-cases.json");
 	const told = (s: DraftScore) => s.missed.map((m) => `${m.id}：没说到「${m.point}」`);
 	const frozen = await quietly(() => scoreDrafts(cases, project, "frozen"));
 	check("契约起草：判据说到该说的点（冻结回答）", frozen.points.hit, frozen.points.total, THRESHOLDS.draftPoints, told(frozen));
 	const share = frozen.filler.count / frozen.filler.total;
 	results.push({ name: "契约起草：系统补的判据占比（冻结回答）", value: `${percent(share)}（${frozen.filler.count}/${frozen.filler.total}）`, n: `n=${frozen.filler.total}`, threshold: `≤ ${percent(THRESHOLDS.draftFiller)}`, ok: share <= THRESHOLDS.draftFiller, detail: [] });
 	const risky = scoreHighRisk(cases);
-	const words = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-high-risk-words.json"), "utf8")) as WordSample;
+	const words = fixture<WordSample>("tna-high-risk-words.json");
 	const tuned = scoreWords(words);
 	const hit = risky.truePositive + words.risky.length - tuned.missed.length;
 	check("契约起草：高风险目标命中（照着调过的样本，不是召回率）", hit, risky.positive + words.risky.length, THRESHOLDS.draftRiskHit, [...risky.missed, ...tuned.missed].map((id) => `${id}：没认出来`));
 	check("契约起草：高风险目标精度（同一份样本）", hit, hit + risky.falseAlarm.length + tuned.falseAlarm.length, THRESHOLDS.draftRiskPrecision, [...risky.falseAlarm, ...tuned.falseAlarm].map((id) => `${id}：误报`));
-	unseenWords();
 	const none = await quietly(() => scoreDrafts(cases, project, "none"));
 	const open = [...new Set([...frozen.unguarded, ...none.unguarded])];
 	check("契约起草：认出高风险又只有系统补的判据时拦得住", risky.truePositive - open.length, risky.truePositive, 1, open);
@@ -382,12 +398,12 @@ async function replay(file: string, wanted?: Wanted, after?: (db: TnaDb) => Prom
 }
 
 const usage = (why: string): never => {
-	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|claude/<模型>|<tna.json>] [--history [--actor <id>] [--show-text]]\n      或 --irreversible <样本.json> --model <tna.json|端点.json> [--open] [--limit <n>] [--max-usd <n>] [--at-once <n>] [--out <结果.json>]`);
+	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|claude/<模型>|<tna.json>|<端点.json>] [--high-risk] [--history [--actor <id>] [--show-text]]\n      或 --irreversible <样本.json> --model <tna.json|端点.json> [--open] [--limit <n>] [--max-usd <n>] [--at-once <n>] [--out <结果.json>]`);
 	process.exit(2);
 };
 const args = (() => {
 	try {
-		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" }, model: { type: "string" }, history: { type: "boolean" }, actor: { type: "string" }, "show-text": { type: "boolean" }, irreversible: { type: "string", multiple: true }, limit: { type: "string" }, "max-usd": { type: "string" }, "at-once": { type: "string" }, open: { type: "boolean" }, out: { type: "string" } } });
+		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" }, model: { type: "string" }, history: { type: "boolean" }, actor: { type: "string" }, "show-text": { type: "boolean" }, irreversible: { type: "string", multiple: true }, limit: { type: "string" }, "max-usd": { type: "string" }, "at-once": { type: "string" }, open: { type: "boolean" }, "high-risk": { type: "boolean" }, out: { type: "string" } } });
 	} catch (err) {
 		return usage(err instanceof Error ? err.message : String(err));
 	}
@@ -422,21 +438,25 @@ if (args.values.policy !== undefined) {
 		usage(`读不了策略文件：${err instanceof Error ? err.message : String(err)}`);
 	}
 }
-attribution("开发样本一", "tna-attribution-cases.json");
-attribution("开发样本二", "tna-attribution-holdout.json");
-risk();
 let by: Judge | undefined;
 let drafter: Judge | undefined;
 if (args.values.model !== undefined) {
 	try {
-		by = judge(args.values.model, "attribution");
+		if (!args.values["high-risk"]) by = judge(args.values.model, "attribution");
 		drafter = judge(args.values.model, "drafter");
 	} catch (err) {
 		usage(`读不了模型配置：${err instanceof Error ? err.message : String(err)}`);
 	}
 }
 if (args.values.history && !file) usage("--history 需要给库文件");
-const routingReport: string[] = await drafting(drafter);
+if (args.values["high-risk"]) {
+	for (const line of await highRisk(drafter)) console.log(line);
+	process.exit(0);
+}
+attribution("开发样本一", "tna-attribution-cases.json");
+attribution("开发样本二", "tna-attribution-holdout.json");
+risk();
+const routingReport: string[] = [...await highRisk(drafter), ...await drafting(drafter)];
 for (const [name, set] of [["独立样本", "tna-attribution-independent.json"], ["盲测样本", "tna-attribution-blind.json"]] as const) {
 	routingReport.push(...await independent(name, set, undefined), ...by ? await independent(name, set, by) : []);
 }

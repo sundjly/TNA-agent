@@ -8,7 +8,8 @@ import { ModelError, parseJsonObject } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import { neutralizeUserText } from "./prompt.ts";
 import { asObject, cleanList, cleanText, own } from "./report.ts";
-import { isRisky } from "./risky.ts";
+import { RISK_ASK } from "./risk-prompt.ts";
+import { isRisky, parseRisk, type RiskAnswer } from "./risky.ts";
 
 export interface CheckCommand { id: string; label: string; command: string }
 export interface ProjectRepo { id: string; name: string; checks: CheckCommand[]; sensitivePaths?: string[] }
@@ -51,6 +52,10 @@ export interface DraftInput {
 	agents?: readonly { id: string; name: string }[];
 	model?: ModelClient;
 	timeoutMs?: number;
+	/** 起草之前已经单独问过、说会动到收不回来的东西：这次说不会也不改 */
+	risk?: RiskAnswer;
+	/** 上一份草案里模型说过会：这次没答上来才用 */
+	riskBefore?: RiskAnswer;
 }
 
 const AUTONOMY: readonly AutonomyLevel[] = ["L0", "L1", "L2", "L3", "L4"];
@@ -214,10 +219,11 @@ machine 判据只能用 checkId 引用给定的检查，不能自己写命令。
 同一仓库的子任务可以有先后：写了 dependsOn，后一个就从前一个做完的代码上接着做。relay 为 false 的仓库做不到，要依赖就合成一个。
 目标或背景里点名了让哪个 agent 做哪部分时，按那个分工拆 subtasks，并在 agent 里写给定的编号；没有点名就不要写 agent。
 同一仓库的同一个检查只写一条判据；现有检查证明不了的要求用 human，不要写成 machine。
-给人看的文字（判据、约束、问题、子任务目标）用 goal 所用的语言写。`;
+给人看的文字（判据、约束、问题、子任务目标）用 goal 所用的语言写。
+${RISK_ASK}`;
 
 /** failure：配了模型却没用上它的回答，要让确认契约的人知道 */
-async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promise<{ proposed?: Proposed; failure?: string }> {
+async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promise<{ proposed?: Proposed; failure?: string; risk?: RiskAnswer }> {
 	if (!input.model) return {};
 	const user = JSON.stringify({
 		goal: neutralizeUserText(input.goal),
@@ -232,7 +238,9 @@ async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promis
 		const { text } = await input.model.complete({ system: SYSTEM, user, maxTokens: 16_000, ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) });
 		const json = parseJsonObject(text);
 		const proposed = json && parseProposal(json, repos);
-		return proposed ? { proposed } : { failure: "模型的回答不符合格式" };
+		// 契约用不上，这一句说清楚了的照样算数
+		const risk = parseRisk(json);
+		return { ...(proposed ? { proposed } : { failure: "模型的回答不符合格式" }), ...(risk ? { risk } : {}) };
 	} catch (err) {
 		return { failure: err instanceof ModelError ? err.message : "模型调用出错" };
 	}
@@ -245,7 +253,7 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	const text = `${input.goal}\n${input.background ?? ""}`;
 	const mentioned = project.repos.filter((r) => mentions(text, r.id) || mentions(text, r.name));
 	const base = mentioned.length ? mentioned : project.repos;
-	const { proposed, failure } = await propose(input, base);
+	const { proposed, failure, risk: answered } = await propose(input, base);
 	const narrowed = base.filter((r) => proposed?.repos?.includes(r.id));
 	const repos = narrowed.length ? narrowed : base;
 	const multi = project.repos.length > 1;
@@ -308,14 +316,18 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	// 模型只能把自主级别往下调；它最高只会说 L3，对有授权的单元说 L3 不算下调
 	let autonomy = minLevel(granted ? "L4" : template?.autonomy ?? project.defaults.autonomy, project.defaults.maxAutonomy);
 	if (proposed?.autonomy && proposed.autonomy !== "L0" && !(granted && proposed.autonomy >= "L3")) autonomy = minLevel(autonomy, proposed.autonomy);
-	const risky = isRisky(text);
+	const words = isRisky(text);
+	const said = input.risk?.yes ? input.risk : answered ?? input.riskBefore;
+	const risky = words || said?.yes === true;
+	const asks: string[] = [];
 	// 高风险的事，模型只写了一句「单测通过」，和系统补的一样证明不了什么
 	if (risky && criteria.every((c) => c.filler || bare(c))) for (const c of criteria) c.filler = true;
 	if (risky) {
 		autonomy = minLevel(autonomy, "L2");
-		openQuestions.push("目标涉及高风险操作，执行前需要人看一眼范围与计划");
+		asks.push("目标涉及高风险操作，执行前需要人看一眼范围与计划");
 		const missing = missingCriterion({ goal: input.goal, ...(input.background ? { background: input.background } : {}) }, criteria, undefined, true);
-		if (missing) openQuestions.push(missing);
+		if (missing) asks.push(missing);
+		openQuestions.push(...asks);
 	}
 
 	const constraints = [...(input.template?.constraints ?? []), ...(proposed?.constraints ?? [])];
@@ -363,5 +375,6 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 		},
 		openQuestions,
 		...(risky ? { risky: true as const } : {}),
+		...(words || said ? { risk: { words, ...(said ? { model: said.yes ? "yes" as const : "no" as const } : {}), ...(said?.reason ? { reason: said.reason } : {}), ...(asks.length ? { asks } : {}) } } : {}),
 	};
 }

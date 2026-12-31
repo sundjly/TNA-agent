@@ -246,6 +246,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			r.view.task(r.params.id!);
 			return { task: r.view.publicTask(await app.redraft(r.ctx, r.params.id!, r.body)) };
 		}),
+		command("not-high-risk", obj({ expectedVersion: VERSION, reason: opt(TEXT) }), (r, id) => app.notHighRisk(r.ctx, id, r.body)),
 		command("cancel", REASON, (r, id) => app.cancel(r.ctx, id, r.body.reason)),
 		command("retry", REASON, (r, id) => app.retry(r.ctx, id, r.body.reason)),
 		command("takeover", undefined, (r, id) => app.takeOver(r.ctx, id)),

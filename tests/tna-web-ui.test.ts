@@ -1187,6 +1187,28 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("契约算成高风险：写明是谁说的、为什么；点「不是高风险」就去掉，正在改的内容还在", async () => {
+		const s = await open();
+		const { page, fx } = s;
+		const t = fx.db.tasks.get("t-contract");
+		const ask = "目标涉及高风险操作，执行前需要人看一眼范围与计划";
+		t.draft = { ...t.draft, risky: true, risk: { words: false, model: "yes", reason: "<img src=x onerror=alert(1)>导出后原表会清掉", asks: [ask] }, openQuestions: [...t.draft.openQuestions, ask] };
+		await go(page, "#/contract/t-contract");
+		const box = page.locator(".high-risk");
+		assert.match(await box.innerText(), /算成了高风险[\s\S]*模型认为会动到收不回来的东西：<img src=x onerror=alert\(1\)>导出后原表会清掉/);
+		assert.match(await page.locator(".questions").innerText(), /目标涉及高风险操作/);
+		await page.locator(".criterion-edit textarea").first().fill("我改过的一条");
+		await box.getByRole("button", { name: "不是高风险" }).click();
+		await page.locator(".not-high-risk", { hasText: "lin 说这件事不是高风险" }).waitFor();
+		assert.equal(writes(fx, "/not-high-risk")[0].body.expectedVersion, 3);
+		assert.equal(await box.count(), 0);
+		assert.doesNotMatch(await page.locator(".questions").innerText(), /目标涉及高风险操作/);
+		assert.equal(await page.locator(".criterion-edit textarea").first().inputValue(), "我改过的一条");
+		assert.equal(await page.getByText("草案在你编辑时更新了").count(), 0, "契约没变，不算过期");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("会话失效后换人登录：上一个人的导出内容和已查看记录都不在了", async () => {
 		const s = await open({ fixture: { mode: "production", token: "corp-jwt" }, login: false, allow: [401] });
 		const { page } = s;

@@ -595,6 +595,15 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		return { task: t };
 	});
 
+	route("POST", "/tasks/:id/not-high-risk", ({ params: [id], body, actor }) => {
+		const t = get(id);
+		need(t, "clarifying");
+		t.notHighRisk = { by: actor, at: Date.now(), ...(body.reason ? { reason: body.reason } : {}) };
+		t.draft = { ...t.draft, openQuestions: t.draft.openQuestions.filter((q) => !t.draft.risk?.asks?.includes(q)) };
+		emit(id, { type: "high_risk.dismissed" }, actor);
+		return { task: t };
+	});
+
 	route("POST", "/tasks/:id/merge", ({ params: [id], body, actor }) => {
 		const source = get(id);
 		const target = get(body.into);

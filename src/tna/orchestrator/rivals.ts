@@ -31,6 +31,8 @@ export function enterRivals(core: Core, ctx: Ctx, first: Task, contract: Contrac
 			intent: first.intent, ownership: { ...first.ownership, executor: `agent:${core.executorOf({ ...first, contract: { ...contract, executor } }).label}` },
 		});
 		core.append(ctx.tenantId, core.sys(ctx.tenantId).actor, twin.id, { type: "contract.drafted", draft: first.draft! });
+		// 人对这份契约说过「不是高风险」：同一份契约，同一句话
+		if (first.notHighRisk) core.store.append(ctx, twin.id, [{ type: "high_risk.dismissed", ...(first.notHighRisk.reason ? { reason: first.notHighRisk.reason } : {}) }]);
 		core.store.append(ctx, twin.id, [{ type: "contract.confirmed", contract: { ...contract, executor }, scope, subtasks: [], ...(first.size ? { size: first.size } : {}) }]);
 		ids.push(twin.id);
 	}

@@ -188,6 +188,8 @@ export interface TnaCommands {
 	accept(ctx: Ctx, taskId: string, input: AcceptInput): { task: Task; confirmed: number; required: number };
 	requestChanges(ctx: Ctx, taskId: string, input: { expectedVersion: number; summary: string; commentIds?: string[]; cause?: ReviewComment["cause"]; theme?: string; attentionMs?: number }): Task;
 	reject(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason: string; attentionMs?: number }): Task;
+	/** 人说这份草案不是高风险的事：词表和模型的结论都不再拦它，重新起草后作废 */
+	notHighRisk(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason?: string }): Task;
 	/** 人认定验证方的一条阻断意见说错了；taskId 可以是父任务 */
 	dismissFinding(ctx: Ctx, taskId: string, input: { expectedVersion: number; evidenceId: string; reason: string }): Task;
 	/** 没打扰人就放行的一步其实不该放行：记下来，并关掉这个项目的过滤 agent */

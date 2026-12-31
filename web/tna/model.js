@@ -446,6 +446,20 @@ export function contractProblem(task, form) {
 	return "";
 }
 
+/** 为什么算高风险，或者谁说了不是；网页和命令行说同样的话 */
+export function riskNotes(task) {
+	const { notHighRisk: no, draft } = task;
+	if (no) return [no.reason ? tr`${no.by} 说这件事不是高风险：${no.reason}。重新起草后会再看一遍。` : tr`${no.by} 说这件事不是高风险。重新起草后会再看一遍。`];
+	if (!draft?.risky) return [];
+	const { words = true, model, reason } = draft.risk ?? {};
+	return [
+		words && tr`目标或背景里提到了删除、上线、动钱、放权这类事。`,
+		model === "yes" && (reason ? tr`模型认为会动到收不回来的东西：${reason}` : tr`模型认为会动到收不回来的东西，没有说为什么。`),
+		model === "no" && tr`模型认为不会，但提到了就照样算。`,
+		model === undefined && tr`没有模型的判断，只按提到的词算。`,
+	].filter(Boolean);
+}
+
 // ── 事件时间线 ────────────────────────────────────────
 
 const RUN_REASON = labels({ first: "首次运行", changes: "按意见返工", self_check_failed: "自检未过，重试", checks_weak: "检查有漏洞，补上测试", context_corrected: "上下文已纠正，重跑", upstream_changed: "前一个子任务变了，换到新成果上重做", recovered: "故障后恢复", resumed: "继续执行" });
@@ -505,6 +519,7 @@ const EVENTS = {
 	"attention.recorded": (b) => tr`查看了 ${formatDuration(b.ms)}`,
 	"constraints.checked": (b) => tr`核对了 ${b.results.length} 条约束`,
 	"finding.dismissed": (b) => tr`把一条意见标为误报：${b.reason}`,
+	"high_risk.dismissed": (b) => (b.reason ? tr`说明这件事不是高风险：${b.reason}` : tr`说明这件事不是高风险`),
 	"defect.escaped": (b) => tr`验收后发现缺陷：${b.description}`,
 	"origin.linked": (b) => tr`来自 ${b.origin.label}`,
 	"origin.noted": (b) => tr`来源有变化：${b.text}`,

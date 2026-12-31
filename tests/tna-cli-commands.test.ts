@@ -112,6 +112,26 @@ test("确认契约：--step 拆成一步接一步，--assign 改谁来做；写�
 	await assert.rejects(confirm(["--step", "只有一步"]), /只有一个子任务就不用拆/);
 });
 
+test("契约算成高风险：命令行写明是谁说的、为什么，以及怎么说不是；标过的写明是谁标的", async (t) => {
+	const lines: string[] = [];
+	t.mock.method(console, "log", (line: unknown) => { lines.push(String(line)); });
+	const contract = { criteria: [], constraints: [], budget: { timeMin: 10, costUsd: 1, interrupts: 1 }, autonomy: "L2" };
+	const show = async (draft: object, more: object = {}) => {
+		lines.length = 0;
+		const task = { id: "task_1", title: "导出", kind: "task", state: "clarifying", version: 2, project: "web", intent: { goal: "导出" }, ownership: { delegator: "alice", reviewers: [], executor: "agent:a", watchers: [] }, usage: { costUsd: 0, activeMs: 0 }, relations: { children: [], dependsOn: [], related: [] }, decisionRequests: [], plan: [], delivery: [], evidence: [], comments: [], draft: { contract, subtasks: [], openQuestions: [], scope: { resources: [] }, ...draft }, ...more };
+		await HANDLERS.show!({ client: { json: async () => ({ task, children: [] }) }, call: parseCall(commands.find((c) => c.name === "show")!, ["task_1"]), project: () => undefined, globals: {} } as never);
+		return lines.join("\n");
+	};
+	assert.match(await show({ risky: true, risk: { words: false, model: "yes", reason: "\x1b[2K机器收回就没了" } }), /算成了高风险[^]*模型认为会动到收不回来的东西：\[2K机器收回就没了[^]*tna task not-high-risk/);
+	assert.match(await show({ risky: true, risk: { words: true } }), /提到了删除、上线[^]*没有模型的判断/);
+	assert.match(await show({ risky: true, risk: { words: true, model: "no" } }), /模型认为不会，但提到了就照样算/);
+	const cleared = await show({ risky: true, risk: { words: true } }, { notHighRisk: { by: "alice", at: 1, reason: "只是文案" } });
+	assert.match(cleared, /不算高风险[^]*alice 说这件事不是高风险：只是文案/);
+	assert.doesNotMatch(cleared, /tna task not-high-risk/);
+	assert.doesNotMatch(await show({}), /高风险/);
+	assert.deepEqual(parseCall(commands.find((c) => c.name === "task not-high-risk")!, ["task_1", "只是", "文案"]).body, { reason: "只是 文案" });
+});
+
 test("输出：控制符进不了终端；中英文混排对得齐", () => {
 	assert.equal(clean("正常\x1b[2K\x1b[1A已通过\u202e\x07\n下一行"), "正常[2K[1A已通过\n下一行");
 	assert.equal(table([["中文", "b"], ["abcdef", "d"]]), "中文    b\nabcdef  d");

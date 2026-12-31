@@ -15,6 +15,7 @@ import type { DecisionQuestion } from "./reversibility-prompt.ts";
 import type { BatchVerdict } from "./verifier.ts";
 import type { ReviewedBatch } from "./irreversible.ts";
 import type { Admit } from "./purse.ts";
+import type { RiskAnswer } from "./risky.ts";
 
 export interface DraftRequest {
 	goal: string;
@@ -36,10 +37,16 @@ export interface DraftRequest {
 	template?: ContractTemplate;
 	relays?: (repo: string) => boolean;
 	agents?: { id: string; name: string }[];
+	/** 自动确认之前单独问过、说会动到收不回来的东西 */
+	risk?: RiskAnswer;
+	/** 上一份草案里模型说过会：这次没答上来才用 */
+	riskBefore?: RiskAnswer;
 	/** 预算已经用完：不许再调用模型，按规则起草 */
 	noModel?: true;
 }
 export type DraftFn = (request: DraftRequest, meter: Meter) => Promise<ContractDraft>;
+/** 不起草、只问会不会动到收不回来的东西；没答上来返回 undefined */
+export type AskRiskFn = (about: { title: string; goal: string; background?: string }, meter: Meter) => Promise<RiskAnswer | undefined>;
 
 /** 模型适配器报告一次调用的花费 */
 export type Meter = (usage: Usage) => void;
@@ -113,6 +120,8 @@ export interface TnaAppOptions {
 	agents?: AgentCatalog;
 	deliverer: Deliverer;
 	draft: DraftFn;
+	/** 配了起草模型才有；没有就只看词表 */
+	askRisk?: AskRiskFn;
 	route: RouteFn;
 	verify: VerifyFn;
 	/** 不给就只靠规则认不可逆动作，审阅卡上标明 */
@@ -157,7 +166,7 @@ export interface TnaAppOptions {
 	practice?: boolean;
 }
 
-type Optional = "agents" | "evidence" | "judge" | "sameTheme" | "sample" | "triage" | "reviewIrreversible" | "clearDecision" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
+type Optional = "askRisk" | "agents" | "evidence" | "judge" | "sameTheme" | "sample" | "triage" | "reviewIrreversible" | "clearDecision" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

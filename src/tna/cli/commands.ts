@@ -50,6 +50,7 @@ const GROUPS: Row[] = [
 	["task option <id> <requestId> <option>", "GET /tasks/:id/decisions/:requestId/options/:option", "看某个选项的预览内容", "Read the preview attached to an option"],
 	["task option-open <id> <requestId> <option>", "POST /tasks/:id/decisions/:requestId/options/:option/open", "取得某个选项的预览地址", "Get a preview address for an option"],
 	["task redraft <id>", "POST /tasks/:id/redraft", "补充说明后重新起草契约", "Add background and draft the contract again"],
+	["task not-high-risk <id> [reason...]", "POST /tasks/:id/not-high-risk", "契约被算成高风险、其实不是：标一下，不用再补验收标准就能确认。重新起草后作废", "The contract was taken for high risk but isn't: say so, and it can be confirmed without an extra criterion. Drafting again clears this"],
 	["task retry <id> <reason...>", "POST /tasks/:id/retry", "失败后再试", "Try again after a failure"],
 	["task takeover <id>", "POST /tasks/:id/takeover", "自己接手来做", "Take over and do it yourself"],
 	["task submit <id> <summary...>", "POST /tasks/:id/submit", "接手后提交自己的成果", "Submit your own work after taking over"],
