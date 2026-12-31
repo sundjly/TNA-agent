@@ -157,7 +157,8 @@ CREATE INDEX IF NOT EXISTS tna_outbound_due ON tna_outbound_deliveries (status, 
 		return this.#config !== undefined;
 	}
 	hosts(tenantId: string): readonly string[] {
-		return [...this.#config?.hosts ?? [], ...this.#config?.tenantHosts?.[tenantId] ?? []];
+		const own = this.#config?.tenantHosts;
+		return [...this.#config?.hosts ?? [], ...own && Object.hasOwn(own, tenantId) ? own[tenantId]! : []];
 	}
 
 	#secret(tenantId: string, id: string): string {

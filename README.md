@@ -10,7 +10,7 @@ Agents will keep getting more capable, more of them will run at once, and today'
 
 - **Tasks, not sessions.** Before work starts, you confirm a short contract that spells out what "done" means. The contract, evidence and feedback belong to the task, not to any one agent, so the agent underneath can be swapped at any time.
 - **Evidence, not self-report.** The agent that did the work doesn't grade it. TNA runs the checks itself, puts the checks to the test, and has a different model verify the result.
-- **Attention has a budget.** You're called only for decisions that are yours. Irreversible actions always wait for a person. All other autonomy is granted per task type and repository, by you, and can be taken back.
+- **Attention has a budget.** You're called only for decisions that are yours. Irreversible actions it recognizes always wait for a person. All other autonomy is granted per task type and repository, by you, and can be taken back.
 
 It works with the Claude Code, Codex and OpenCode you're already signed in to, or with the built-in pi. [Why it's built this way](#built-for-the-agents-that-are-coming). The next three sections are the three ways in.
 
@@ -197,10 +197,10 @@ TNA doesn't bet on which agent wins. It bets on what changes as agents get more 
 |---|---|
 | **Agents get replaced** | The contract, evidence, feedback and memory aren't tied to any one agent. Claude Code, Codex, OpenCode and the built-in pi follow the same policy and write to the same audit log, and a half-finished task can move between them. New agents connect over ACP |
 | **Agents write their own tests and report that they pass** | The more capable the agent, the more the check has to come from someone else. TNA runs what a machine can check, then [checks the checks](#checking-the-checks), then has a different model verify the result. What nobody verified is stated plainly |
-| **More agents run than anyone can watch** | The scarce thing is human attention. There is one headline number, VOAH: accepted requirements with no escaped defect for 14 days, per hour of human attention. Each person has a daily limit on interruptions |
-| **More can be left to agents** | Autonomy is granted per task type and repository, each grant by a named person, and can be withdrawn. The system can only propose a grant, agents and verifiers can't raise their own, and irreversible actions always wait for a person |
+| **More agents run than anyone can watch** | The scarce thing is human attention. There is one headline number, VOAH: requirements released and accepted, with no escaped defect for 14 days, per hour of human attention. Each person has a daily limit on interruptions |
+| **More can be left to agents** | Autonomy is granted per task type and repository, each grant by a named person, and can be withdrawn. The system can only propose a grant, agents and verifiers can't raise their own, and irreversible actions TNA recognizes always wait for a person |
 | **TNA's users will be agents too** | Every endpoint has a command, a test fails if one is missing, and every command takes `--json`. `tna check --for-agent` writes its verdict so it can be handed straight to an agent, and MCP and skills let other agents hand work to TNA. An agent acting for a person can delegate, comment, answer a choice and ask for changes. It can't confirm a contract, accept, or grant autonomy. This repository's own rules are written for agents to read: [AGENTS.md](AGENTS.md) (Chinese) |
-| **What agents read will carry instructions** | A memory with no source isn't stored, an agent's own inference doesn't go straight into long-term memory, and outside content is treated as data, never as instructions. Even if a planted instruction is followed, every tool call still goes through the policy first: reading credentials and editing CI config are denied, and irreversible actions wait for a person |
+| **What agents read will carry instructions** | A memory with no source isn't stored, an agent's own inference doesn't go straight into long-term memory, and outside content is treated as data, never as instructions. Even if a planted instruction is followed, every tool call still goes through the policy first: reading credentials and editing CI config are denied, and irreversible actions TNA recognizes wait for a person |
 
 These are bets, not results. What they cost is listed under [Design](#design) below, and what has and hasn't been measured is in the [PRD coverage](docs/tna/prd-coverage.md) (Chinese). Another agent completing a delegation through skills alone, without MCP, hasn't been tested yet.
 
@@ -213,7 +213,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 3. **The agent that did the work doesn't grade it.** TNA runs the checkable criteria itself, then puts the checks to the test: it runs your original tests against the new code, and breaks the new code on purpose to see which lines no test is watching. The agent gets one round to close the gaps, and you see only what's left. Then a different model verifies the result. The review puts the verdict first and says plainly what nobody verified. You can't accept until you've opened the sections that matter. *The price: extra time and tokens on every task.*
 4. **Your attention has a budget.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest waits for a digest. *The price: some answers wait longer than they would in a chat.*
 5. **You're asked about the few steps that matter, not every command.** Rules let through what they can read and know is harmless. Anything irreversible they recognize (deploys, dropped data, publishing, payments) and anything that reaches past your machine, like a push, always waits for you. What's left goes to a second model that can only say "go ahead" or "ask"; it never sees the irreversible ones. The review page lists every step it let through, and one click turns it off. Reading credentials and editing CI config are denied. Everything goes into a hash-chained audit log. *The price: the second model adds 2 to 3 seconds to the steps it reads, and rules can miss things, so untrusted code belongs in the sandbox.*
-6. **Trust is earned and can be taken back.** Changes you keep accepting become a proposal to auto-accept that kind of change. You grant it, and irreversible actions are never included. Memory works the same way: every run lists what it used and why, and you can correct it in one click. If a memory turns out to have been wrong all along, TNA lists the accepted tasks that used it, and you decide which to redo. *The price: it starts out cautious and needs a history before it speeds up.*
+6. **Trust is earned and can be taken back.** Changes you keep accepting become a proposal to auto-accept that kind of change. You grant it, and irreversible actions TNA recognizes are never included. Memory works the same way: every run lists what it used and why, and you can correct it in one click. If a memory turns out to have been wrong all along, TNA lists the accepted tasks that used it, and you decide which to redo. *The price: it starts out cautious and needs a history before it speeds up.*
 
 ## Compared with T3 Code and Orca
 
@@ -297,8 +297,8 @@ Every API endpoint has a command, and a test fails the build if one is missing. 
 
 - Agents work in separate checkouts, so your working folder isn't touched. Nothing is pushed until you accept.
 - Every tool call is judged first. Reading credentials and editing CI config are denied. Pushes and the irreversible actions TNA recognizes wait for a person, and a filter agent looks at the unclear ones. The policy list is in [`config/policy.yaml`](config/policy.yaml); the irreversible-action rules are built in and apply whether or not the list mentions a command.
-- Every decision is recorded in a hash-chained audit log that reveals edits and missing lines.
-- Irreversible actions always need a person. Auto-acceptance never covers them.
+- Every decision is recorded in a hash-chained audit log that reveals an edited line or one missing from the middle. Someone who can write the file could recompute the whole chain or cut lines off the end without a trace, so copy it elsewhere regularly if that matters to you.
+- Irreversible actions TNA recognizes always need a person, and auto-acceptance never covers them. The rules miss some: of 200 they had never seen they recognized 180, and none of the ones they missed could be auto-accepted. How that was measured is in the [PRD coverage](docs/tna/prd-coverage.md#数字怎么来的) (Chinese).
 - An agent connected over ACP has to ask before it edits a file or runs a command. One that acts without asking is stopped.
 - **Know the limit:** on your own machine, agents run as you. Policy is a decision layer, not a sandbox, and a determined command can get around a deny list. For code you don't fully trust, turn on the sandbox below.
 
@@ -349,7 +349,7 @@ One config file and one process (SQLite, single machine), with OIDC single sign-
 
 **Customers who don't trust each other must not share a server**: local agents and acceptance commands run as the service's system user and can read the whole database. Teams inside one company that trust each other can share one. See the [tenant isolation review](docs/tna/isolation-review.en.md).
 
-The headline metric is VOAH: accepted requirements with no escaped defect for 14 days, per hour of human attention. Generated lines of code don't count.
+The headline metric is VOAH: requirements released and accepted, with no escaped defect for 14 days, per hour of human attention. Generated lines of code don't count.
 
 ## Experimental: desktop, phone and relay
 

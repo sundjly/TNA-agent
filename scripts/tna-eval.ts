@@ -1,9 +1,9 @@
 /**
  * 离线回放评测（`npm run tna:eval [-- <tna.sqlite>]`）：归属判断、风险引擎、契约起草、记忆编译回放。
  * 前三项用合成标注样本，数字不代表真实流量；给了库文件时，把库里每份上下文清单重新编译并比对。
- * 归属判断的两份「开发样本」是调规则时看着的，只防退步；「独立样本」先于代码提交、不用来调，只报告不设闸。
+ * 归属判断的两份「开发样本」是调规则时看着的，只防退步。「看过错题的样本」先于代码写好，但看过它的错题之后改过提示词，不算没看过的样本；「盲测样本」没照着调过。这两份只报告不设闸。
  * 契约起草：不给模型时用冻结的回答守起草逻辑，给了 `--model` 再用现在的提示词真起草一遍，只报告。
- * `--model claude|codex|claude/<模型>|<tna.json>|<端点.json>` 让独立样本、契约起草、高风险识别和历史重放走模型（会真的调用模型、花钱）。
+ * `--model claude|codex|claude/<模型>|<tna.json>|<端点.json>` 让看过错题的样本、盲测样本、契约起草、高风险识别和历史重放走模型（会真的调用模型、花钱）。
  * `--high-risk`（可配 `--model`）：只跑高风险识别，比「词表」和「词表 + 模型」两列。没照着调过的那份只报数，不打印是哪几句。
  * `--history`（要给库文件）：用人改过的归属给归属判断打分，用人确认过的契约给草案打分，默认不打印消息原文，`--show-text` 才打印。
  * 再给 `--policy <change.json> --project <id> [--tenant <id>]`，就拿新的路由参数把该项目的历史任务重编译一遍，和现行策略比。
@@ -80,15 +80,15 @@ function risk(): void {
 	const detail = r.mismatches.map((m) => `${m.id}：标注 ${m.label}，判为 ${m.got}`);
 	check("风险引擎 R3 召回（调参样本）", hit, r.r3Cases, THRESHOLDS.r3Recall, detail, `n=${r.r3Cases}（全部 ${EVAL_CASES.length}）`);
 	check("风险引擎 R3 精度（调参样本）", hit, predicted, THRESHOLDS.r3Precision, [], `n=${predicted}`);
-	unseen();
+	formerHoldout();
 }
 
-/** 写规则之前就定下、没照着调过的样本：这一行才说明认得出多少。只报告；一旦照着它改规则，就得另换一套 */
-function unseen(): void {
+/** 写规则之前就定下，后来照着它的漏项改过规则，从此只算开发样本：只说明没退步，不是识别率。识别率看没照着调过的盲测，数在 docs/tna/prd-coverage.md */
+function formerHoldout(): void {
 	const { cases } = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-risk-holdout.json"), "utf8")) as { cases: { commands?: string[]; files?: { path: string; added: string[]; context?: string[] }[] }[] };
 	const levels = cases.map((c) => assessRisk(baselineInput(c.commands, c.files)).level);
 	for (const [name, hits] of [["判为 R3", levels.filter((l) => l === "R3").length], ["判为 R2 或 R3", levels.filter((l) => l === "R2" || l === "R3").length], ["可能自动验收（R0）", levels.filter((l) => l === "R0").length]] as const) {
-		results.push({ name: `风险引擎独立样本：${name}`, value: `${percent(hits / cases.length)}（${hits}/${cases.length}）`, n: `n=${cases.length}`, threshold: "只报告", ok: undefined, detail: [] });
+		results.push({ name: `风险引擎，照着漏项改过规则的样本：${name}`, value: `${percent(hits / cases.length)}（${hits}/${cases.length}）`, n: `n=${cases.length}`, threshold: "只报告", ok: undefined, detail: [] });
 	}
 }
 
@@ -559,7 +559,7 @@ attribution("开发样本一", "tna-attribution-cases.json");
 attribution("开发样本二", "tna-attribution-holdout.json");
 risk();
 const routingReport: string[] = [...await highRisk(drafter), ...await drafting(drafter)];
-for (const [name, set] of [["独立样本", "tna-attribution-independent.json"], ["盲测样本", "tna-attribution-blind.json"]] as const) {
+for (const [name, set] of [["看过错题的样本", "tna-attribution-independent.json"], ["盲测样本", "tna-attribution-blind.json"]] as const) {
 	routingReport.push(...await independent(name, set, undefined), ...by ? await independent(name, set, by) : []);
 }
 if (file) {
