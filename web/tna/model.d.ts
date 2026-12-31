@@ -62,9 +62,12 @@ export interface ContractForm {
 	subtasks: { key: string; goal: string; repo: string; criteriaIds: string[]; dependsOn: string[]; executor: string; mine?: boolean }[];
 	dropped: object[];
 	executor: string;
+	/** 自检用尽时换谁从头做；空 = 不换 */
+	fallback: string;
 	added: number;
 }
-export function rivalOptions(agents: object[], task: object, form: ContractForm): [string, string][];
+export function rivalOptions(agents: object[], task: object, form: ContractForm, project?: object): [string, string][];
+export function fallbackOptions(agents: object[], form: ContractForm, project?: object): [string, string][];
 export function contractForm(task: object): ContractForm;
 export function contractEdited(base: ContractForm, form: ContractForm): boolean;
 export function rebaseContract(base: ContractForm, mine: ContractForm, task: object): ContractForm;

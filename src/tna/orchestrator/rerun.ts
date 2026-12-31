@@ -3,8 +3,9 @@ import { neutralize } from "../memory/compiler.ts";
 import { ERASED } from "../memory/store.ts";
 import { HIDDEN } from "../memory/service.ts";
 import type { Actor, Ctx, ManifestItem, Task, TaskEventBody } from "../types.ts";
-import { clip, type Core, type Correction, humanExecuted, isParent } from "./context.ts";
+import { clip, type Core, type Correction, humanExecuted, isParent, type OrchState } from "./context.ts";
 import { liveChildren } from "./acceptance.ts";
+import { clearJournal } from "./journal.ts";
 import { reopenParent } from "./subtasks.ts";
 
 /** 丢弃正在进行的运行（如有），下一次调度用新的 runId 与上下文重开 */
@@ -21,6 +22,20 @@ export function restartRun(core: Core, tenantId: string, taskId: string, reason:
 		if (reason === "context_corrected") delete s.repair;
 	});
 	core.settings.db.afterCommit(() => core.abort(tenantId, taskId));
+}
+
+/** 扔掉现在的工作区与会话，下次从仓库现状重新来。旧的到任务结束时一起清 */
+export function renewWorkspace(core: Core, tenantId: string, taskId: string, s: OrchState): void {
+	s.sessionEpoch = (s.sessionEpoch ?? 0) + 1;
+	delete s.baseTree;
+	delete s.moved;
+	delete s.consumed;
+	delete s.retracted;
+	delete s.poisoned;
+	delete s.sessionGone;
+	s.replayHistory = true;
+	s.renewed = true;
+	clearJournal(core, tenantId, taskId, "workspace");
 }
 
 /** 装过这些条目中任一条的最后一份清单 */

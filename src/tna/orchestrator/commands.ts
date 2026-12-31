@@ -89,6 +89,8 @@ export interface ConfirmInput {
 	autonomy?: AutonomyLevel;
 	executor?: ExecutorChoice;
 	subtasks?: SubtaskPlan[];
+	/** 执行者自检用尽时换它从头做；不能和 rivals 一起用 */
+	fallback?: ExecutorChoice;
 	/** 再找这几个 agent 各做一份，由人挑一份接受 */
 	rivals?: ExecutorChoice[];
 }

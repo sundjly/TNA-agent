@@ -456,7 +456,7 @@ export class WorkspaceGit {
 	}
 
 	/** 建立（或核对）会话记录；有本地 source 时在首次连接前把工作区 clone 好 */
-	async prepare(spec: RunSpec): Promise<SessionRecord> {
+	async prepare(spec: Pick<RunSpec, "tenantId" | "taskId" | "repo" | "sessionRef"> & Partial<RunSpec>): Promise<SessionRecord> {
 		const repo = this.#config.repos[spec.repo];
 		if (!repo) throw new TnaError("invalid_input", `未配置的仓库：${spec.repo}`);
 		const existing = this.#store.read<SessionRecord>("sessions", spec.sessionRef);
@@ -485,7 +485,7 @@ export class WorkspaceGit {
 	}
 
 	/** clone 到临时目录再改名：半途中断不会留下看起来可用的工作区 */
-	async #clone(spec: RunSpec, source: string, workspace: string, record: SessionRecord): Promise<void> {
+	async #clone(spec: Pick<RunSpec, "sessionRef" | "base" | "baseRef">, source: string, workspace: string, record: SessionRecord): Promise<void> {
 		const root = this.#config.workspaceRoot;
 		const prefix = `.tna-clone-${spec.sessionRef}.`;
 		for (const name of readdirSync(root)) if (name.startsWith(prefix)) rmSync(join(root, name), { recursive: true, force: true });

@@ -106,6 +106,7 @@ const NO_DATA: Readonly<Record<string, string>> = {
 	tna_int_state: "同步到哪了；测试里不联网", memory_corrections: "只计数，不出接口", memory_erased: "删除留痕，只在删除时查", memory_kept: "只记「看过，留着」", memory_notices_done: "只记哪条提醒处理过", memory_outdated: "只记哪条记忆过时，跟着记忆走",
 	memory_purge: "待清的附件，后台用", memory_removals: "跟着清单走，清单取不到就取不到它", memory_restatements: "只计数", review_themes: "只用来攒次数，攒够了出提议；提议有数据",
 	tna_api_idem: "幂等账本，键里带操作者", tna_orch_idem: "幂等账本", tna_orch_outcomes: "旧表，不再读写；结果记在 review_outcomes", tna_task_idem: "幂等账本", tna_api_schedules: "定时触发记到哪了", tna_orch_approvals: "跟着决定走，决定有数据", tna_orch_commands: "沙箱里跑过的命令，进轨迹；轨迹有数据",
+	tna_orch_green: "哪些检查在哪个提交上过了，只用来少跑一次", tna_orch_known_red: "哪些检查开工前就不过、谁说不靠它判断；结论写进任务的未验证项，任务有数据",
 	tna_orch_journal: "执行中的动作，恢复时用", tna_orch_released: "清掉了哪些工作区", tna_task_deps: "跟着任务走", tna_task_memory: "任务与记忆的对应，进清单；清单有数据", tna_template_usage: "模板有没有原样用，只计数",
 };
 const fake = (ids: Ids): Ids => Object.fromEntries(Object.entries(ids).map(([k, v]) => [k, k === "version" ? v : k === "connection" ? "repo:nope" : k === "project" ? "nopeproj" : k === "repo" ? "noperepo" : `${v.split("_")[0]}_nope`])) as unknown as Ids;

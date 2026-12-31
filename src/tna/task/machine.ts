@@ -361,9 +361,12 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(AUTONOMY.includes(b.level), "未知的自主等级");
 		need(actor.kind === "human" || b.level < t.contract.autonomy, "系统只能降低自主等级", "forbidden");
 	},
-	"executor.changed": (t, b) => {
+	"executor.changed": (t, b, actor) => {
 		need(t.contract, "没有契约，无法指定执行 agent", "invalid_transition");
 		need(text(b.executor?.agent), "没有说明换成哪个 agent");
+		// 系统只能换成人在契约里点过名的那个
+		const { fallback } = t.contract!;
+		need(actor.kind === "human" || (fallback && b.executor.agent === fallback.agent && b.executor.model === fallback.model), "系统只能换成契约里的备选 agent", "forbidden");
 	},
 	"ownership.changed": (t, b, actor) => {
 		const o = b.ownership;

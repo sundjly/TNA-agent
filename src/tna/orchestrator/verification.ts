@@ -5,8 +5,11 @@ import { checkConstraints } from "../review/constraints.ts";
 import { parseDiff } from "../review/diff.ts";
 import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, readScripts, RISK_ORDER, type RiskInput, touchesUi } from "../review/risk.ts";
 import type { Span } from "../trace/store.ts";
-import { counterFeedback } from "./prompt.ts";
-import type { Criterion, EvidenceRef, IrreversibleReview, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
+import { counterFeedback, fallbackFeedback } from "./prompt.ts";
+import type { Criterion, EvidenceRef, ExecutorChoice, IrreversibleReview, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
+import { excused } from "./baseline.ts";
+import { renewWorkspace } from "./rerun.ts";
+import { sourceLines } from "./rivals.ts";
 import { autoDecide, deviations } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission, type Verified } from "./context.ts";
 import { commandsOf, refusedNotes } from "./command-log.ts";
@@ -139,6 +142,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	} else saved = undefined;
 
 	const checks: Check[] = saved?.checks ?? [];
+	const before = core.state(tenantId, taskId).baseline;
 	for (const criterion of saved ? [] : machine) {
 		const check = await span.child({ kind: "check", name: criterion.text, attrs: { command: criterion.command!, criterion: criterion.id } })
 			.run(() => runCheck(core, driver, submission, criterion), (c) => ({
@@ -150,7 +154,8 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 				},
 			}));
 		if (!current(core, driver)) return;
-		checks.push(check);
+		// 人说过不靠它判断的：没过也只是需人判断，不退回 agent
+		checks.push(check.status === "fail" && excused(before, criterion.command) ? { ...check, status: "needs_judgment" } : check);
 	}
 	// 在检查跑完之后取：审阅的、交付的必须是同一份工作区内容
 	const diff = saved ? kept : await capture();
@@ -162,6 +167,11 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	if (checks.length > 0) span.set({ checks: checks.length, failed: failed.length });
 	if (failed.length > 0 && state.selfRetries < core.settings.maxSelfCheckRetries && !humanExecuted(task)) {
 		retry(core, tenantId, taskId, checks, failed);
+		return;
+	}
+	const fallback = failed.length > 0 ? fallbackFor(core, task) : undefined;
+	if (fallback) {
+		handOver(core, task, checks, failed, fallback);
 		return;
 	}
 
@@ -181,7 +191,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 
 	const changed = diff && submission.tree !== undefined && diff.tree !== submission.tree;
 	const artifact = diff && (changed || !submission.artifactId) ? diffArtifact(core, tenantId, submission.repo, submission.runId, diff) : undefined;
-	const unverified = [...submission.unverified];
+	const unverified = [...submission.unverified, ...checks.flatMap((c) => (c.status === "needs_judgment" ? excused(before, c.criterion.command) ?? [] : []))];
 	if (changed) {
 		const added = diff.files.filter((f) => !submission.files?.includes(f));
 		unverified.push(`判据命令运行后工作区内容发生了变化${added.length ? `，新增：${added.slice(0, 10).join(", ")}` : ""}`);
@@ -293,8 +303,12 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 			if (diff) {
 				sub.tree = diff.tree;
 				sub.files = diff.files;
+				const lines = sourceLines(diff);
+				if (lines === undefined) delete sub.lines;
+				else sub.lines = lines;
 			}
 			s.selfRetries = 0;
+			s.noFallback = true;
 		});
 		restack(core, fresh);
 		// 子任务随父任务一起验收
@@ -350,19 +364,51 @@ function bounce(core: Core, task: Task): boolean {
 	return true;
 }
 
+const failureText = (failed: Check[]): string =>
+	failed.map((c) => `判据「${c.criterion.text}」未通过（命令 ${c.criterion.command}，退出码 ${c.exitCode}）：\n${c.output.slice(-FEEDBACK_TAIL)}`).join("\n\n");
+
+const reportFailed = (core: Core, tenantId: string, taskId: string, checks: Check[], failed: Check[]) => core.append(tenantId, core.sys(tenantId).actor, taskId,
+	...checks.map((c): TaskEventBody => ({ type: "evidence.attached", evidence: c.evidence })),
+	{ type: "criteria.evaluated", results: checks.map((c) => ({ criterionId: c.criterion.id, status: c.status, evidenceRefs: [c.evidence.id] })) },
+	{ type: "self_check.failed", reason: clip(`机器判据未通过：${failed.map((c) => c.criterion.id).join(", ")}`, 500) },
+);
+
 function retry(core: Core, tenantId: string, taskId: string, checks: Check[], failed: Check[]): void {
-	const feedback = failed.map((c) => `判据「${c.criterion.text}」未通过（命令 ${c.criterion.command}，退出码 ${c.exitCode}）：\n${c.output.slice(-FEEDBACK_TAIL)}`).join("\n\n");
 	core.tx(() => {
-		core.append(tenantId, core.sys(tenantId).actor, taskId,
-			...checks.map((c): TaskEventBody => ({ type: "evidence.attached", evidence: c.evidence })),
-			{ type: "criteria.evaluated", results: checks.map((c) => ({ criterionId: c.criterion.id, status: c.status, evidenceRefs: [c.evidence.id] })) },
-			{ type: "self_check.failed", reason: clip(`机器判据未通过：${failed.map((c) => c.criterion.id).join(", ")}`, 500) },
-		);
+		reportFailed(core, tenantId, taskId, checks, failed);
 		core.update(tenantId, taskId, (s) => {
 			s.selfRetries++;
 			s.nextReason = "self_check_failed";
-			s.feedback = feedback;
+			s.feedback = failureText(failed);
 			delete s.submission;
+		});
+	});
+}
+
+/** 换掉执行者的备选；不该换、换不了时没有 */
+function fallbackFor(core: Core, task: Task): ExecutorChoice | undefined {
+	const fallback = task.contract?.fallback;
+	// 名单里没有它了就不换：executorOf 会退回部署默认的那个，人没点过它的名
+	if (!fallback || core.state(task.tenantId, task.id).noFallback || humanExecuted(task) || !core.agents(task.tenantId).some((a) => a.id === fallback.agent && !a.offline)) return undefined;
+	return core.executorOf({ ...task, contract: { ...task.contract!, executor: fallback } }).label === core.executorOf(task).label ? undefined : fallback;
+}
+
+/** 自检用尽：换成人事先点名的那个，新工作区从头做，把没过的检查带过去（技术方案 §6.6.1） */
+function handOver(core: Core, task: Task, checks: Check[], failed: Check[], fallback: ExecutorChoice): void {
+	const { tenantId, id } = task;
+	const last = core.executorOf(task).label;
+	core.tx(() => {
+		reportFailed(core, tenantId, id, checks, failed);
+		core.append(tenantId, core.sys(tenantId).actor, id, { type: "executor.changed", executor: fallback, reason: `${last} 自检用尽仍有检查不通过，换成契约里的备选从头做` });
+		core.update(tenantId, id, (s) => {
+			s.selfRetries = s.formatRepairs = 0;
+			s.nextReason = "first";
+			s.feedback = fallbackFeedback(last, failureText(failed));
+			delete s.submission;
+			delete s.repair;
+			delete s.hardened;
+			s.noFallback = true;
+			renewWorkspace(core, tenantId, id, s);
 		});
 	});
 }

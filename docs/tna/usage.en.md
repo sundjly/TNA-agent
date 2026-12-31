@@ -371,6 +371,9 @@ You can change the contract as you confirm:
 | `--executor '{"agent":"codex"}'` | Which agent does it |
 | `--step codex="backend" --step claude="frontend"` | Split into steps; each step continues from the previous step's code |
 | `--rivals '[{"agent":"codex"}]'` | Have other agents each do it too; you accept one |
+| `--fallback '{"agent":"codex"}'` | If the checks still fail after a few retries, this agent starts over; you are only asked if it fails too |
+
+After you confirm, the machine checks first run on what is in your repo now. If one already fails, you are asked what to do before work starts, not after the agent has finished.
 
 | Autonomy level | Meaning |
 |---|---|

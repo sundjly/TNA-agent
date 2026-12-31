@@ -256,6 +256,7 @@ Object.assign(SERVER_EN, {
 	"正在收拾，练习用的文件都会删掉": "Cleaning up. Every practice file is deleted",
 	"练习没有准备好，请再试一次": "The practice run didn't get ready. Please try again",
 	"几个 agent 各做了一份": "Several agents did this",
+	"反证没有结论": "no counter-check result", "{0} 处没被检查证明": "{0} {0|spot|spots} no check proves", "源码 {0} 行": "{0} source {0|line|lines}",
 	"用法：{0}": "Usage: {0}",
 	"出错了：{0}": "Something went wrong: {0}",
 	// tna check / tna guard

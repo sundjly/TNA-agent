@@ -360,7 +360,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 | `models.irreversible` | 不可逆复核：送审时让模型把改动和执行过的命令再看一遍，找规则认不出的不可逆动作。写法同上，便宜的小模型就够，最好不是干活的那个；`off` 关掉。它只会抬高风险。配了却没看成的，任务到不了自动验收。没人回答的提问能不能按推荐继续，也由它判（见「没人答的时候」），这时必须不是干活的那个。用本机 agent 时缺省借用默认 agent 的 `fastModel`，没写就不开 |
 | `models.verifier.different` | 必填，模型必须与执行模型不同；`same` 可省 |
 | `webhooks.<名>` | `secretEnv`（值至少 16 字符）、`tenant`、`project`、`kind`（`generic` 缺省、`github`、`linear`、`alertmanager`、`sentry`） |
-| `scheduler` | `slots`、`interruptLimit`、`askLimit`（归属拿不准时每人每天最多问几次，缺省 5）、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`counterMs`（每次提交花多久故意改坏代码、看检查发现不发现，缺省 60000，0 = 关）、`sweepMs` |
+| `scheduler` | `slots`、`interruptLimit`、`askLimit`（归属拿不准时每人每天最多问几次，缺省 5）、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`counterMs`（每次提交花多久故意改坏代码、看检查发现不发现，缺省 60000，0 = 关）、`baseline`（开工前先在起点上把检查跑一遍，本来就不通过的先问人；缺省开，`false` = 关）、`sweepMs` |
 | `billing` | 可省。`currency`、`seatPrice`、`pointPrice`、`monthlyBudget`、`alertAt`、`hourlyRateUsd`（人工时薪） |
 | `outbound` | 可省，不写就没有出站 webhook。`hosts`（精确主机名，所有租户都能用）、`tenantHosts`（`{ 租户: [主机名] }`，只给那个租户）、`signingKeyEnv`（值至少 32 字符）、`allowPrivate` |
 | `schedules[]` | `id`、`tenant`、`project`、`title`、`everyMinutes` 或 `daily` + `timeZone` |

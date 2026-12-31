@@ -1,6 +1,7 @@
 /** 调度（技术方案 §6.1）：依赖就绪、并发闸、按阻塞数→风险→年龄排序。 */
 import { RISK_ORDER } from "../review/risk.ts";
 import type { Task } from "../types.ts";
+import { beforeWork } from "./baseline.ts";
 import { ADVICE_WAIT, type Core, L0_WAIT, driverKey, humanExecuted, isParent } from "./context.ts";
 import { holdForDependencies, recheckDependencies } from "./dependencies.ts";
 import { askBlocked, launchRun } from "./run-loop.ts";
@@ -104,6 +105,12 @@ function consider(core: Core, task: Task, out: Candidate[]): void {
 	// running 也要查：上游可能已经离开 in_review。有可接回的运行时不查，它早就开跑了
 	const resumable = task.state === "running" && core.state(tenantId, id).activeRun?.runId === task.currentRunId && task.currentRunId !== undefined;
 	if (!resumable && holdForDependencies(core, task)) return;
+	const first = beforeWork(core, task);
+	if (first === "hold") return;
+	if (first !== "go") {
+		out.push({ task, start: first });
+		return;
+	}
 	out.push({ task, start: () => launchRun(core, tenantId, id) });
 }
 

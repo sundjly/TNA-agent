@@ -122,6 +122,26 @@ function resetGitDir(workspace: string, config: string | undefined): void {
 	writeFileSync(file, config, { flag: "wx" });
 }
 
+const setupFailed = (setup: string, code: number, stdout: string, stderr: string) =>
+	new TnaError("unavailable", `准备工作区失败（${setup}，退出码 ${code}）：${(stderr.trim() || stdout.trim()).slice(-600)}`);
+
+/** 建好（或接着用）工作区，把 .git 还原成可信的样子。准备命令还没跑 */
+async function openWorkspace({ config, store, git }: Pick<RunDeps, "config" | "store" | "git">, spec: Parameters<WorkspaceGit["prepare"]>[0]): Promise<{ workspace: string; record: SessionRecord; session: AgentSession }> {
+	if (!config.repos[spec.repo]?.source) throw new TnaError("invalid_input", `仓库 ${spec.repo} 没有配置本地路径，本机 agent 需要它`);
+	const record: SessionRecord = await git.prepare(spec);
+	const workspace = join(config.workspaceRoot, spec.sessionRef);
+	if (!store.read<AgentSession>("agent-sessions", spec.sessionRef)) {
+		// 起点仓库就是用户的仓库：不让 agent 直接推回去，交付走 TNA 自己的通道
+		await new Promise<void>((done, fail) => execFile("git", ["-C", workspace, "config", "remote.origin.pushurl", "tna-delivers-for-you://"], (err) => (err ? fail(err) : done())));
+		const { setup } = config.repos[spec.repo]!;
+		store.write("agent-sessions", spec.sessionRef, { conversations: {}, gitConfig: readFileSync(join(workspace, ".git/config"), "utf8"), ...(setup ? { setup } : {}) } satisfies AgentSession);
+	}
+	const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
+	// 换过起点的工作区，.git 是新的
+	resetGitDir(workspace, session.gitConfig);
+	return { workspace, record, session };
+}
+
 class AgentRun implements RunHandle {
 	readonly spec: RunSpec;
 	readonly result: Promise<RunOutcome>;
@@ -360,20 +380,9 @@ class AgentRun implements RunHandle {
 	}
 
 	async #prepare(agent?: AgentConfig): Promise<{ workspace: string; box?: Box }> {
-		const { config, store, git } = this.#deps;
+		const { config, store } = this.#deps;
 		const { spec } = this;
-		if (!config.repos[spec.repo]?.source) throw new TnaError("invalid_input", `仓库 ${spec.repo} 没有配置本地路径，本机 agent 需要它`);
-		const record: SessionRecord = await git.prepare(spec);
-		const workspace = join(config.workspaceRoot, spec.sessionRef);
-		if (!store.read<AgentSession>("agent-sessions", spec.sessionRef)) {
-			// 起点仓库就是用户的仓库：不让 agent 直接推回去，交付走 TNA 自己的通道
-			await new Promise<void>((done, fail) => execFile("git", ["-C", workspace, "config", "remote.origin.pushurl", "tna-delivers-for-you://"], (err) => (err ? fail(err) : done())));
-			const { setup } = config.repos[spec.repo]!;
-			store.write("agent-sessions", spec.sessionRef, { conversations: {}, gitConfig: readFileSync(join(workspace, ".git/config"), "utf8"), ...(setup ? { setup } : {}) } satisfies AgentSession);
-		}
-		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
-		// 换过起点的工作区，.git 是新的
-		resetGitDir(workspace, session.gitConfig);
+		const { workspace, record, session } = await openWorkspace(this.#deps, spec);
 		if (config.boxes && agent) this.#call(() => this.#hooks.onProgress("准备沙箱"));
 		const opened = agent && await this.#deps.openBox(spec.sessionRef, agent.id, kitOf(agent));
 		const box = opened?.box;
@@ -390,7 +399,7 @@ class AgentRun implements RunHandle {
 			if (code !== 0 || this.#stop) await box?.remove();
 			if (this.#stop) return ready;
 			// 依赖没装好就开工，判据只会以误导人的方式失败
-			if (code !== 0) throw new TnaError("unavailable", `准备工作区失败（${setup}，退出码 ${code}）：${(stderr.trim() || stdout.trim()).slice(-600)}`);
+			if (code !== 0) throw setupFailed(setup, code, stdout, stderr);
 			delete session.setup;
 			store.write("agent-sessions", spec.sessionRef, session);
 		}
@@ -626,6 +635,24 @@ export class AgentExecutor implements Executor {
 		this.#active.set(spec.sessionRef, run);
 		void run.result.then(() => this.#active.delete(spec.sessionRef));
 		return run;
+	}
+
+	/** 开着沙箱时准备命令留给各自的沙箱去跑：不能为了先跑检查就把它拿到本机上执行 */
+	async prepare(spec: Pick<RunSpec, "tenantId" | "taskId" | "repo" | "sessionRef">, signal: AbortSignal): Promise<{ baseCommit: string }> {
+		if (this.#closed || this.#active.has(spec.sessionRef)) throw new TnaError("conflict", this.#closed ? "执行器已关闭" : "会话里还有进行中的运行");
+		const { workspace, session } = await openWorkspace({ config: this.#config, store: this.#store, git: this.git }, spec);
+		const { setup } = session;
+		if (setup && !this.#config.boxes) {
+			const { code, stdout, stderr } = await runShell(setup, workspace, SETUP_TIMEOUT_MS, { signal });
+			signal.throwIfAborted();
+			this.#config.audit?.append({ sessionId: spec.sessionRef, actor: "tna", repo: spec.repo, team: spec.tenantId, kind: "tool.result", summary: clip(`准备工作区：${setup}`, 300), command: setup, ok: code === 0 });
+			if (code !== 0) throw setupFailed(setup, code, stdout, stderr);
+			delete session.setup;
+			this.#store.write("agent-sessions", spec.sessionRef, session);
+			// 之后目录丢了要报丢失：悄悄重新 clone 一份就没有依赖了
+			this.#store.write("sessions", spec.sessionRef, { ...this.git.session(spec.sessionRef), opened: true });
+		}
+		return { baseCommit: this.git.session(spec.sessionRef).base ?? "" };
 	}
 
 	/** 工作区的绝对路径：接管到本机编辑器用 */

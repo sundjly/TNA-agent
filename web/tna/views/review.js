@@ -578,12 +578,12 @@ function rivalsView(ctx, card) {
 			ready
 				? h("span", { className: `fact fact-${bad ? "bad" : r.verifier === "pass" ? "ok" : "ask"}` }, tr`独立验证${label(VERIFIER_LABELS, r.verifier ?? "unavailable")}`)
 				: h("span", { className: "hint" }, stateLabel(r.state)),
-			h("span", { className: "rival-facts" }, ready && tr`标准 ${r.passed}/${r.total} 通过`, ready && r.risk && riskChip(r.risk), ready && h("span", null, tr`改 ${r.files} 个文件`), h("span", null, `${formatUsd(r.costUsd)} · ${formatDuration(r.activeMs)}`)),
+			h("span", { className: "rival-facts" }, ready && tr`标准 ${r.passed}/${r.total} 通过`, ready && r.risk && riskChip(r.risk), ready && h("span", null, tr`改 ${r.files} 个文件`), ready && r.lines !== undefined && h("span", null, tr`源码 ${r.lines} 行`), ready && h("span", null, r.unproven === undefined ? tr`反证没有结论` : tr`${r.unproven} 处没被检查证明`), h("span", null, `${formatUsd(r.costUsd)} · ${formatDuration(r.activeMs)}`)),
 			here ? h("span", { className: "hint" }, tr`正在看`) : button(ctx, tr`看这份`, () => ctx.go({ view: ready ? "review" : "task", id: r.taskId }), { key: `rival:${r.taskId}` }));
 	};
 	return h("section", { className: "rivals", ariaLabel: tr`各做的几份` },
 		h("ul", null, card.rivals.map(row)),
-		card.state === "in_review" && h("p", { className: "hint" }, tr`按证据排序。接受其中一份，其余的自动取消。`));
+		card.state === "in_review" && h("p", { className: "hint" }, tr`按证据排序，证据一样时改得少的在前。接受其中一份，其余的自动取消。`));
 }
 
 /** 打开「要求修改」并预填 */

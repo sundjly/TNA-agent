@@ -101,6 +101,19 @@ describe("在 Docker Sandboxes 里跑 agent", () => {
 		}
 	});
 
+	it("开工前先跑检查：准备命令不在本机跑，只在副本的沙箱里跑", async () => {
+		const { executor, workspace, boxes } = setup("echo ready > prepared.txt");
+		const { signal } = new AbortController();
+		await executor.prepare({ tenantId: "acme", taskId: "t1", repo: "app", sessionRef: "s1" }, signal);
+		assert.equal(existsSync(join(workspace, "prepared.txt")), false);
+		const fork = await executor.fork("s1", signal);
+		assert.equal((await fork.exec("cat prepared.txt", 5000)).stdout, "ready\n");
+		await fork.close();
+		assert.deepEqual(boxes(), []);
+		assert.equal((await executor.start(spec("r1", [{ say: "ok" }]), hooks()).result).kind, "completed");
+		assert.equal(readFileSync(join(workspace, "prepared.txt"), "utf8"), "ready\n");
+	});
+
 	it("反证的副本另开一个沙箱，只挂副本，同样先准备；用完删掉，工作区不动", async () => {
 		const { executor, boxes, workspace } = setup("echo ready > prepared.txt");
 		assert.equal((await executor.start(spec("r1", [{ write: "b.txt" }, { say: "ok" }]), hooks()).result).kind, "completed");

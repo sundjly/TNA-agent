@@ -22,6 +22,7 @@ import type {
 	AcceptInput, ConfirmInput, CorrectionContext, MemoryChange, RecallAction, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
 import { flagStep, setFilter } from "./triage.ts";
+import { resolveBaseline } from "./baseline.ts";
 import { compareMemories, conflictInbox, dropCorrections, interruptForConflict, replacedInbox } from "./conflicts.ts";
 import { clip, Core, isL0Wait, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import { eraseMine, type ErasedMine } from "./erase-mine.ts";
@@ -33,17 +34,17 @@ import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
 import { causeLabel, dropRecall, openRecall, recallInbox, type RecallView, recallView, replacedRecall, resolveRecall } from "./recall.ts";
 import { rememberInbox } from "./review-memory.ts";
-import { noteCorrections, rerunAffected, restartRun } from "./rerun.ts";
+import { noteCorrections, renewWorkspace, rerunAffected, restartRun } from "./rerun.ts";
 import { adviceFeedback, followFeedback, handBackFeedback } from "./prompt.ts";
 import { mayStandIn, noteOpened, sweepDigested } from "./reversibility.ts";
 import { askDecision, askHeld, deliverApprovals, enforceBudget, needsPlan, repoOf, resolveSkipped, sameMessages, sweepRunTime } from "./run-loop.ts";
-import { clearJournal, settleUnknown } from "./journal.ts";
+import { settleUnknown } from "./journal.ts";
 import { listLeftovers, openLeftovers, settleLeftover } from "./leftovers.ts";
 import { pump } from "./scheduler.ts";
 import { seenNews, setWatcher, tellWatchers, watchNews } from "./watch.ts";
 import { type TnaAppOptions, withDefaults } from "./settings.ts";
 import { createChildren, narrow, planSubtasks, reopenParent } from "./subtasks.ts";
-import { checkRivals, enterRivals, liveRivals, oneSeat } from "./rivals.ts";
+import { checkFallback, checkRivals, enterRivals, liveRivals, oneSeat } from "./rivals.ts";
 
 const SURFACES = ["contract", "decision", "review", "other"] as const;
 
@@ -383,12 +384,14 @@ export class TnaApp implements TnaCommands {
 				autonomy,
 				...(autonomy === "L4" ? { grants: core.autonomy.l4Grants(plain, task.taskType, repos) } : {}),
 				...(input.executor ? { executor: this.#executor(plain.tenantId, input.executor) } : {}),
+				...(input.fallback ? { fallback: this.#executor(plain.tenantId, input.fallback) } : {}),
 			};
 			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取
 			const plans = planSubtasks(task.intent.goal, scope, contract, input.subtasks ?? draft.subtasks, (repo) => core.settings.executor.relays?.(repo) ?? false)
 				.map((p) => (p.executor ? { ...p, executor: this.#executor(plain.tenantId, p.executor) } : p));
 			const rivals = (input.rivals ?? []).map((r) => this.#executor(plain.tenantId, r));
 			checkRivals(core, task, contract, rivals, plans.length > 0);
+			checkFallback(core, task, contract, rivals.length > 0);
 			const watched = plain.actor.via === undefined ? core.pace.credit(plain, taskId, millis(input.tookMs)) : 0;
 			const confirmed = core.store.append(plain, taskId, [
 				{ type: "contract.confirmed", contract, scope, subtasks: plans, ...(input.size ? { size: input.size } : {}), ...(millis(input.tookMs) ? { tookMs: millis(input.tookMs) } : {}) },
@@ -438,16 +441,8 @@ export class TnaApp implements TnaCommands {
 				s.nextReason = renew || task.runs === 0 ? "first" : "resumed";
 				const notes = [s.feedback, `上一次运行失败后，人要求重试：${reason}`];
 				if (renew) {
-					s.sessionEpoch = (s.sessionEpoch ?? 0) + 1;
-					delete s.baseTree;
-					delete s.moved;
-					delete s.consumed;
-					delete s.retracted;
-					s.replayHistory = true;
 					notes.push(`${s.poisoned ? "上一次运行发给模型的内容被拒绝" : "原来的会话或工作区无法恢复"}。工作区已重置，之前的改动都丢失了，请从头做。`);
-					delete s.poisoned;
-					delete s.sessionGone;
-					clearJournal(core, plain.tenantId, taskId, "workspace");
+					renewWorkspace(core, plain.tenantId, taskId, s);
 				}
 				s.feedback = notes.filter(Boolean).join("\n");
 			});
@@ -469,6 +464,9 @@ export class TnaApp implements TnaCommands {
 				delete s.heldQuestion;
 				delete s.heldAsk;
 				delete s.nextReason;
+				// 开工前没答完的问题随接管撤下；交还回来时工作区已经不是起点了
+				if (s.baseline?.red.some((r) => r.ruling === undefined)) delete s.baseline;
+				s.noFallback = true;
 				s.reworked = true;
 			});
 			reopenParent(core, plain.actor, task);
@@ -788,6 +786,7 @@ export class TnaApp implements TnaCommands {
 				if (option === 2) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "无法确认中断时的操作是否生效，选择停止" }]);
 				else settleUnknown(core, plain.tenantId, taskId, option === 0);
 			}
+			if (requestId.startsWith("baseline")) resolveBaseline(core, plain, task, requestId, option);
 			if (requestId.startsWith("skipped")) resolveSkipped(core, plain.tenantId, taskId, option);
 			const { heldQuestion, heldAsk, nextReason } = core.state(plain.tenantId, taskId);
 			if (request.kind === "budget" && option === 0 && (heldQuestion || heldAsk)) {

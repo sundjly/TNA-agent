@@ -269,7 +269,7 @@ const review: Handler = async (c) => {
 	console.log(cardHead(card));
 	if (card.rivals) {
 		console.log(`${heading("几个 agent 各做了一份")}\n${table(card.rivals.map((r) => [`  ${r.taskId === card.taskId ? cyan("▸") : " "} ${shortId(r.taskId)}`, clean(r.executor), stateLabel(r.state),
-			r.state === "in_review" ? `${label(VERIFIER_LABELS, r.verifier ?? "unavailable")} · ${r.passed}/${r.total} · ${r.risk ?? ""}` : "", formatUsd(r.costUsd)]))}`);
+			r.state === "in_review" ? `${label(VERIFIER_LABELS, r.verifier ?? "unavailable")} · ${r.passed}/${r.total} · ${r.risk ?? ""}` : "", r.state === "in_review" ? ts(r.unproven === undefined ? "反证没有结论" : `${r.unproven} 处没被检查证明`) : "", r.state === "in_review" && r.lines !== undefined ? ts(`源码 ${r.lines} 行`) : "", formatUsd(r.costUsd)]))}`);
 	}
 	for (const id of Object.keys(SECTIONS)) {
 		const said = section(card, id);

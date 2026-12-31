@@ -36,7 +36,7 @@
 | `GET /auth/oidc/login?return=#/…` | — | 303 到公司登录页（Authorization Code + PKCE S256）。`return` 只接受本站的界面路由，别的一律回首页 |
 | `GET /auth/oidc/callback` | 由 IdP 跳回 | 303 回界面；失败时地址带 `?login=denied\|expired\|failed\|unavailable\|no_tenant` |
 
-`ProjectView = { id, name, owner, repos: { id, name, checks: { id, label }[] }[], taskTypes: string[], defaults: { budget: Budget, autonomy: AutonomyLevel }, isOwner: boolean }`
+`ProjectView = { id, name, owner, repos: { id, name, checks: { id, label }[] }[], taskTypes: string[], defaults: { budget: Budget, autonomy: AutonomyLevel }, executor?: { agent: string, model?: string }, isOwner: boolean }`
 
 ## 3. 委派与归属
 
@@ -110,13 +110,18 @@ ConfirmRequest = {
   constraints?: string[], budget?: Budget, autonomy?: AutonomyLevel,
   // 拆成几步，每步一个 agent（缺省随 executor）。同一仓库里有 dependsOn 的，后一步从前一步的成果起步
   subtasks?: { key: string, goal: string, repo: string, criteriaIds: string[], dependsOn: string[], executor?: { agent: string, model?: string } }[],
+  fallback?: { agent: string, model?: string },   // 备选：执行者自检用尽仍不过时，换它从头做；不能和 rivals 一起用
   rivals?: { agent: string, model?: string }[],   // 比稿：再找这几个各做一份，最多 3 个
 }
 ```
 
 **接力。** 同一仓库里有先后的子任务排成一条线（两个不相干的都要被第三个接着做时，它们也会分先后），各自的 diff 只含自己的改动。前一步重新送审或被取消后，后面已经动过手的收到 `upstream.changed`，改动搬到新起点上重做；有冲突时文件里留 `<<<<<<<` 标记。人接管着的不自动重做，提交时才搬，有冲突就退回并列出文件。没有配置 `source` 的仓库做不到，返回 400。`criteriaIds` 没分到的判据：机器检查每一步都跑，要人判断的归最后一步。
 
-**比稿。** 带 `rivals` 时同一份契约复制成几个任务，执行者各不相同（同一个 agent 的同一个模型返回 400），互相记在 `task.relations.rivals`。各自执行、各自检查、各自独立验证，不参与自动验收与批量接受。都送审时收件箱只占一格；`ReviewCard.rivals` 列出每一份的验证结论、通过的标准、风险、文件数与花费，证据更足的在前。接受其中一份，其余的自动取消。拆成子任务的需求、来自 issue / 流水线 / 告警的任务、`L0` 任务不能比稿。
+**比稿。** 带 `rivals` 时同一份契约复制成几个任务，执行者各不相同（同一个 agent 的同一个模型返回 400），互相记在 `task.relations.rivals`。各自执行、各自检查、各自独立验证，不参与自动验收与批量接受。都送审时收件箱只占一格；`ReviewCard.rivals` 列出每一份的验证结论、通过的标准、风险、没被检查证明的处数（`unproven`，反证没跑成、或一处改坏都没被发现时没有）、源码改动行数（`lines`，测试、文档、依赖不数，算不出时没有）、文件数与花费；证据更足的在前，证据一样时改得少的在前。接受其中一份，其余的自动取消。拆成子任务的需求、来自 issue / 流水线 / 告警的任务、`L0` 任务不能比稿。
+
+**备选。** 带 `fallback` 时，执行者自检退回用尽（缺省 2 次）仍有机器检查不过，系统换它在新工作区里从头做一遍，用同一份预算，只换一次；送审过、有人接管过的不换。时间线上是一条 `executor.changed`。和执行者是同一个 agent 的同一个模型、`L0`、同时带了 `rivals` 的返回 400。
+
+**开工前先跑一遍。** 确认之后、第一次运行之前，机器检查先在起点上跑一次。本来就不过的，任务转成 `waiting`，带一个编号以 `baseline` 开头的 `choice` 决策请求，选项依次是：修好它也算这件事、不靠它判断、我修好了重新查一遍。没有超时代选；「不靠它判断」令牌不能代答（403）。
 
 机器判据的命令不能由请求直接给出：`id` 指向草案里已有的判据则沿用其命令；新增机器判据只能用 `checkId` 引用项目配置里的检查。
 
