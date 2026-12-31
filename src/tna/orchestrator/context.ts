@@ -17,6 +17,7 @@ import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { Gathered } from "./evidence.ts";
 import type { RunHandle, WorkBase, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
+import { COMPARE_MIGRATION, dropCorrections } from "./conflicts.ts";
 import { LEFTOVER_MIGRATION } from "./leftovers.ts";
 import { RECALL_MIGRATION } from "./recall.ts";
 import { SESSION_NOTE_MIGRATIONS } from "./session-notes.ts";
@@ -98,7 +99,8 @@ export interface Submission {
 
 /** 人指出错了的一条记忆，和它进过的那份清单 */
 /** late = 运行期间改的，正在跑的这次没看到；看不出它用过，先不打断 */
-export interface Correction { memoryId: string; manifestId: string; late?: true }
+/** by：只成了提议、在委派人自己的任务里先生效的那条 */
+export interface Correction { memoryId: string; manifestId: string; late?: true; by?: string }
 
 /** 任务事件表达不了、但重启后必须还在的编排状态 */
 export interface OrchState {
@@ -330,6 +332,9 @@ export class Core {
 	readonly #flights = new Flights();
 	/** 由调度器装上 */
 	pump: () => void = () => {};
+	/** 由 conflicts.ts 装上：有欠着的比对、多了一对等人定的矛盾 */
+	compare: (tenantId: string) => void = () => {};
+	conflictRaised: (tenantId: string, namespace: string) => void = () => {};
 	/** 任务上记了一笔花费之后，或要再花一笔之前：在跑的运行超了预算就停下。由门面装上 */
 	enforceBudget: (tenantId: string, taskId: string) => void = () => {};
 
@@ -340,30 +345,21 @@ export class Core {
 		this.store = new TaskStore(db, { requireTwoPeople: settings.requireTwoPeople });
 		this.tasks = new TaskService(this.store, db);
 		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob), canExpand: settings.agentTools,
-			...(settings.judge ? { judge: (entry, others) => this.#judge(entry, others) } : {}) });
+			conflicts: { model: settings.judge !== undefined, pending: (tenantId) => this.compare(tenantId), proposed: (tenantId, namespace) => this.conflictRaised(tenantId, namespace), restored: (tenantId, memoryId) => dropCorrections(this, tenantId, memoryId) } });
 		this.autonomy = new AutonomyService(db, settings.sample ? { sample: settings.sample } : {});
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME, UNCOUNTED, LEFTOVER_MIGRATION, WATCH_MIGRATION, ONCE_PER_ACCEPT]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, COMPARE_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME, UNCOUNTED, LEFTOVER_MIGRATION, WATCH_MIGRATION, ONCE_PER_ACCEPT]);
 		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
 	}
 
-	/** 后台问一次模型；花费记在这条记忆出自的任务上（人直接写的没有任务可记） */
-	#judge(entry: MemoryEntry, others: MemoryEntry[]): void {
-		const { tenantId } = entry;
-		const taskId = /^(?:task|review):([^#]+)/.exec(entry.source.ref)?.[1];
-		void this.job(`judge\0${tenantId}\0${entry.id}@${entry.version}`, async () => {
-			const found = await this.withTimeout(this.settings.judge!({ content: entry.content, others: others.map(({ id, content }) => ({ id, content })) }, taskId ? this.meter(tenantId, taskId) : () => {}));
-			this.memory.judgedConflict(tenantId, entry, others.filter((o) => found.includes(o.id)));
-		});
-	}
-
 	#authority(): MemoryAuthority {
 		return {
 			isAdmin: (tenantId, actorId) => this.#tenants.get(tenantId)?.admins.includes(actorId) ?? false,
+			admins: (tenantId) => this.#tenants.get(tenantId)?.admins ?? [],
 			isProjectOwner: (tenantId, projectId, actorId) => this.project(tenantId, projectId)?.owners.includes(actorId) ?? false,
 			projectOwners: (tenantId, projectId) => this.project(tenantId, projectId)?.owners ?? [],
 			isProjectMember: (tenantId, projectId, actorId) => this.isMember(tenantId, projectId, actorId),

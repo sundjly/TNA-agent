@@ -82,10 +82,18 @@ function collectSignals(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base
 	}
 	if (hasTable(db, "tna_orch_interrupts")) {
 		const days = new Map<string, { actor: string; count: number }>();
+		// 个人的和组织的不属于哪个项目：看全部项目时才算；个人的只有本人看得到
+		const countsScope = (scope: string, actor: string): boolean => {
+			const own = /^(?:project|procedural):(.+)$/.exec(scope)?.[1];
+			if (own !== undefined) return app.projects(ctx).some((p) => p.id === own) && (base.project === undefined || base.project === own);
+			return base.project === undefined && ctx.actor.only === undefined && (!scope.startsWith("user:") || actor === ctx.actor.id);
+		};
 		for (const r of db.all<{ actor: string; day: number; item: string }>("SELECT actor, day, item FROM tna_orch_interrupts WHERE tenant_id=? AND day BETWEEN ? AND ?",
 			ctx.tenantId, Math.floor(from / DAY), Math.floor(Math.min(to, 8.64e15) / DAY))) {
 			// 形如 review:<任务> 或 decision:<任务>:<请求>
-			if (!visible.has(r.item.split(":")[1] ?? "")) continue;
+			// 矛盾那一条挂在范围上（conflict:project:web），不属于哪个任务
+			const scope = /^conflict:(.*)$/.exec(r.item)?.[1];
+			if (scope === undefined ? !visible.has(r.item.split(":")[1] ?? "") : !countsScope(scope, r.actor)) continue;
 			const key = `${r.day}\0${r.actor}`;
 			const day = days.get(key) ?? { actor: r.actor, count: 0 };
 			day.count++;

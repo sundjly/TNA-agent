@@ -35,7 +35,7 @@ type Ids = Omit<Seeded, "run"> & { run: string; version: string };
 const PARAMS: Readonly<Record<string, keyof Ids | readonly [exact: string]>> = {
 	"tasks/:id": "review", "decisions/:taskId": "deciding", ":taskId/:requestId": "request", "decisions/:requestId": "request", "options/:option": ["0"],
 	"artifacts/:artifactId": "artifact", "evidence/:evidenceId": "evidence", "comments/:commentId": "comment", "steps/:stepId": "step", "leftovers/:leftoverId": ["l1"], "messages/:id": "message",
-	"memories/:id": "memory", "notices/:id": "notice", "recalls/:id": "recall", "manifests/:id": "manifest", "open/:cite": ["M1"], "why/:memoryId": "memory",
+	"memories/:id": "memory", "notices/:id": "notice", "supersessions/:id": "supersession", "asks/:id": "ask", "recalls/:id": "recall", "manifests/:id": "manifest", "open/:cite": ["M1"], "why/:memoryId": "memory",
 	"projects/:id": "project", "templates/:taskType": ["bug-fix"], "template-proposals/:id": "templateProposal", "skills/:id": "skill", "proposals/:id": "proposal",
 	"spot-checks/:taskId": "accepted", "size-reviews/:taskId": "accepted", "sessions/:id": "note", "tokens/:id": "token", "devices/:id": "device", "outside-time/:id": "outside", "webhooks/:id": "webhook", "deliveries/:id": "delivery",
 	"baselines/:project": "project", ":project/:version": ["1"], "integrations/:id": "connection", "runs/:runId": "run",
@@ -45,6 +45,7 @@ const PATHS: Readonly<Record<string, Partial<Record<string, keyof Ids>>>> = {
 	"GET /tasks/:id/decisions/:requestId/options/:option": { ":id": "deciding" }, "POST /tasks/:id/decisions/:requestId/options/:option/open": { ":id": "deciding" },
 	"POST /tasks/:id/confirm": { ":id": "draft" }, "POST /tasks/:id/redraft": { ":id": "draft" }, "POST /tasks/:id/template": { ":id": "accepted" },
 	"POST /memories/:id/confirm": { ":id": "proposed" }, "POST /memories/:id/reject": { ":id": "proposed" },
+	"GET /memories/supersessions": { before: "supersession" },
 	"POST /tasks/:id/leftovers/:leftoverId": { ":id": "cancelled" }, "POST /tasks/:id/delivery/retry": { ":id": "accepted" }, "POST /tasks/:id/delivery/abandon": { ":id": "accepted" }, "POST /tasks/:id/release/record": { ":id": "accepted" },
 };
 /** 请求体和查询串里，这些字段名装的是编号 */
@@ -89,6 +90,7 @@ const BODIES: Readonly<Record<string, (ids: Ids) => unknown>> = {
 
 /** 说「存在但不行」的 400：校验已经过了，是业务上拒绝，和瞎编的一样就行 */
 const REFUSED: Readonly<Record<string, string>> = {
+	"POST /memories/erase-mine": "要重输自己的名字才执行；真执行时只动自己租户里自己的，见 tests/tna-memory-ownership.test.ts",
 	"POST /tokens": "只能选自己所在的项目", "POST /grants": "仓库不在这个团队里", "POST /admin/webhooks": "项目不在这个团队里",
 };
 /** 每次回答都不同（随机码、每调一次多一条审计），或者调一次就把自己注销了：只查有没有带出别人的内容 */
@@ -100,6 +102,7 @@ const CONTROL_404: Readonly<Record<string, string>> = {};
 
 /** 这些表里没有甲的数据，以及为什么不要紧（列都带租户，语句由 tests/tna-isolation-sql.test.ts 逐条查） */
 const NO_DATA: Readonly<Record<string, string>> = {
+	tna_orch_compare_calls: "每个租户每天问过几次模型，只有计数；测试里不配模型",
 	tna_int_state: "同步到哪了；测试里不联网", memory_corrections: "只计数，不出接口", memory_erased: "删除留痕，只在删除时查", memory_kept: "只记「看过，留着」", memory_notices_done: "只记哪条提醒处理过", memory_outdated: "只记哪条记忆过时，跟着记忆走",
 	memory_purge: "待清的附件，后台用", memory_removals: "跟着清单走，清单取不到就取不到它", memory_restatements: "只计数", review_themes: "只用来攒次数，攒够了出提议；提议有数据",
 	tna_api_idem: "幂等账本，键里带操作者", tna_orch_idem: "幂等账本", tna_orch_outcomes: "旧表，不再读写；结果记在 review_outcomes", tna_task_idem: "幂等账本", tna_api_schedules: "定时触发记到哪了", tna_orch_approvals: "跟着决定走，决定有数据", tna_orch_commands: "沙箱里跑过的命令，进轨迹；轨迹有数据",
@@ -141,7 +144,8 @@ function queryOf(r: Route, ids: Ids): string {
 	const q = new URLSearchParams();
 	for (const [key, schema] of Object.entries(r.query ?? {})) {
 		if (!Object.hasOwn(FIELDS, key)) continue;
-		q.set(key, String(sample(jsonSchemaOf(schema).json, key, ids) ?? ids[FIELDS[key]!]));
+		const own = PATHS[nameOf(r)]?.[key];
+		q.set(key, own ? ids[own] : String(sample(jsonSchemaOf(schema).json, key, ids) ?? ids[FIELDS[key]!]));
 	}
 	const s = q.toString();
 	return s ? `?${s}` : "";
@@ -322,7 +326,7 @@ describe("租户隔离：接口层", () => {
 
 	test("上下文清单按执行者的驱动类型读仓库里的说明文件：认的是交给它做的那个 agent", () => {
 		const core = {
-			agents: () => [{ id: "other", kind: "codex" }, { id: "exec", kind: "claude" }], sys: () => ({}), sessionOf: () => "s",
+			visibleProjects: () => [], agents: () => [{ id: "other", kind: "codex" }, { id: "exec", kind: "claude" }], sys: () => ({}), sessionOf: () => "s",
 			settings: { agentTools: true, repoCheckout: () => ({}) }, memory: { compileFor: (_: unknown, __: unknown, run: unknown) => run },
 		};
 		const task = { id: "t", tenantId: "t2", intent: { goal: "x" }, ownership: { delegator: "olivia" } };

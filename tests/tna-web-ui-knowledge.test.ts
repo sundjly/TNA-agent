@@ -207,14 +207,18 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		await s.close();
 	});
 
-	test("技能：评测写明样本不够，勾了知情才能发布；改写、回滚", async () => {
+	test("技能：装载检查写明样本不够就不能发布，够了才能；改写、回滚", async () => {
 		const s = await open("olivia", "#/knowledge/skills/web");
 		const card = s.view.locator("[data-skill]").first();
-		await s.click("评测", card);
+		await s.click("做装载检查", card);
 		await card.locator('[data-verdict="not_evaluated"]').waitFor();
 		assert.equal(await card.getByRole("button", { name: "发布", exact: true }).isDisabled(), true);
-		await card.getByLabel("我知道它没有经过有效评测，仍然发布").check();
+		await card.getByText("只有装载检查通过的才能发布").waitFor();
 		await s.shot("skill-evaluated");
+		for (const n of [1, 2, 3, 4, 5, 6]) h.accept(await h.run(`修复接口 ${n}`));
+		await h.idle();
+		await s.click("重新检查", card);
+		await card.locator('[data-verdict="pass"]').waitFor();
 		await s.click("发布", card);
 		await s.flash(/已发布|正在重跑/);
 		await s.view.getByText("在用（1）").waitFor();
@@ -222,9 +226,8 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		await card.locator("textarea").fill("修复接口：先写失败用例，再改条件，最后跑全量回归");
 		await s.click("存成新版本", card);
 		await card.getByText("第 2 版").first().waitFor();
-		await s.click("评测", card);
-		await card.locator("[data-verdict]").waitFor();
-		await card.getByLabel("我知道它没有经过有效评测，仍然发布").check();
+		await s.click("做装载检查", card);
+		await card.locator('[data-verdict="pass"]').waitFor();
 		await s.click("发布", card);
 		await s.click("回到上一版", card);
 		await card.getByText("全部版本（3）").click();
@@ -237,12 +240,12 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		const s = await open("olivia", "#/knowledge/policy/web");
 		await s.click("拿历史任务比一比");
 		await s.flash(/参数没有变化/);
-		await s.page.getByLabel("低于几分不装").fill("3");
+		await s.page.getByLabel("低于几分只列标题").fill("3");
 		await s.click("拿历史任务比一比");
 		await s.view.getByText(/回放了 \d+ 个历史任务/).waitFor();
 		await s.view.getByText(/样本不够（\d+\/20），不给估计/).waitFor();
 		await s.shot("policy-compare");
-		await s.page.getByLabel("低于几分不装").fill(String(h.app.learning.policies.get(olivia, "web").policy.minScore));
+		await s.page.getByLabel("低于几分只列标题").fill(String(h.app.learning.policies.get(olivia, "web").policy.minScore));
 		await s.page.getByLabel("一次最多装多少 token").fill("9000");
 		await s.view.getByText("参数又改过了").waitFor();
 		assert.equal(await s.view.getByRole("button", { name: "切换到新参数" }).count(), 0);
@@ -277,13 +280,15 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		await a.close();
 		h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "时间要存 UTC，这里存成了本地时间", cause: "context_missing" });
 		await h.idle();
-		const s = await open("olivia", "#/cockpit");
-		const p = s.view.locator(".proposal").filter({ hasText: "时间要存 UTC" });
-		await p.locator("textarea").fill("时间一律以 UTC 存储，只在展示时转时区");
-		await s.shot("cockpit-memory-proposal");
-		await s.click("确认生效", p);
-		await s.flash(/已确认生效/);
-		assert.equal(h.app.memory.list(olivia, { namespace: "project:web", status: "active" }).filter((m) => m.content.startsWith("时间一律以 UTC")).length, 1);
+		const s = await open("olivia", "#/inbox");
+		await s.view.getByText(/^有 \d+ 件在等你/).click();
+		const p = s.view.locator('[data-id^="remember:"]').filter({ hasText: "时间要存 UTC" });
+		await p.waitFor();
+		await s.shot("inbox-remember");
+		await s.click(/^都记下/, p);
+		await s.flash(/已记成项目约定/);
+		await p.waitFor({ state: "detached" });
+		assert.equal(h.app.memory.list(olivia, { namespace: "project:web", status: "active" }).filter((m) => m.content.startsWith("时间要存 UTC")).length, 1);
 		h.accept(id);
 		await h.idle();
 		await s.close();
@@ -300,6 +305,31 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		await s.flash(/已留下这条/);
 		await notice.waitFor({ state: "detached" });
 		assert.equal(h.app.memory.get(olivia, old.id).status, "active");
+		// 没配模型：明说换了说法的认不出
+		await s.view.getByText(/没有配模型，只认得出字面上的矛盾/).waitFor();
+		// 自己写明要换掉的自动取代：写明被哪条取代、为什么，一步撤回
+		const before = say("错误码统一用数字表示");
+		say("错误码不再用数字表示");
+		await s.page.reload();
+		const replaced = s.view.locator(`[data-id="${before.id}"]`);
+		await replaced.getByText(/被「错误码不再用数字表示」取代：一条肯定、一条否定，同一个人后来写明了要换掉它/).waitFor();
+		await s.shot("memory-replaced");
+		await s.click("撤回，恢复这条", replaced);
+		await s.flash(/两条同时生效/);
+		assert.equal(h.app.memory.get(olivia, before.id).status, "active");
+		// 收件箱的摘要里也有，写明哪条换掉了哪条，当场撤回
+		const port = say("本地开发端口是 3000");
+		say("本地开发端口改成 5173");
+		await s.page.evaluate(() => (location.hash = "#/inbox"));
+		const swapped = s.view.locator('[data-id^="replaced:"]');
+		await s.view.getByText(/^有 \d+ 件在等你/).click();
+		await swapped.getByText("原来：本地开发端口是 3000").waitFor();
+		await swapped.getByText("现在：本地开发端口改成 5173").waitFor();
+		await s.shot("inbox-replaced");
+		await s.click("撤回，恢复这条", swapped);
+		await swapped.waitFor({ state: "detached" });
+		assert.equal(h.app.memory.get(olivia, port.id).status, "active");
+		await s.page.evaluate(() => (location.hash = "#/memory"));
 		await s.view.getByText(/条是任务里自动记的，没有列出/).waitFor();
 		await s.click("看任务记忆");
 		await s.view.locator(".memory-item").filter({ hasText: "任务记忆" }).first().waitFor();
@@ -422,5 +452,106 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 			assert.deepEqual(left, [], tab);
 		}
 		await en.close();
+	});
+
+	test("清单：有更新说法一次点击定下；标过期一键生效可撤销；不是负责人就先在自己的任务里生效", async () => {
+		const say = (content: string, at = 1000) => { h.clock.at += at; return h.app.writeMemory(olivia, { namespace: "project:web", layer: "project", content, source: { kind: "human_stated", ref: "task:none", author: "olivia" } }).memory; };
+		const slow = say("上传接口的超时时间是 3 秒");
+		const fast = say("上传接口的超时时间是 30 秒");
+		const plain = say("上传接口要带校验和");
+		const id = await h.run("调整上传接口的超时时间和校验和");
+		const context = (actor: string) => open(actor, `#/context/${h.task(id).manifests.at(-1)}/${id}`);
+		const row = (s: Awaited<ReturnType<typeof open>>, text: string) => s.view.locator(".memory-item").filter({ has: s.page.locator(".tag"), hasText: text });
+		const mine = await context("alice");
+		await row(mine, plain.content).first().waitFor();
+		await mine.view.getByText("有更新说法").waitFor();
+		await mine.view.getByText("由能管理这类记忆的人来选。").waitFor();
+		assert.equal(await mine.view.getByRole("button", { name: "就用新的" }).count(), 0);
+		await mine.click("标过期", row(mine, plain.content));
+		await mine.flash(/重跑|在你的任务里已经生效/);
+		await mine.view.locator(".notice").getByText(/等负责人答复后对所有人生效/).waitFor();
+		await mine.shot("context-ask");
+		await mine.click("撤销", mine.view.locator(".notice"));
+		await mine.flash(/已撤销/);
+		assert.deepEqual(h.app.memory.asks(alice, false), []);
+		await mine.click("标过期", row(mine, plain.content));
+		await mine.view.getByText("你说它过期了，等答复").waitFor();
+		assert.equal(h.app.memory.get(olivia, plain.id).status, "active");
+		await mine.close();
+
+		const s = await open("olivia", "#/memory");
+		await s.view.getByText("alice 说这条过期了").waitFor();
+		await s.shot("memory-asks");
+		await s.click("同意", s.view.locator("[data-ask]"));
+		await s.view.locator("[data-ask]").waitFor({ state: "detached" });
+		assert.equal(h.app.memory.get(olivia, plain.id).status, "stale");
+		await s.close();
+
+		await h.idle();
+		h.app.restoreMemory(olivia, plain.id);
+		const again = await h.run("再调一次上传接口的超时时间和校验和", { actor: "olivia" });
+		const own = await open("olivia", `#/context/${h.task(again).manifests.at(-1)}/${again}`);
+		await own.click("标过期", row(own, plain.content));
+		await own.view.locator(".notice").getByText(/已标为过期/).waitFor();
+		assert.equal(h.app.memory.get(olivia, plain.id).status, "stale");
+		await own.click("撤销", own.view.locator(".notice"));
+		await own.flash(/已撤销/);
+		assert.equal(h.app.memory.get(olivia, plain.id).status, "active");
+		await own.shot("context-pending");
+		await own.click("就用新的");
+		await own.flash(/已定下|重跑/);
+		assert.deepEqual([slow, fast].map((m) => h.app.memory.get(olivia, m.id).status), ["stale", "active"]);
+		await own.close();
+		await h.idle();
+		for (const t of [id, again]) h.app.cancel(as("olivia"), t, "测试收尾");
+	});
+
+	test("组织规则说过期不先生效；纠正了项目规矩的任务，审阅卡写明偏离；技能条目在记忆库里只给去技能页", async () => {
+		const root = as("root");
+		const org = h.app.writeMemory(root, { namespace: "org", layer: "org", content: "下载接口的日志要脱敏", source: { kind: "human_stated", ref: "t", author: "root" } }).memory;
+		const rule = h.app.writeMemory(olivia, { namespace: "project:web", layer: "project", content: "下载接口用签名网址", source: { kind: "human_stated", ref: "t", author: "olivia" } }).memory;
+		const id = await h.run("调整下载接口的网址和日志");
+		const s = await open("alice", `#/context/${h.task(id).manifests.at(-1)}/${id}`);
+		const row = (text: string) => s.view.locator(".memory-item").filter({ has: s.page.locator(".tag"), hasText: text });
+		await s.click("标过期", row(org.content));
+		await s.view.locator(".notice").getByText(/是组织规则，已告诉管理员/).waitFor();
+		await s.shot("context-org-ask");
+		h.app.correctMemory(alice, rule.id, "下载接口用一次性令牌", { manifestId: h.task(id).manifests.at(-1)! });
+		await h.idle();
+		await s.go(`#/context/${h.task(id).manifests.at(-1)}/${id}`);
+		await row("下载接口用一次性令牌").getByText("待确认", { exact: true }).first().waitFor();
+		await s.go(`#/review/${id}`);
+		await s.view.getByText("本任务按未确认的说法偏离了项目规矩：「下载接口用签名网址」，alice 改成「下载接口用一次性令牌」，负责人还没确认。").waitFor();
+		await s.shot("review-deviation");
+		h.app.staleMemory(alice, rule.id, undefined, { manifestId: h.task(id).manifests.at(-1)! });
+		await h.idle();
+		await s.go(`#/context/${h.task(id).manifests.at(-1)}/${id}`);
+		await row(org.content).waitFor();
+		assert.equal(await row(org.content).getByRole("button", { name: "剔除" }).count(), 0, "组织规则只有管理员能剔除");
+		await s.go(`#/review/${id}`);
+		await s.view.getByText("本任务没有用项目规矩「下载接口用签名网址」：alice 说它过期了，负责人还没确认。").waitFor();
+		await s.close();
+		const m = await open("olivia", "#/memory");
+		const skill = h.app.memory.list(olivia, { status: "active" }).find((e) => e.tags.includes("技能"))!;
+		const card = m.view.locator(`[data-key="memory:${skill.id}:row"]`).locator("..");
+		await card.getByRole("button", { name: "去技能页处理" }).waitFor();
+		assert.equal(await card.getByRole("button", { name: "标过期" }).count(), 0);
+		await m.close();
+		h.app.cancel(olivia, id, "测试收尾");
+	});
+
+	test("删除我的全部记忆：重输名字才能点", async () => {
+		const wendy = as("wendy");
+		h.app.writeMemory(wendy, { namespace: "user:wendy", layer: "user", content: "回复尽量简短", source: { kind: "human_stated", ref: "t", author: "wendy" } });
+		const s = await open("wendy", "#/memory");
+		await s.click("删除我的全部记忆");
+		const go = s.view.getByRole("button", { name: "全部删除" });
+		assert.equal(await go.isDisabled(), true);
+		await s.page.getByLabel("重输你的名字 wendy 来确认").fill("wendy");
+		await s.shot("memory-erase-mine");
+		await go.click();
+		await s.flash(/已删除 1 条记忆.*可能还有你看不到的，请找管理员/);
+		assert.deepEqual(h.app.memory.list(wendy, { namespace: "user:wendy" }), []);
+		await s.close();
 	});
 });

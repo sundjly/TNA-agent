@@ -17,6 +17,7 @@ import { grantStep, stepFilter } from "./triage.ts";
 import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
 import { correctionNotes, usedLate } from "./rerun.ts";
 import { standingInstructions, syncTaskMemory } from "./task-memory.ts";
+import { RUN_MEMORY_BYTES } from "../memory/service.ts";
 import { AGENT_DECISION_TIMEOUT_MIN, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
 export function repoOf(core: Core, task: Task): string {
@@ -37,6 +38,19 @@ export const needsPlan = (core: Core, task: Task): boolean =>
 /** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
 export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
 
+/** 任务能看的记忆范围：scope 里写的，且委派人进得去；加上组织层（收窄也去不掉）和他自己的个人层。空数组 = 没有收窄 */
+export function memoryNamespaces(core: Core, task: Task): string[] {
+	const { delegator } = task.ownership;
+	const usual = [`project:${task.project}`, `procedural:${task.project}`];
+	const wanted = task.scope?.memoryNamespaces ?? [];
+	const open = new Set(core.visibleProjects({ tenantId: task.tenantId, actor: { kind: "human", id: delegator } }).map((p) => p.id));
+	const allowed = (n: string): boolean => {
+		const [, kind, project] = /^(project|procedural):(.+)$/.exec(n) ?? [];
+		return kind !== undefined && (project === task.project || open.has(project!));
+	};
+	return [...new Set(["org", ...(wanted.length ? wanted : usual).filter(allowed), `user:${delegator}`])];
+}
+
 export function compileManifest(core: Core, task: Task, runId: string, repo: string, executor = core.executorOf(task)) {
 	const { intent } = task;
 	const files = executor.remote ? undefined : core.settings.repoCheckout?.(repo, core.sessionOf(task.tenantId, task.id, repo));
@@ -46,10 +60,10 @@ export function compileManifest(core: Core, task: Task, runId: string, repo: str
 		...(intent.background ? { background: intent.background } : {}),
 		criteria: (task.contract?.criteria ?? []).map((c) => c.text),
 		constraints: task.contract?.constraints ?? [],
-		namespaces: ["org", `user:${task.ownership.delegator}`, `project:${task.project}`, `procedural:${task.project}`],
+		namespaces: memoryNamespaces(core, task),
 		delegator: task.ownership.delegator, repos: [repo],
 	}, {
-		runId, model: executor.label, canExpand: core.settings.agentTools === true && !executor.remote,
+		runId, model: executor.label, maxBytes: RUN_MEMORY_BYTES, canExpand: core.settings.agentTools === true && !executor.remote,
 		...(files ? { checkout: { repo, ...files, ...(kind ? { agent: kind } : {}) } } : {}),
 	});
 }

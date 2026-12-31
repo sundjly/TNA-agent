@@ -1,10 +1,10 @@
 /**
- * 程序记忆（PRD §7.2）：从一次通过的低风险任务里提炼可复用的做法，过了评测闸并由负责人发布后才进入路由。
- * 正文只存在记忆条目里（procedural 层），这里只存编号、版本与评测结果，彻底删除才删得干净。
+ * 程序记忆（PRD §7.2）：从一次通过的低风险任务里提炼可复用的做法，过了装载检查并由负责人发布后才进入路由。检查只看装不装得进、挤掉什么，不证明它有用。
+ * 正文只存在记忆条目里（procedural 层），这里只存编号、版本与检查结果，彻底删除才删得干净。
  */
 import { TnaError } from "../db.ts";
 import { tokenize } from "../memory/compiler.ts";
-import type { MemoryInput } from "../memory/gate.ts";
+import { type MemoryInput, SKILL_TAG } from "../memory/gate.ts";
 import type { Ctx, MemoryEntry, Task } from "../types.ts";
 import type { ProjectConfig } from "./commands.ts";
 import { clip, type Core, humanExecuted } from "./context.ts";
@@ -63,8 +63,8 @@ export const MIN_EVAL_SAMPLE = 5;
 const MAX_EVAL_SAMPLE = 40;
 const MAX_OPEN_CANDIDATES = 5;
 const MERGE_SIMILARITY = 0.5;
-export const SKILL_TAG = "技能";
-const METHOD = "用同类历史任务当时的上下文重新编译，比较放进这条技能前后的装载；只说明装不装得进、挤掉了什么，不证明结果会变好";
+export { SKILL_TAG };
+const METHOD = "用同类历史任务当时的上下文重新编译，比较放进这条技能前后的装载；只说明装不装得进、挤掉了什么；没有让任务带着它重跑，不证明它有用";
 
 interface SkillRow extends Record<string, unknown> { id: string; project: string; task_type: string; name: string; status: SkillView["status"]; created_at: number }
 interface VersionRow extends Record<string, unknown> {
@@ -135,8 +135,8 @@ export class Skills {
 		if (rows.filter((r) => r.status === "candidate").length >= MAX_OPEN_CANDIDATES) return;
 		const id = this.#core.newId("skill");
 		try {
-			// 以系统名义提议：挂在委派人名下的提议会提前进到他的任务里，绕过评测闸
-			const { entry } = this.#core.memory.propose(this.#core.sys(tenantId), this.#input(id, task.project, task.taskType, made.content, { kind: "agent_inferred", ref: `task:${task.id}`, author: task.ownership.executor }));
+			// 以系统名义提议：挂在委派人名下的提议会提前进到他的任务里，绕过检查
+			const { entry } = this.#core.memory.propose(this.#core.sys(tenantId), this.#input(id, task.project, task.taskType, made.content, { kind: "agent_inferred", ref: `task:${task.id}`, author: task.ownership.executor }), "skills");
 			db.run("INSERT INTO tna_skills (tenant_id, id, project, task_type, name, status, created_at) VALUES (?,?,?,?,?,'candidate',?)", tenantId, id, task.project, task.taskType, made.name, this.#core.now());
 			this.#insert(tenantId, id, 1, "candidate", entry.id, [task.id], "orchestrator");
 		} catch (err) {
@@ -159,19 +159,23 @@ export class Skills {
 		return this.#core.settings.db.all<VersionRow>("SELECT * FROM tna_skill_versions WHERE tenant_id=? AND skill_id=? ORDER BY version", tenantId, id);
 	}
 
-	/** 还没发布的技能不能当普通记忆确认或改写：那样就绕过了评测闸 */
+	managed(tenantId: string, memoryId: string): boolean {
+		return this.#core.settings.db.get("SELECT 1 AS ok FROM tna_skill_versions WHERE tenant_id=? AND memory_id=?", tenantId, memoryId) !== undefined;
+	}
+
+	/** 待发布的技能不能参加矛盾的取舍：选它等于发布它 */
 	requireManaged(tenantId: string, memoryId: string): void {
 		if (this.#core.settings.db.get("SELECT 1 AS ok FROM tna_skill_versions WHERE tenant_id=? AND memory_id=? AND state='candidate'", tenantId, memoryId)) {
-			throw new TnaError("invalid_transition", "这是待发布的技能，请在技能页评测后发布");
+			throw new TnaError("invalid_transition", "这是待发布的技能，请在技能页检查后发布");
 		}
 	}
 
-	/** 已发布的技能在别处被当场纠正：记成新的一版，版本历史不断档 */
-	onCorrected(ctx: Ctx, memoryId: string, entry: MemoryEntry): void {
+	/** 在别处纠正一条在用的技能：存成新的候选版本，检查过再发布，之前旧版照旧。不是技能的返回 undefined */
+	correct(ctx: Ctx, memoryId: string, content: string): MemoryEntry | undefined {
 		const row = this.#core.settings.db.get<VersionRow>("SELECT * FROM tna_skill_versions WHERE tenant_id=? AND memory_id=? AND state='published'", ctx.tenantId, memoryId);
-		if (!row || entry.status !== "active") return;
-		this.#setState(ctx.tenantId, row.skill_id, row.version, "replaced");
-		this.#insert(ctx.tenantId, row.skill_id, this.#versions(ctx.tenantId, row.skill_id).at(-1)!.version + 1, "published", entry.id, JSON.parse(row.evidence) as string[], ctx.actor.id);
+		if (!row) return undefined;
+		this.revise(ctx, row.skill_id, content);
+		return this.#entry(ctx.tenantId, this.#versions(ctx.tenantId, row.skill_id).at(-1)!);
 	}
 
 	/** 正文可能含有还没人看过的推断：只给能拍板的人看 */
@@ -243,9 +247,9 @@ export class Skills {
 		return entry;
 	}
 
-	// ───────────── 评测、发布、回滚 ─────────────
+	// ───────────── 装载检查、发布、回滚 ─────────────
 
-	/** 改写成新的候选版本；旧候选作废。评测结果不沿用 */
+	/** 改写成新的候选版本；旧候选作废。检查结果不沿用 */
 	revise(ctx: Ctx, id: string, content: string): SkillView {
 		return this.#core.once(ctx, "reviseSkill", { id, content }, (plain) => {
 			const row = this.#owned(plain, id);
@@ -253,11 +257,11 @@ export class Skills {
 			const last = versions.at(-1)!;
 			const { entry } = this.#core.memory.propose(this.#core.sys(plain.tenantId), this.#input(id, row.project, row.task_type, content, {
 				kind: "human_stated", ref: `skill:${id}`, author: plain.actor.id, quote: content,
-			}));
+			}), "skills");
 			if (entry.id === last.memory_id) return this.#view(plain, row, true);
 			for (const v of versions) {
 				if (v.state !== "candidate") continue;
-				this.#core.memory.reject(plain, v.memory_id);
+				this.#core.memory.reject(plain, v.memory_id, "skills");
 				this.#setState(plain.tenantId, id, v.version, "discarded");
 			}
 			this.#insert(plain.tenantId, id, last.version + 1, "candidate", entry.id, JSON.parse(last.evidence) as string[], plain.actor.id);
@@ -306,16 +310,17 @@ export class Skills {
 		return out;
 	}
 
-	/** 没评测过或评测不了的，要负责人明说知道这一点；挤掉有用条目的不给发布 */
-	publish(ctx: Ctx, id: string, acknowledged: boolean): { skill: SkillView; rerun: boolean } {
-		return this.#core.once(ctx, "publishSkill", { id, acknowledged }, (plain) => {
+	/** 只有检查通过的才能进项目路由（PRD §7.5），没有「知道了照样发布」 */
+	publish(ctx: Ctx, id: string): { skill: SkillView; rerun: boolean } {
+		return this.#core.once(ctx, "publishSkill", { id }, (plain) => {
 			const row = this.#owned(plain, id);
 			const candidate = this.#candidate(plain.tenantId, id);
 			const evaluation = candidate.evaluation ? JSON.parse(candidate.evaluation) as SkillEvaluation : undefined;
-			if (!evaluation) throw new TnaError("invalid_transition", "先跑一次评测再发布");
-			if (evaluation.verdict === "regressed") throw new TnaError("invalid_transition", "评测发现它会挤掉历史任务里用到过的记忆，不能发布；请改短或改写后重新评测");
-			if (evaluation.verdict !== "pass" && !acknowledged) throw new TnaError("invalid_transition", "历史样本不够或看不出效果，等于没有评测；要发布请明确确认知道这一点");
-			const { replaced } = this.#core.memory.confirm(plain, candidate.memory_id);
+			if (!evaluation) throw new TnaError("invalid_transition", "先跑一次装载检查再发布");
+			if (evaluation.verdict === "regressed") throw new TnaError("invalid_transition", "检查发现它会挤掉历史任务里用到过的记忆，不能发布；请改短或改写后重新检查");
+			if (evaluation.verdict === "not_evaluated") throw new TnaError("invalid_transition", `同类历史任务只有 ${evaluation.sample} 个，不够检查（要 ${evaluation.needed} 个），还不能发布`);
+			if (evaluation.verdict !== "pass") throw new TnaError("invalid_transition", "检查发现放进去也不会被装载，不能发布；请改写后重新检查");
+			const { replaced } = this.#core.memory.confirm(plain, candidate.memory_id, "skills");
 			for (const v of this.#versions(plain.tenantId, id)) if (v.state === "published") this.#setState(plain.tenantId, id, v.version, "replaced");
 			this.#setState(plain.tenantId, id, candidate.version, "published");
 			this.#setStatus(plain.tenantId, id, "published");
@@ -332,7 +337,7 @@ export class Skills {
 			const target = versions.filter((v) => v.state === "replaced" && (to === undefined || v.version === to)).at(-1);
 			if (row.status !== "published" || !target) throw new TnaError("invalid_transition", "没有可以回滚到的版本");
 			const { content } = this.#entry(plain.tenantId, target);
-			const { entry, replaced } = this.#core.memory.write(plain, this.#input(id, row.project, row.task_type, content, { kind: "human_stated", ref: `skill:${id}@v${target.version}`, author: plain.actor.id, quote: content }));
+			const { entry, replaced } = this.#core.memory.write(plain, this.#input(id, row.project, row.task_type, content, { kind: "human_stated", ref: `skill:${id}@v${target.version}`, author: plain.actor.id, quote: content }), "skills");
 			for (const v of versions) if (v.state === "published") this.#setState(plain.tenantId, id, v.version, "replaced");
 			this.#insert(plain.tenantId, id, versions.at(-1)!.version + 1, "published", entry.id, JSON.parse(target.evidence) as string[], plain.actor.id, target.version);
 			const rerun = replaced ? rerunAffected(this.#core, plain.actor, plain.tenantId, replaced) : false;
@@ -349,11 +354,11 @@ export class Skills {
 			for (const v of this.#versions(plain.tenantId, id)) {
 				const entry = this.#core.memory.store.get(this.#core.sys(plain.tenantId), v.memory_id);
 				if (v.state === "candidate") {
-					if (entry?.status === "proposed") this.#core.memory.reject(plain, v.memory_id);
+					if (entry?.status === "proposed") this.#core.memory.reject(plain, v.memory_id, "skills");
 					this.#setState(plain.tenantId, id, v.version, "discarded");
 				} else if (v.state === "published") {
 					if (entry?.status === "active") {
-						this.#core.memory.markStale(plain, v.memory_id);
+						this.#core.memory.markStale(plain, v.memory_id, undefined, "skills");
 						rerun = rerunAffected(this.#core, plain.actor, plain.tenantId, [v.memory_id]) || rerun;
 					}
 					this.#setState(plain.tenantId, id, v.version, "replaced");

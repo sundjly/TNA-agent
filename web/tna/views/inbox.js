@@ -6,6 +6,7 @@ import { onPhone } from "../native.js";
 import { button, empty, field, input, riskChip } from "../ui.js";
 import { batchId } from "./batch.js";
 import { decisionPanel } from "./decision.js";
+import { rememberButtons, undoButton } from "./memory.js";
 import { dismissKey, practiceCard } from "./practice.js";
 
 const batches = new Map();
@@ -60,6 +61,21 @@ function sessionActions(ctx, item) {
 			button(ctx, tr`看过了`, seen, { busyKey: key, key })));
 }
 
+/** 没问过人就换掉的记忆：写明哪条换掉了哪条，当场撤回 */
+function replacedActions(ctx, item) {
+	const { id, notice, winner, loser } = item.replaced;
+	const key = `replaced:seen:${id}`;
+	return h("div", { className: "item-actions" },
+		h("p", null, tr`原来：${loser}`),
+		h("p", null, tr`现在：${winner}`),
+		h("div", { className: "row" },
+			undoButton(ctx, { id }, "undo:inbox"),
+			button(ctx, tr`知道了`, () => ctx.act(key, async () => {
+				await ctx.api.write(`/memories/notices/${encodeURIComponent(notice)}/resolve`, {});
+				await ctx.reload();
+			}), { kind: "quiet", busyKey: key, key })));
+}
+
 /** 契约套了模板又没有疑问：要确认的内容就地摊开，看过再一键确认 */
 function quickConfirm(ctx, item) {
 	const key = `quick:${item.id}`;
@@ -102,7 +118,9 @@ function row(ctx, item) {
 		item.decision && decisionPanel(ctx, item.taskId, item.decision),
 		item.quickConfirm && quickConfirm(ctx, item),
 		item.delivery && deliveryActions(ctx, item),
-		item.session && sessionActions(ctx, item));
+		item.session && sessionActions(ctx, item),
+		item.replaced && replacedActions(ctx, item),
+		item.remember && h("div", { className: "item-actions" }, h("ul", null, item.remember.texts.map((x) => h("li", null, x))), rememberButtons(ctx, item.remember.memories)));
 }
 
 async function loadBatch(ctx, key, group) {

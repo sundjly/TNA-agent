@@ -12,6 +12,7 @@ import type { Ctx, InboxItem, MemoryEntry, PolicyProposal, Task, TaskEvent } fro
 import { AgentMemory } from "./agent-memory.ts";
 import { Calibration } from "./calibration.ts";
 import type { MessageInput, MessageResult, ProjectConfig } from "./commands.ts";
+import { conflictOf, settleConflict } from "./conflicts.ts";
 import type { Core } from "./context.ts";
 import { PolicyLab } from "./policy-lab.ts";
 import { fromComment, fromProposal, proposeFromReview } from "./review-memory.ts";
@@ -21,6 +22,7 @@ export interface MemoryOutcome { memory: MemoryEntry; superseded?: string; rerun
 /** 会牵动重跑的记忆命令仍归 TnaApp */
 export interface MemoryCommands {
 	confirmMemory(ctx: Ctx, memoryId: string): MemoryOutcome;
+	rejectMemory(ctx: Ctx, memoryId: string): unknown;
 	correctMemory(ctx: Ctx, memoryId: string, content: string): MemoryOutcome;
 	writeMemory(ctx: Ctx, input: MemoryInput): MemoryOutcome;
 	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string): { memory: MemoryEntry; rerun: boolean };
@@ -170,33 +172,29 @@ export class Learning {
 				const same = text === undefined || this.#core.memory.get(plain, id).content === text;
 				if (same) this.#commands.confirmMemory(plain, id);
 				else this.#commands.correctMemory(plain, id, text);
-			} else if (action === "reject") this.#core.memory.reject(plain, id);
-			else if (action === "stale") this.#commands.staleMemory(plain, id);
+			} else if (action === "reject") this.#commands.rejectMemory(plain, id);
+			else if (action === "stale") {
+				// 批量处理是拍板；不能拍板的人逐条提意见
+				this.#core.memory.requireDecide(plain, id);
+				this.#commands.staleMemory(plain, id);
+			}
 			else this.#core.memory.keep(plain, id);
 		});
 	}
 
 	/** 两条可能矛盾的记忆由人选一条，或者说明两条都对 */
-	resolveConflict(ctx: Ctx, noticeId: string, keep: "new" | "old" | "both", scope?: string): { rerun: boolean } {
-		return this.#core.once(ctx, "resolveConflict", { noticeId, keep, scope }, (plain) => {
-			const { memory } = this.#core;
-			const notice = memory.notices(plain).find((n) => n.id === noticeId);
-			if (!notice) throw new TnaError("not_found", "通知不存在");
-			if (notice.kind !== "possible_conflict") throw new TnaError("invalid_transition", "这条通知不需要选择");
-			const { memoryId, otherId } = notice;
-			let rerun = false;
-			if (keep === "both") {
-				// 「两条都对」会替所有收到通知的人关掉它，要能管这一层的人才算数
-				memory.keep(plain, memoryId);
-				// 都对但各管一摊：把后写那条的适用范围写进它的正文，agent 看得到
-				if (scope) rerun = this.#commands.correctMemory(plain, memoryId, `${memory.get(plain, memoryId).content}（只适用于：${scope}）`).rerun;
-			} else {
-				const [winner, loser] = keep === "new" ? [memoryId, otherId] : [otherId, memoryId];
-				rerun = this.#commands.staleMemory(plain, loser, winner).rerun;
-			}
-			memory.store.closePair(plain.tenantId, memoryId, otherId);
-			return { rerun };
-		});
+	resolveConflict(ctx: Ctx, noticeId: string, keep: "new" | "old" | "both", scope?: string): { rerun: boolean; recall?: string } {
+		return this.#core.once(ctx, "resolveConflict", { noticeId, keep, scope }, (plain) =>
+			settleConflict(this.#core, this.#commands, this.skills, plain, conflictOf(this.#core, plain, noticeId), keep, scope));
+	}
+
+	/** 同上，按取代关系的编号 */
+	resolveSupersession(ctx: Ctx, id: string, keep: "new" | "old" | "both", scope?: string): { rerun: boolean; recall?: string } {
+		return this.#core.once(ctx, "resolveSupersession", { id, keep, scope }, (plain) => settleConflict(this.#core, this.#commands, this.skills, plain, id, keep, scope));
+	}
+
+	undoSupersession(ctx: Ctx, id: string): { memory: MemoryEntry } {
+		return this.#core.once(ctx, "undoSupersession", { id }, (plain) => ({ memory: this.#core.memory.undoSupersession(plain, id) }));
 	}
 
 	// ───────────── 审阅沉淀 ─────────────

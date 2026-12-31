@@ -63,6 +63,8 @@ it("没看过的接受撑不起 R0：20 次盲点之后照样要人验收；真�
 });
 
 it("逃逸缺陷 30 天内挡住自动验收，后来接受得再多也挤不出去", async (h) => {
+	// 要跨 31 天：别让这期间按期投放的校准（日子按编号浮动）把授权降下来
+	h.app.learning.calibration.configure(as("olivia"), "web", { everyDays: 0, verifier: true, humans: false });
 	trusted(h, 0.05);
 	const id = await h.run("修复甲", {}, { autonomy: "L4" });
 	h.app.reportDefect(alice, id, "登录挂了");

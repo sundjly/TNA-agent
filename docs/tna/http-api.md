@@ -127,7 +127,7 @@ ConfirmRequest = {
 | `GET /inbox` | `viewing=1`（可选）：人正开着列表看，`items` 里的提问算本人看到了；角标、后台刷新不要带 | `{ items: InboxItem[], digest: InboxItem[], groups: { taskType, project, taskIds }[], interruptsToday: number, interruptLimit: number, quietUntil?, nextDigestAt?, budget?: { month, ratio, total, limit, currency } }`（`interruptLimit` 已按个人设置取小；`budget` 只给管理员） |
 | `POST /decisions/:taskId/:requestId/resolve` | `{ option: number, note? }` | `{ task }`；`task.decisionRequests[]` 的 `timeout.defaultOption` 是 `keep_waiting` 就一直等，是数字则从 `shownAt`（能作答的本人第一次看到）起算 `afterMin` 分钟；没有 `shownAt` 就是还没起算。`replied: { by, at }`：提问之后有人留过话，不再自动处理。步骤审批带 `risk`（这条命令自己的风险） |
 | `POST /decisions/:taskId/:requestId/follow` | — | `{ task }`；不点选项，撤下提问，让 agent 按提问之后的留言重新来。没人留过话、或不是 agent 自己提的问题，返回 `invalid_transition` |
-| `GET /tasks/:id/card` | `background=1`（可选，同 `GET /tasks/:id`） | `{ card: ReviewCard, version: number }` |
+| `GET /tasks/:id/card` | `background=1`（可选，同 `GET /tasks/:id`） | `{ card: ReviewCard, version: number }`。`card.deviations`（有才带）：`{ memoryId, rule, instead?, by, how? }[]`，最近这次运行没照着做的规矩 `rule`：不带 `how` = 按委派人 `by` 没确认的纠正 `instead` 做；`expired` = 他说过期了、负责人还没答复（`instead` 是他指的替代）；`removed` = `by` 在这个任务里剔除了它。同时记进 `unverified`（只有编号），这样的任务不自动验收 |
 | `POST /tasks/:id/accept` | `{ expectedVersion, inspected: string[], attentionMs? }` | `{ task, confirmed: number, required: number }` |
 | `POST /tasks/:id/request-changes` | `{ expectedVersion, summary, commentIds?: string[], cause?, theme?, attentionMs? }` | `{ task }` |
 | `POST /tasks/:id/reject` | `{ expectedVersion, reason, attentionMs? }` | `{ task }` |
@@ -147,6 +147,7 @@ ConfirmRequest = {
 - 交给 agent 的评论只限能操作该任务的人写的未处理评论；要求修改时带了 `commentIds` 的，当时未勾选的评论不再带给 agent。
 - 排序：`InboxItem.points?: number` 是这件事关系到的需求点（所属的需求加上在等它的别的需求，S=1、M=3、L=8）；不属于定了规模的需求时没有这个字段。`score` 与它、风险和等待时长相乘。
 - 卡住的交付：收件箱条目带 `InboxItem.delivery?: { repo, status: "conflict"|"failed"|"manual" }`（`manual` = 查不清推没推出去）。只对已验收任务；重试从不强推。
+- 不属于任何任务的条目 `taskId` 为空串：`InboxItem.session?`（人自己开的会话）、`InboxItem.conflicts?: number`（这个范围有几对矛盾的记忆等人选，最多数到 100）、`InboxItem.replaced?: { id, notice, namespace, winner, loser }`（没问过人就换掉的记忆，只在 `digest` 里；`winner`、`loser` 是正文，撤回用 `id`，看过了用 `notice`）、`InboxItem.remember?: { notice, task, memories, texts }`（一次修改意见里建议记成项目约定的几条，只在 `digest` 里；用 `POST /memories/batch` 一起确认或否决）。带着项目的按项目过滤；个人与组织范围的，限定了项目的令牌看不到。
 - `delivery/retry` 最多等 10 秒（不超过处理超时的一半）。`pending: false` 表示这次尝试已结束，是否成功看收件箱里该条目还在不在（成功的同时有 `delivery.recorded` 事件与 `task.delivery` 记录）；`pending: true` 表示推送仍在后台进行，结果从收件箱和事件流得知，重复提交不会并发推送。
 - 评论锚点 `anchor`：`{ artifactId, path?, line?, quote? }` 指 diff 的一行；`selector: "block:N"` 加 `quote` 指文档第 N 段（从 0 数）；`region: { x, y, w, h }`（0–1，相对图片宽高）加 `viewport` 指截图上的一块，此时 `artifactId` 填截图证据的 id。位置会原样写进返工提示词。处理过的评论带 `addressedIn`（在第几次提交里处理的）。
 - 证据 `kind: "counter"` 是反证的结果（没有正文）：`counter: { repo, old?, fresh?: "pass"|"fail", dropped[], idle[], unreached[], tried, caught, missed: { path, line, from, to }[], left, held[], live, skipped? }`；有 `skipped` 时其余不作数。
@@ -187,19 +188,24 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 | `GET /memories?layer=&namespace=&status=&q=` | — | `{ memories: MemoryView[] }` |
 | `POST /memories` | `{ layer, namespace, content, subject?, tags?, visibleTo?, summary?, expiresAt? }` | `{ memory: MemoryView, superseded? }` |
 | `GET /memories/:id/history` | — | `{ versions: MemoryEntry[] }` |
-| `POST /memories/:id/confirm` · `/reject` | — | `{ memory }` |
+| `POST /memories/:id/confirm` · `/reject` | — | `{ memory }`；拒绝时多一个 `rerun`：按这条提议先做的任务换回旧的重跑 |
 | `POST /memories/:id/correct` | `{ content, manifestId?, was? }` | `{ memory, superseded?, rerun: boolean, recall? }` |
-| `POST /memories/:id/stale` | `{ replacementId?, manifestId?, was? }` | `{ memory, rerun: boolean, recall? }` |
+| `POST /memories/:id/stale` | `{ replacementId?, manifestId?, was? }` | `{ memory, rerun: boolean, recall?, ask? }`；不能拍板的人得到 `ask`（意见的编号）：先只在他自己委派的任务里不用，等负责人答复 |
+| `POST /memories/:id/restore` | — | `{ memory }`：撤销标过期，回到标之前的状态。被别的条目取代的走取代关系的撤回，返回 409 |
+| `GET /memories/asks` | — | `{ decide: MemoryAsk[], mine: MemoryAsk[] }`：等本人答复的意见，和本人提的、还没答复的。对组织层提的意见只通知管理员，答复之前对谁都不生效。`MemoryAsk = { id, memoryId, kind: "stale"\|"pin", taskType?, replacementId?, by, at, status, entry }` |
+| `POST /memories/asks/:id` | `{ accept: boolean }` | `{ memory, rerun, recall? }`：同意就对所有人生效；不同意，或提的人自己收回，就恢复原样。已经答复过的 409 |
+| `POST /memories/erase-mine` | `{ confirm }`（本人的名字） | `{ memories, proposals, themes, left: { count, ask, note } }`：删掉本人的个人记忆、各处记着本人原话的条目与历史版本（不看现在还看不看得见；他导入的文档、替别人记下的话不动），以及审阅提议、返工归类里抄下的原文；`left` 是别人从本人的话改过来、删不到的，只数本人看得见的，`ask` 是该找谁，`note` 不管有没有都是同一句「可能还有你看不到的，请找管理员」；只有本人能调，访问令牌不可用。任务事件里的原话不删 |
 | `POST /memories/:id/recall` | — | `{ recall? }`；要能对这条记忆拍板 |
 | `GET /recalls/:id` | — | `RecallView`：受影响任务（`cited` = agent 展开读过或说用过，`loaded` = 内容进过上下文）、学到的记忆、看不见的个数、是否截断 |
 | `POST /recalls/:id` | `{ taskId, action: "fine"\|"fix" }` | `RecallView`；要能操作该任务；访问令牌不可用 |
 | `DELETE /memories/:id` | — | `{}`；记着自己原话的条目，作者可删，负责人会收到通知 |
 | `GET /memories/export` | — | `{ owner, entries, history }` |
-| `GET /memories/notices` | — | `{ notices: MemoryNotice[] }` |
+| `GET /memories/notices` | — | `{ notices: MemoryNotice[] }`；`supersession` 是对应的取代关系，已有结论的不列。`kind` 为 `restored`：取代它的那条被删了，它恢复了或退回待确认；有效期已过的在 `message` 里写明。`asked` 是有人提了意见（`otherId` 是意见的编号），或提了一条要管理员确认的组织级说法（`otherId` 就是那条记忆），`answered` 是意见有了答复，`review_proposed` 是修改意见建议记成项目约定，`proposals` 列出还没处理的那几条 |
+| `GET /memories/supersessions` | `status?: "proposed"\|"applied"\|"both"\|"undone"`、`limit?`（1–200，缺省 100）、`before?`（查询参数） | `{ supersessions: SupersessionView[], next?, uncompared, judge: "model"\|"literal", note? }`：检出的每一对矛盾，新的在前；有 `next` 就还有下一页，拿它当 `before` 再取；`uncompared` 是看得见的条目之间还有多少对没比过；`judge` 为 `literal` 是没配模型，只认得出字面上的矛盾，`note` 写明这一点 |
 | `GET /memories/review-queue?project=` | — | `{ items: { entry: MemoryView, reason }[] }`；不带 `project` = 本人负责的全部项目 |
 | `GET /manifests/:id` | — | `{ manifest: ContextManifest, removed: string[], citedBy: Record<string, string[]> }`（`removed`：本任务内已被人剔除的记忆 id，只含看得见的；`citedBy`：记忆 id 到引用过它的子任务标题） |
-| `POST /manifests/:id/remove` | `{ memoryId }` | `{ rerun: boolean }` |
-| `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory }` |
+| `POST /manifests/:id/remove` | `{ memoryId }` | `{ rerun: boolean }`。组织规则只有管理员能剔除，别人 403 |
+| `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory, ask? }`；不能拍板的人得到 `ask`，先只给他自己的这类任务置顶，`on: false` 收回 |
 | `GET /manifests/:id/why/:memoryId` | — | `{ included, cause?, detail }` |
 | `GET /manifests/:id/open/:cite` | — | `{ rendered }`：清单里某个编号的全文；外部内容带数据围栏；剔除过、现在读不到的按不存在 |
 | `POST /memories/session` | `{ commonDir, origin?, session, run }` | `{ manifestId?, count?, text? }`：给会话开始钩子用。认不出项目或没有内容时是 `{}`。访问令牌不能调 |
@@ -212,9 +218,11 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 
 清单条目的 `form`：`full`、`summary_with_pointer`、`index`（上下文里只有一行标题）、`native`（没装，agent 自己从仓库文件读，`tokens=0`）。`opened`＝本次运行里展开或查出来读过；`usage.cited`＝agent 在报告里说用到了；`outdated`＝来源文件里已经没有这句话；`scores` 是打分明细。清理队列的 `reason`：`often_removed`、`source_changed`、`no_sign_of_use`、`long_unused`。指标 `memory_cite_rate` 的分母是装了全文、被展开或被引用的条目（目录行与 `native` 不算），分子是 agent 自称引用的。
 
-清单里同时带上、还没人给结论的矛盾对在 `conflicts`（`[后写的, 先有的][]`）。
+清单里同时带上、还没人给结论的矛盾对在 `conflicts`（`[后写的, 先有的][]`）。`unconfirmed` 是编译时还没人确认过。让位的那条带 `pendingSupersededBy = { memoryId, cite, newer, supersession?, keep? }`：冲突的那一点先按 `cite` 做，其余照旧；标题说不全又放得下时仍给全文；`newer` = 那条说得更晚；`supersession` 是取代关系的编号，没有就是委派人点名纠正、还在等确认（只有项目层和做法层，只在他委派的任务里）；`keep` 是看的人现在能选的（`new`、`old`、`both`），空着就是轮不到他定。
 
 `was` 取 `wrong`（原来就是错的）或 `outdated`（从今以后不适用，缺省）。`recall` 是追回记录的 id，收件箱里对应一项（`InboxItem.recall`）。登记逃逸缺陷也会建。
+
+`SupersessionView = { id, winner, loser, later, keep, text: { winner, loser }, namespace, why, step: "rule"|"model", status, auto, at, by?, decidedAt?, decidable, undoable, log: { action, actor, at }[] }`：`winner` 取代 `loser`；`proposed` 时冲突的那一点先按 `winner` 做；`later` 是后说的那条（它没确认、层级更低，或是推断时，不是 `winner`），`keep` 是看的人能选的；`auto` 是没经人确认、同一个人后说的自动生效（`by` 为 `orchestrator`）。只给两条都看得见的人，访问令牌用不了。
 
 `MemoryView = MemoryEntry & { canDecide: boolean }`。`rerun=true` 表示有任务带着修正后的上下文重跑。带 `manifestId` = 人是在那个任务的清单上动手的：能操作该任务时，它装过这一条就重跑，不看 agent 自述引用。经 `/confirm` 或 `POST /memories` 同主题新写取代旧条目时同样重跑（响应不带 `rerun`）。任务层记忆只有能操作该任务的人能生效、确认、置顶、标过期，其他人写入或纠正只成为提议。
 
@@ -389,7 +397,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `GET /size-reviews` · `POST /size-reviews/:taskId` | `{ size, note? }` | 本月抽中的 5% 需求与复核结果 | 项目负责人 |
 | `GET /billing?month=2026-01&format=csv\|json` | — | `{ bill, alerts, payment: "none" }`；带 `format` 时是下载文件 | 管理员 |
 | `GET /admin/audit?before=&limit=&action=` · `/admin/audit/verify` | — | `{ entries, more }` · `{ ok, checked, brokenAt? }` | 管理员 |
-| `POST /admin/export` | `{ blobs? }` | NDJSON 流；先留痕再开始传 | 管理员 |
+| `POST /admin/export` | `{ blobs? }` | NDJSON 流；先留痕再开始传。含记忆的取代关系与记录（`memory_supersession`、`memory_supersession_log`）、意见（`memory_ask`）、`routing_policy`、`contract_template`、`skill`、`skill_version`；牵涉个人记忆的取代关系不导 | 管理员 |
 | `GET/POST /admin/webhooks` · `POST /admin/webhooks/:id/disable` | `{ url, events, projects? }` | `{ subscription, secret }`，密钥只返回一次 | 管理员 |
 | `GET /admin/deliveries?subscription=&status=` · `POST /admin/deliveries/:id/redeliver` | — | `{ deliveries }` · `{ delivery }`；只有死信能重投 | 管理员 |
 | `GET/POST /me/focus` | `{ dailyLimit?, quiet?: { from, to }, digestAt: string[], timeZone }`，时刻写 `HH:MM` | `{ focus, adminLimit }` | 本人 |
@@ -414,15 +422,17 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /memories/batch` | `{ items: { id, action: "confirm"\|"reject"\|"stale"\|"keep", content? }[] }`，最多 200 条 | `{ done, failed: { id, code, message }[] }`，逐条生效，权限同单条接口 |
 | `POST /memories/:id/amend` | `{ visibleTo?, tags?, expiresAt?: number\|null }` | `{ memory }` |
 | `POST /memories/notices/:id/resolve` | `{ keep?: "new"\|"old"\|"both", scope? }` | `{ rerun }`；`keep` 只用于「可能矛盾」的通知，不带则只关闭；`both` 带 `scope` 时把适用范围写进后写那条 |
+| `POST /memories/supersessions/:id/resolve` | `{ keep: "new"\|"old"\|"both", scope? }` | `{ rerun, recall? }`；含义同上，按取代关系的编号。选中的那条还是提议时，选它就等于确认它。无权 403 `forbidden`，已经取代过 409 `invalid_transition` |
+| `POST /memories/supersessions/:id/undo` | — | `{ memory }`：恢复被取代的那条。能管理这条记忆的人可用；自动生效的，作者本人也可用 |
 | `POST /tasks/:id/comments/:commentId/remember` | `{ content? }` | `{ memory, rerun }`；能看见任务的人都可以提，未经负责人的只成为提议 |
 | `GET /projects/:id/templates` | — | 模板与待确认的系统提议 |
 | `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks, autoConfirm? }`（`subtasks[].executor?` 指定由谁做；`criteria[].filler: true` = 这条当初是系统补的，高风险的事不算数，原样带回即可；`autoConfirm: { sources, dailyLimit }` 让这些触发来源的任务按模板自动确认契约，事件里提到高风险的事除外） | `{ template }` |
 | `POST /projects/:id/templates/:taskType/status` · `DELETE /projects/:id/templates/:taskType` | `{ active }` · — | `{ template }` · 删除结果 |
 | `POST /tasks/:id/template` | `{ name? }` | `{ template }`，非负责人得到 `{ proposal }`，等负责人确认；限能操作该任务的人，契约须已确认 |
 | `POST /template-proposals/:id/confirm` · `/dismiss` | `{ body? }`（改过的模板）· — | `{ template }` · `{}` |
-| `GET /projects/:id/skills` | — | `{ skills }`，含全部版本与评测结果 |
+| `GET /projects/:id/skills` | — | `{ skills }`，含全部版本与装载检查的结果。技能的条目不能走 `/memories/:id/` 下的 `confirm`、`reject`、`stale`、`restore`（409）；负责人对在用的技能 `correct`，得到新的候选版本 |
 | `POST /skills/:id/revise` · `/evaluate` | `{ content }` · — | `{ skill }` · `{ evaluation }` |
-| `POST /skills/:id/publish` | `{ acknowledged? }` | 未评测（样本少于 5）时必须带 `acknowledged: true`，否则拒绝 |
+| `POST /skills/:id/publish` | —（带请求体返回 400） | 装载检查的结果是 `pass` 才能发布，否则 409；没有「知道了照样发布」。检查只说明装得进、没挤掉用过的，不证明技能有用 |
 | `POST /skills/:id/rollback` · `/retire` | `{ version? }` · — | 发布后的技能与是否重跑 |
 | `GET /routing-policy?project=` | — | 现行参数、来源与切换记录；不带 `project` = 整个租户，只限管理员 |
 | `POST /routing-policy/compare` | `{ project?, change }` | 装载差异、被引用条目保留率、标注样本结果、一次通过率估计（含方法与样本量） |
@@ -433,7 +443,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /projects/:id/calibration/start` | `{ verifier, humans }`；两次手动投放之间至少隔 1 小时，否则 `conflict` | `{ started }` |
 
 - `/import/` 下的请求体上限 2 MB；历史需求只提炼常见验收标准与术语，原文不入库。
-- `change` 只写要改的参数：`tokenBudget`、`minScore`、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`（只对没有 `indexBudget` 的旧版策略）、`indexBudget`、`weights`。比现行参数让标注样本装进更多不该装的记忆的，不能切换。
+- `change` 只写要改的参数：`tokenBudget`、`minScore`（低于它的只列标题）、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`（只对没有 `indexBudget` 的旧版策略）、`indexBudget`、`weights`。比现行参数让标注样本装进更多不该装的记忆的，不能切换。
 - 埋点混在本人的 `GET /inbox` 里，形状与真任务相同，走同一组 `/tasks/:id…` 接口。作出决定（`accept`、`request-changes`、`reject`，含 `/batch/accept` 的单条结果）时，响应多一个 `calibration` 字段，说明这是埋点、缺陷是什么、有没有发现。对埋点做其他写操作会让它作废，不计入结果。其他人访问同一编号得到 404。
 
 ## 14. 手机与桌面设备

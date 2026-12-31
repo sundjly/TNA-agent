@@ -719,6 +719,11 @@ function queueNav(ctx, card) {
 	return h("span", { className: "queue" }, step(prev, tr`上一件（k）`, "back"), h("span", { className: "hint" }, tr`待审阅 ${at + 1}/${total}`), step(next, tr`下一件（j）`, "forward"));
 }
 
+/** 这次没照着做的规矩：谁弄的、现在按什么 */
+const departure = (d) => d.how === "removed" ? tr`本任务没有用规矩「${d.rule}」：${d.by} 在这个任务里剔除了它。`
+	: d.how !== "expired" ? tr`本任务按未确认的说法偏离了项目规矩：「${d.rule}」，${d.by} 改成「${d.instead}」，负责人还没确认。`
+		: d.instead ? tr`本任务没有用项目规矩「${d.rule}」：${d.by} 说它过期了，要换成「${d.instead}」，负责人还没确认。` : tr`本任务没有用项目规矩「${d.rule}」：${d.by} 说它过期了，负责人还没确认。`;
+
 export const reviewView = {
 	async load(ctx, route) {
 		const [{ card, version }, { task }] = await Promise.all([ctx.api.get(ctx.watched(taskPath(route.id, "card"))), ctx.api.get(ctx.watched(taskPath(route.id)))]);
@@ -771,6 +776,7 @@ export const reviewView = {
 			rivalsView(ctx, card),
 			card.state === "in_review" && deepReview(card) && !needsComputer(card.risk) && onPhone() && h("p", { className: "notice" }, tr`这件要细看，建议到电脑上审。`, " ", button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { kind: "link" })),
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
+			card.deviations?.map((d) => h("p", { className: "notice warn", data: { deviation: d.memoryId } }, departure(d))),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },
 				// 先后按 PRD：契约 → 变更 → 风险与未验证 → 自陈 → 操作。宽屏只是把后面几块摆到右边，读屏和窄屏都按这里的顺序

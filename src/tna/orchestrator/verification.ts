@@ -7,7 +7,7 @@ import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, readScrip
 import type { Span } from "../trace/store.ts";
 import { counterFeedback } from "./prompt.ts";
 import type { Criterion, EvidenceRef, IrreversibleReview, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
-import { autoDecide } from "./acceptance.ts";
+import { autoDecide, deviations } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission, type Verified } from "./context.ts";
 import { commandsOf, refusedNotes } from "./command-log.ts";
 import { evidenceConfig, type Gathered, gatherEvidence } from "./evidence.ts";
@@ -263,6 +263,8 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	const judged = { ...assessed, contract: assessed.contract && { ...assessed.contract, criteria: assessed.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) } };
 	if (attempts?.irreversible) unverified.push("agent 想执行不可逆命令但没让，请确认它没有换别的办法做成");
 	if (state.commandsContradicted) unverified.push("执行端上报的命令状态前后矛盾，按执行过处理");
+	// 只写编号：审的人不一定看得见那条记忆，本人删掉原话时这里也不该留一份
+	for (const d of deviations(core, core.sys(tenantId), task)) unverified.push(d.how === "removed" ? `${d.by} 在这个任务里剔除了规矩 ${d.memoryId}，没有照它做` : `按 ${d.by} 没确认的说法做，没有照项目规矩 ${d.memoryId}`);
 	const risk = harden(assessRisk({ ...input, task: judged, verifier: report, irreversible }), diff, unverified, [...gathered.failures, ...broken], Number(state.commandsDropped ?? 0), blind);
 	// 只是告知：没发生的事不抬等级
 	risk.reasons.push(...attempts?.notes ?? []);

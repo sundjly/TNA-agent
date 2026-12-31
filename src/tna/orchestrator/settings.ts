@@ -22,6 +22,8 @@ export interface DraftRequest {
 	/** 这类任务上有效的 L4 授权 */
 	grants?: GrantRef[];
 	background?: string;
+	/** 委派人看得到的记忆，已按权限编译；只当资料 */
+	memory?: string;
 	project: {
 		id: string;
 		name: string;

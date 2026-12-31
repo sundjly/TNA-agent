@@ -761,8 +761,19 @@ export interface ManifestItem {
 	opened?: boolean;
 	/** 来源文件里已经找不到这句话 */
 	outdated?: boolean;
+	/** 编译时还没有能拍板的人确认过 */
+	unconfirmed?: boolean;
+	/**
+	 * 有说法不同的另一条、还没人定：冲突的那一点这次按 memoryId 那条做，其余照旧。
+	 * newer = 那条说得更晚（否则是因为它是人说的或已生效）；supersession = 等人定的那一对，没有就是委派人自己的纠正在等确认；
+	 * keep = 看的人现在能选哪几个结论，读取时算，不存
+	 */
+	pendingSupersededBy?: { memoryId: string; cite: string; newer: boolean; supersession?: string; keep?: ConflictChoice[] };
 	scores?: { score: number; structure: number; keyword: number; vector: number; recency: number };
 }
+
+/** 一对矛盾的结论：留后说的、留先说的、两条都对 */
+export type ConflictChoice = "new" | "old" | "both";
 
 export interface ExcludedItem {
 	memoryId: string;
@@ -784,8 +795,9 @@ export interface ContextManifest {
 	tokensUsed: number;
 	items: ManifestItem[];
 	excludedSample: ExcludedItem[];
-	excludedCounts: Record<ExclusionCause, number>;
-	/** 这份清单里同时带上、还没人给结论的矛盾对 [后写的, 先有的]；读取时算，不存 */
+	/** permission（没权限的有几条）只在系统内部有，给人看时去掉 */
+	excludedCounts: Record<Exclude<ExclusionCause, "permission">, number> & { permission?: number };
+	/** 这份清单里同时带上、还没人给结论的矛盾对；读取时算，不存 */
 	conflicts?: [string, string][];
 	/** 编译输入的内容哈希；回放一致性校验用 */
 	inputHash: string;
@@ -803,6 +815,8 @@ export interface RoutingPolicy {
 	usagePenalty: number;
 	/** 有它才分层装载（放得下全装；放不下的在目录里占一行），数值是目录在 tokenBudget 之外另有的预算。没有 = 按相关度阈值的旧版 */
 	indexBudget?: number;
+	/** 按任务挑：放得下也只给规则和过了 minScore 的装全文，其余进目录；装了很多次没用过的退到目录。没有 = 放得下就全装 */
+	selective?: boolean;
 }
 
 // ───────────────────────────── 审阅 ─────────────────────────────
@@ -846,6 +860,9 @@ export interface ReviewCard {
 	mustInspect: string[];
 	/** 接受率异常高且审阅过快时的提示 */
 	paceWarning?: string;
+	/** 委派人纠正了项目规矩、负责人还没确认，这个任务先按他说的做了 */
+	/** how 缺省 = 按没确认的纠正做；expired = 说它过期了还没答复；removed = 在任务里剔除了 */
+	deviations?: { memoryId: string; rule: string; instead?: string; by: string; how?: "expired" | "removed" }[];
 	/** 几个 agent 各做了一份：含自己，证据更足的在前 */
 	rivals?: CardRival[];
 	stepReview?: StepReview;
@@ -911,6 +928,12 @@ export interface InboxItem {
 	release?: { repo: string; status: Release["status"] };
 	/** 有这个字段 = 人自己开的会话收工时报上来的，不是任务（taskId 为空）：只能看过（POST /sessions/:id/dismiss） */
 	session?: { id: string; repo: string; branch?: string; machine?: string };
+	/** 有这个字段 = 这么多对互相矛盾的记忆等人选，不是任务（taskId 为空）：去记忆页处理（GET /memories/supersessions） */
+	conflicts?: number;
+	/** 有这个字段 = 一条记忆被同一个人后说的自动取代了，不是任务（taskId 为空），只在摘要里：winner 换掉了 loser（都是正文）。撤回 POST /memories/supersessions/:id/undo，知道了 POST /memories/notices/:notice/resolve */
+	replaced?: { id: string; notice: string; namespace: string; winner: string; loser: string };
+	/** 有这个字段 = 一次修改意见里有这几条建议记成项目约定（memories 是条目编号），不是任务（taskId 为空），只在摘要里：一起处理 POST /memories/batch */
+	remember?: { notice: string; task: string; memories: string[]; texts: string[] };
 	/** 有这个字段 = 契约套用了模板且没有疑问，可以就地一键确认 */
 	quickConfirm?: { expectedVersion: number; template: string; criteria: string[]; constraints: string[] };
 	/** 可并入定时摘要（R-12）；R3 与已阻塞下游的决策恒为 false */

@@ -298,7 +298,7 @@ export function harness(options: HarnessOptions = {}) {
 			},
 			scope: {
 				resources: r.project.repos.map((repo) => ({ kind: "repo", id: repo.id, access: "write" })),
-				memoryNamespaces: ["org", `project:${r.project.id}`], effects: ["repo_write", "branch_push"], credentialTtlMin: 60,
+				memoryNamespaces: ["org", `project:${r.project.id}`, `procedural:${r.project.id}`], effects: ["repo_write", "branch_push"], credentialTtlMin: 60,
 			},
 			subtasks: [], origin: { kind: "template" }, openQuestions: [],
 		}),

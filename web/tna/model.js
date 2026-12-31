@@ -604,6 +604,7 @@ export function foldEvents(events) {
 export const inboxRoute = (item) =>
 	item.recall ? { view: "recall", id: item.recall }
 	: item.session ? { view: "inbox" }
+	: item.conflicts || item.replaced || item.remember ? { view: "memory" }
 	: item.category === "review" ? { view: "review", id: item.taskId }
 		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
 			: item.id.startsWith("route:") ? { view: "inbox" }

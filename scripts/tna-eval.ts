@@ -7,6 +7,7 @@
  * `--high-risk`（可配 `--model`）：只跑高风险识别，比「词表」和「词表 + 模型」两列。没照着调过的那份只报数，不打印是哪几句。
  * `--history`（要给库文件）：用人改过的归属给归属判断打分，用人确认过的契约给草案打分，默认不打印消息原文，`--show-text` 才打印。
  * 再给 `--policy <change.json> --project <id> [--tenant <id>]`，就拿新的路由参数把该项目的历史任务重编译一遍，和现行策略比。
+ * `--contradictions <文件>` 只跑记忆矛盾这一项：读 `{ contradictions: [[先有的, 后写的]…], compatible: [[…]…] }`，报规则认出几对、误报几对；再给 `--model` 就加报「规则加模型」，`--max-usd` 到了就停；没比成的单独计数，不当成相容。只报告，不设闸。
  * `--irreversible <样本.json>`（可重复）配 `--model <配置>`：不可逆复核的收益，见 tna-eval-irreversible.ts。配置是 tna.json（取 models.irreversible）
  *   或单独一个端点 `{ baseUrl, model, tokenEnv?, prices? }`。`--limit <n>` 等距取样，`--max-usd <n>` 到顶就停（缺省 5），`--open` 只问规则没判 R3 的（模型只会抬高，合计不变、省钱），`--at-once <n>` 并发（缺省 4），`--out` 存逐条结果。
  * 任一项低于阈值以 1 退出。库文件只读：先复制一份再打开，运行中的服务的库也可以直接给。
@@ -19,16 +20,17 @@ import { DatabaseSync } from "node:sqlite";
 import { TnaDb } from "../src/tna/db.ts";
 import { EVAL_CASES as ROUTING_CASES } from "../src/tna/memory/eval-cases.ts";
 import { evaluateRouting } from "../src/tna/memory/evaluate.ts";
+import { contradiction } from "../src/tna/memory/contradiction.ts";
 import { makePolicy } from "../src/tna/memory/policies.ts";
-import { MemoryService } from "../src/tna/memory/service.ts";
+import { JUDGED_CANDIDATES, MemoryService } from "../src/tna/memory/service.ts";
 import { AgentModelClient } from "../src/tna/agents/model-client.ts";
-import { type AttributionDecision, type AttributionInput, type AttributionProject, decide, routeAttribution, scoreAttribution } from "../src/tna/orchestrator/attribution.ts";
+import { type AttributionDecision, type AttributionInput, type AttributionProject, decide, judgeConflicts, routeAttribution, scoreAttribution } from "../src/tna/orchestrator/attribution.ts";
 import { againstConfirmed, countRisky, type DraftCase, type DraftScore, type RiskCount, scoreDrafts, scoreHighRisk, scoreWords, type WordSample } from "../src/tna/orchestrator/draft-eval.ts";
 import { draftContract, type ProjectInfo } from "../src/tna/orchestrator/drafter.ts";
 import { isRisky } from "../src/tna/orchestrator/risky.ts";
 import { isFiller } from "../src/tna/task/high-risk.ts";
-import { OpenAiModelClient } from "../src/tna/orchestrator/model-client.ts";
-import type { ModelClient, Usage } from "../src/tna/orchestrator/ports.ts";
+import { ModelError, OpenAiModelClient } from "../src/tna/orchestrator/model-client.ts";
+import type { ModelClient, PriceTable, Usage } from "../src/tna/orchestrator/ports.ts";
 import { loadServerConfig, type ModelSource, type ServerConfig } from "../src/tna/server-config.ts";
 import type { OrchState } from "../src/tna/orchestrator/context.ts";
 import { comparePolicies, type PolicyChange } from "../src/tna/orchestrator/policy-lab.ts";
@@ -113,22 +115,31 @@ async function highRisk(by: Judge | undefined): Promise<string[]> {
 }
 
 const AT_ONCE = 4;
-interface Judge { model: ModelClient; config?: ServerConfig }
+interface Judge {
+	model: ModelClient;
+	config?: ServerConfig;
+	/** 花费算得出来：claude 命令行自己报，接口要写单价 */
+	priced: boolean;
+}
 
-/** claude / codex 用本机登录的命令行，斜杠后面可以指定模型；其余当配置文件，取它的 models 里管这件事的那个 */
+/** claude / codex 用本机登录的命令行，斜杠后面可以指定模型；其余当文件：服务的配置文件取它的 models 里管这件事的那个；也可以只写一个模型 { baseUrl, model, tokenEnv?, prices? } */
 function judge(spec: string, role: "attribution" | "drafter"): Judge {
 	const [, kind, named] = /^(claude|codex)(?:\/(.+))?$/.exec(spec) ?? [];
 	if (kind === "claude" || kind === "codex") {
-		return { model: new AgentModelClient({ id: kind, name: kind, kind, command: kind, args: [], passEnv: [], env: {} }, named ?? (kind === "claude" ? "sonnet" : undefined)) };
+		return { model: new AgentModelClient({ id: kind, name: kind, kind, command: kind, args: [], passEnv: [], env: {} }, named ?? (kind === "claude" ? "sonnet" : undefined)), priced: kind === "claude" };
 	}
-	// 单独写的一个端点，和 --irreversible 认的是同一种
-	const raw = JSON.parse(readFileSync(resolve(spec), "utf8")) as { baseUrl?: string; model?: string };
-	if (raw.baseUrl && raw.model) return { model: reviewer(spec).model };
+	const raw = JSON.parse(readFileSync(resolve(spec), "utf8")) as Partial<ModelSource> & { baseUrl?: string; tokenEnv?: string; prices?: PriceTable };
+	if (typeof raw.baseUrl === "string" && typeof raw.model === "string") {
+		const { baseUrl, model, tokenEnv, prices } = raw;
+		const token = tokenEnv === undefined ? "none" : process.env[tokenEnv];
+		if (!token) throw new Error(`没有环境变量 ${tokenEnv}`);
+		return { model: new OpenAiModelClient({ baseUrl, model, token, ...(prices ? { prices } : {}) }), priced: prices !== undefined };
+	}
 	const config = loadServerConfig(resolve(spec));
 	const source: ModelSource | undefined = config.models[role];
 	if (!source) throw new Error(role === "drafter" ? "配置里没有起草用的模型" : "配置里没有归属判断用的模型");
 	const model = "agent" in source ? new AgentModelClient(config.agents!.list.find((a) => a.id === source.agent)!, source.model) : new OpenAiModelClient(source);
-	return { model, config };
+	return { model, config, priced: !("agent" in source) && source.prices !== undefined };
 }
 
 /** 契约起草：冻结的回答守逻辑（设闸），真模型守提示词（只报告） */
@@ -280,6 +291,84 @@ async function independent(name: string, file: string, by: Judge | undefined): P
 	return [`${name}（${by ? "带模型" : "不调模型"}，只报告，不设闸）`, ...await score(cases, by, true)];
 }
 
+type Pair = [string, string];
+/** 照服务里的走法：先过规则，规则没报的才问模型；问的时候这一条混在同范围的一批里，不单独摆在它面前 */
+async function contradictions(path: string, by: Judge | undefined, showText: boolean, limits: { atOnce: number; maxUsd: number }): Promise<string[]> {
+	const data = JSON.parse(readFileSync(path, "utf8")) as { contradictions: Pair[]; compatible: Pair[] };
+	const isPairs = (v: unknown): v is Pair[] => Array.isArray(v) && v.every((p) => Array.isArray(p) && p.length === 2 && p.every((t) => typeof t === "string"));
+	if (!isPairs(data.contradictions) || !isPairs(data.compatible)) throw new Error("要有 contradictions 和 compatible，各是一列 [先有的, 后写的]");
+	const all = [...data.contradictions.map((pair) => ({ pair, want: true })), ...data.compatible.map((pair) => ({ pair, want: false }))];
+	/** undefined = 没比成：不算认出，也不算「说得通」，从分母里拿掉、单独写出来 */
+	const line = (name: string, hit: readonly (boolean | undefined)[]): string[] => {
+		const done = (want: boolean) => all.filter((c, i) => c.want === want && hit[i] !== undefined).length;
+		const count = (want: boolean) => all.filter((c, i) => c.want === want && hit[i]).length;
+		const share = (n: number, of: number) => (of ? `${n}/${of}（${percent(n / of)}）` : "无样本");
+		const wrong = all.filter((c, i) => hit[i] !== undefined && c.want !== hit[i]);
+		const missed = all.length - done(true) - done(false);
+		return [`  ${name}：认出 ${share(count(true), done(true))}，误报 ${share(count(false), done(false))}${missed ? `；没比成 ${missed} 对（矛盾 ${data.contradictions.length - done(true)}，相容 ${data.compatible.length - done(false)}），不在分母里` : ""}`,
+			...(showText ? wrong.map((c) => `    ${c.want ? "漏" : "误报"}：${c.pair.join(" ｜ ")}`) : [])];
+	};
+	const literal = all.map(({ pair: [a, b] }) => contradiction(a, b) !== undefined);
+	const out = [`记忆矛盾（${path}，只报告，不设闸）`, ...line("只有规则", literal)];
+	if (!by) return out;
+	const spent: Usage[] = [];
+	const cost = () => spent.reduce((n, u) => n + u.costUsd, 0);
+	const model: ModelClient = { id: by.model.id, complete: async (request) => {
+		try {
+			const result = await by.model.complete(request);
+			spent.push(result.usage);
+			return result;
+		} catch (err) {
+			if (err instanceof ModelError && err.usage) spent.push(err.usage);
+			throw err;
+		}
+	} };
+	const scope = [...new Set(all.map((c) => c.pair[0]))];
+	const hit: (boolean | undefined)[] = literal.map((x) => x || undefined);
+	const extra: string[] = [];
+	const why = new Map<string, number>();
+	let stop = "";
+	const ask = async (i: number): Promise<void> => {
+		const [older, newer] = all[i]!.pair;
+		const at = scope.indexOf(older);
+		for (let tries = 0, halved = 0; !stop; tries++) {
+			if (cost() >= limits.maxUsd) {
+				stop = `花费到了上限 $${limits.maxUsd}`;
+				break;
+			}
+			// 这一条在批里的位置随它在文件里的位置变，不总是第一个
+			const size = Math.min(scope.length, JUDGED_CANDIDATES >> halved);
+			const start = Math.max(0, Math.min(at - (i % size), scope.length - size));
+			const others = scope.slice(start, start + size).filter((t) => t !== newer || t === older).map((content, n) => ({ id: `m${n}`, content }));
+			try {
+				const found = await judgeConflicts({ content: newer, others, model });
+				hit[i] = others.some((o) => o.content === older && found.includes(o.id));
+				extra.push(...others.filter((o) => o.content !== older && found.includes(o.id)).map((o) => `    另外指出：${o.content} ｜ ${newer}`));
+				return;
+			} catch (err) {
+				const reason = err instanceof Error ? err.message : String(err);
+				why.set(reason, (why.get(reason) ?? 0) + 1);
+				// 没钱了、密钥不对：再问也一样，别刷请求
+				if (err instanceof ModelError && err.code === "http" && / 40[123]$/.test(reason)) stop = reason;
+				else if (tries === 3) return;
+				// 供应商限流就等等再问；别的（超时、答得不合格）和服务里一样减半
+				else if (err instanceof ModelError && err.code === "http") await new Promise((done) => setTimeout(done, 5000 * 2 ** tries));
+				else halved++;
+			}
+		}
+	};
+	// 误报最要紧，先问相容的；中途停下时也先有它
+	const queue = all.flatMap((c, i) => (literal[i] ? [] : [i])).sort((a, b) => Number(all[a]!.want) - Number(all[b]!.want) || a - b);
+	await Promise.all(Array.from({ length: limits.atOnce }, async () => {
+		for (let i = queue.shift(); i !== undefined && !stop; i = queue.shift()) await ask(i);
+	}));
+	const tokens = spent.reduce((n, u) => n + u.inputTokens + u.outputTokens + u.cacheReadTokens, 0);
+	return [...out, ...line(`规则加模型（${by.model.id}）`, hit),
+		...(stop ? [`  提前停下：${stop}。没问到的都算没比成`] : []), ...(why.size ? [`  没答成的原因：${[...why].map(([k, n]) => `${k}（${n} 次）`).join("，")}`] : []),
+		`  模型另外指出 ${extra.length} 对没有标注的（样本里不同的对之间也可能矛盾，不计分）`, ...(showText ? extra : []),
+		`  花费 $${cost().toFixed(4)}（按配置里的 prices 算），${tokens} token，${spent.length} 次调用`];
+}
+
 interface Row { id: string; actor: string; at: number; action: string; data: string }
 interface Stored { text: string; taskId?: string; createdTaskId?: string; corrected?: true; guess?: { action: string; taskId?: string } }
 
@@ -398,12 +487,12 @@ async function replay(file: string, wanted?: Wanted, after?: (db: TnaDb) => Prom
 }
 
 const usage = (why: string): never => {
-	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|claude/<模型>|<tna.json>|<端点.json>] [--high-risk] [--history [--actor <id>] [--show-text]]\n      或 --irreversible <样本.json> --model <tna.json|端点.json> [--open] [--limit <n>] [--max-usd <n>] [--at-once <n>] [--out <结果.json>]`);
+	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|claude/<模型>|<tna.json>|<端点.json>] [--high-risk] [--history [--actor <id>] [--show-text]]\n      或 --contradictions <样本.json> [--model …] [--max-usd <上限>] [--at-once <同时问几个>] [--show-text]\n      或 --irreversible <样本.json> --model <tna.json|端点.json> [--open] [--limit <n>] [--max-usd <n>] [--at-once <n>] [--out <结果.json>]`);
 	process.exit(2);
 };
 const args = (() => {
 	try {
-		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" }, model: { type: "string" }, history: { type: "boolean" }, actor: { type: "string" }, "show-text": { type: "boolean" }, irreversible: { type: "string", multiple: true }, limit: { type: "string" }, "max-usd": { type: "string" }, "at-once": { type: "string" }, open: { type: "boolean" }, "high-risk": { type: "boolean" }, out: { type: "string" } } });
+		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" }, model: { type: "string" }, history: { type: "boolean" }, contradictions: { type: "string" }, actor: { type: "string" }, "show-text": { type: "boolean" }, irreversible: { type: "string", multiple: true }, limit: { type: "string" }, "max-usd": { type: "string" }, "at-once": { type: "string" }, open: { type: "boolean" }, "high-risk": { type: "boolean" }, out: { type: "string" } } });
 	} catch (err) {
 		return usage(err instanceof Error ? err.message : String(err));
 	}
@@ -438,16 +527,29 @@ if (args.values.policy !== undefined) {
 		usage(`读不了策略文件：${err instanceof Error ? err.message : String(err)}`);
 	}
 }
-let by: Judge | undefined;
-let drafter: Judge | undefined;
-if (args.values.model !== undefined) {
+const wantedModel = (role: "attribution" | "drafter"): Judge | undefined => {
+	if (args.values.model === undefined) return undefined;
 	try {
-		if (!args.values["high-risk"]) by = judge(args.values.model, "attribution");
-		drafter = judge(args.values.model, "drafter");
+		return judge(args.values.model, role);
 	} catch (err) {
-		usage(`读不了模型配置：${err instanceof Error ? err.message : String(err)}`);
+		return usage(`读不了模型配置：${err instanceof Error ? err.message : String(err)}`);
 	}
+};
+if (args.values.contradictions !== undefined) {
+	const model = wantedModel("attribution");
+	const maxUsd = args.values["max-usd"] === undefined ? Infinity : Number(args.values["max-usd"]);
+	const atOnce = Number(args.values["at-once"] ?? AT_ONCE);
+	if (!(maxUsd > 0) || !Number.isInteger(atOnce) || atOnce < 1) usage("--max-usd 要大于 0，--at-once 要是正整数");
+	if (model && maxUsd !== Infinity && !model.priced) usage("--max-usd 要靠模型配置里的 prices 算花费，请写上");
+	try {
+		for (const line of await contradictions(resolve(args.values.contradictions), model, args.values["show-text"] ?? false, { atOnce, maxUsd })) console.log(line);
+	} catch (err) {
+		usage(`读不了样本：${err instanceof Error ? err.message : String(err)}`);
+	}
+	process.exit(0);
 }
+const by = args.values["high-risk"] ? undefined : wantedModel("attribution");
+const drafter = wantedModel("drafter");
 if (args.values.history && !file) usage("--history 需要给库文件");
 if (args.values["high-risk"]) {
 	for (const line of await highRisk(drafter)) console.log(line);

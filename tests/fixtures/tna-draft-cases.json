@@ -1,6 +1,6 @@
 {
 	"note": "合成任务，不是真实流量。answer 按模型的输出格式手写，用来守起草逻辑；里面没有 irreversible，等于模型没答，只按词表。promptHash 是现在的起草提示词，promptRun 写它拿真模型跑过没有：没跑过照实写「未用真模型跑过」，用 npm run tna:eval -- --model 跑过、看过报告的，以跑的那一版的哈希开头写明。",
-	"promptHash": "fa8e7ba68d63d21b",
+	"promptHash": "a5a14c38c3e17f27",
 	"promptRun": "未用真模型跑过",
 	"project": {
 		"id": "shop",

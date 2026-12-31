@@ -174,28 +174,34 @@ test("审阅意见一键记成项目记忆：负责人直接生效，别人成�
 	});
 });
 
-test("归因为缺上下文的返工：系统提议记成约定，负责人确认（可改措辞）才生效", async () => {
+test("修改意见不论归因都提议记成约定：带说话人和原话，一次合成一条通知，负责人一起确认（可改措辞）才生效", async () => {
 	await withApp(async (h) => {
 		const id = await h.run();
-		const change = (summary: string, cause?: "context_missing" | "taste") => {
-			h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary, ...(cause ? { cause } : {}) });
+		const change = (summary: string, cause?: "context_missing" | "taste", commentIds: string[] = []) => {
+			h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary, commentIds, ...(cause ? { cause } : {}) });
 			return h.idle();
 		};
-		const open = () => h.app.autonomy.listProposals(olivia, "open").filter((p) => p.kind === "memory");
-		await change("配色再淡一点", "taste");
-		assert.equal(open().length, 0);
-		await change("我们的时间一律存 UTC，展示时再转时区", "context_missing");
-		const [p] = open();
-		assert.ok(p);
-		assert.ok(h.app.inbox(olivia).items.some((i) => i.id === `proposal:${p.id}`));
-		assert.equal(h.app.memory.list(olivia, { namespace: "project:web" }).length, 0, "确认前不入库");
-		await change("我们的时间一律存 UTC，展示时再转时区", "context_missing");
-		assert.equal(open().length, 1, "同一句话不重复提议");
-		assert.throws(() => h.app.resolveProposal(alice, p.id, true), code("forbidden"));
-		assert.throws(() => h.app.resolveProposal(root, p.id, true), code("forbidden"), "管理员不是项目负责人，不能替他确认项目记忆");
-		h.app.resolveProposal(olivia, p.id, true, "时间一律以 UTC 存储，只在展示时转时区");
-		const [m] = h.app.memory.list(olivia, { namespace: "project:web", status: "active" });
-		assert.deepEqual([m!.content, m!.source.author, m!.confirmedBy], ["时间一律以 UTC 存储，只在展示时转时区", "alice", "olivia"]);
+		const open = () => h.app.memory.list(olivia, { namespace: "project:web", status: "proposed" });
+		const told = () => h.app.memory.notices(olivia).filter((n) => n.kind === "review_proposed");
+		const [c1, c2, short] = ["列表页的配色再淡一点", "我们的时间一律存 UTC，展示时再转时区", "不对"].map((text) => h.app.comment(alice, id, { text }).commentId);
+		await change("改这几处", "taste", [c1!, c2!, short!]);
+		assert.deepEqual(open().map((e) => [e.content, e.source, e.proposedBy, e.trust]), [["列表页的配色再淡一点", c1], ["我们的时间一律存 UTC，展示时再转时区", c2]].map(([text, c]) =>
+			[text, { kind: "human_stated", ref: `review:${id}#${c}`, author: "alice", quote: text }, "alice", "instruction"]), "以提意见的人的名义");
+		assert.deepEqual([told().length, told()[0]!.proposals], [1, open().map((e) => e.id)]);
+		assert.equal(h.app.inbox(olivia).digest.filter((i) => i.remember).length, 1);
+		assert.deepEqual([h.app.memory.notices(alice).filter((n) => n.kind === "review_proposed"), h.app.inbox(alice).digest.filter((i) => i.remember)], [[], []], "不归她定");
+		// 没填归因也提；同一句话不重复提；上一条还没处理完就并进去
+		await change("我们的时间一律存 UTC，展示时再转时区");
+		await change("接口报错一律带上请求编号");
+		assert.deepEqual([open().length, told().length, told()[0]!.proposals!.length], [3, 1, 3]);
+		assert.throws(() => h.app.confirmMemory(alice, open()[1]!.id), code("forbidden"));
+		const [colour, utc, trace] = open().map((e) => e.id);
+		const out = h.app.learning.batch(olivia, [{ id: colour!, action: "reject" }, { id: utc!, action: "confirm", content: "时间一律以 UTC 存储，只在展示时转时区" }, { id: trace!, action: "confirm" }]);
+		assert.deepEqual(out.failed, []);
+		assert.deepEqual(h.app.memory.list(olivia, { namespace: "project:web", status: "active" }).map((m) => [m.content, m.confirmedBy]).sort(), [["接口报错一律带上请求编号", "olivia"], ["时间一律以 UTC 存储，只在展示时转时区", "olivia"]].sort());
+		assert.deepEqual([told(), h.app.inbox(olivia).digest.filter((i) => i.remember)], [[], []]);
+		// 拒绝过的不再提
+		await change("列表页的配色再淡一点");
 		assert.equal(open().length, 0);
 	});
 });

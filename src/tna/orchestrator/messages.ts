@@ -3,14 +3,17 @@ import { hashOf, TnaError } from "../db.ts";
 import { localDay } from "../review/focus.ts";
 import type { InboxDraft } from "../review/inbox.ts";
 import type { Span } from "../trace/store.ts";
-import type { AutonomyLevel, Contract, ContractDraft, Criterion, Ctx, Scope, Task, TaskEventBody, Usage } from "../types.ts";
+import { isSkill } from "../memory/service.ts";
+import { renderItem } from "../memory/compiler.ts";
+import type { AutonomyLevel, Contract, ContractDraft, Criterion, Ctx, ManifestItem, Scope, Task, TaskEventBody, Usage } from "../types.ts";
 import type { RouteHistory } from "./attribution.ts";
 import { INPUT_LIMITS } from "./commands.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
 import { clip, type Core, errorText, humanExecuted, isParent } from "./context.ts";
 import { childrenOf, liveChildren } from "./acceptance.ts";
-import { attachedMessages, sameMessages } from "./run-loop.ts";
+import { attachedMessages, memoryNamespaces, sameMessages } from "./run-loop.ts";
 import { consumed, retract } from "./rerun.ts";
+import { UNCONFIRMED_MEMORY } from "./drafter.ts";
 import { listLeftovers } from "./leftovers.ts";
 import { goalCriterion, missingCriterion } from "../task/high-risk.ts";
 import { isRisky, newRisk, type RiskAnswer } from "./risky.ts";
@@ -196,6 +199,28 @@ async function autoConfirm(core: Core, task: Task, project: ProjectConfig): Prom
 	});
 }
 
+/** 交给起草的记忆最多这么多字 */
+const DRAFT_MEMORY_CHARS = 12_000;
+/** 起草前按委派人的权限编译一次，存独立清单，不算装载过。编译不成就不带，照常起草 */
+function draftMemory(core: Core, task: Task, background: string): { manifest: string; text: string } | undefined {
+	try {
+		const { manifest } = core.memory.compileFor(core.sys(task.tenantId), {
+			id: task.id, taskType: task.taskType, project: task.project, goal: task.intent.goal, ...(background ? { background } : {}), criteria: [], constraints: [],
+			// 契约给团队看：不把他个人的习惯写成验收标准
+			namespaces: memoryNamespaces(core, task).filter((n) => !n.startsWith("user:")), delegator: task.ownership.delegator, repos: [],
+		}, { runId: core.newId("draft"), canExpand: false, maxChars: DRAFT_MEMORY_CHARS, counted: false });
+		// 和运行里同一个渲染函数：正文伪造不了引用号和围栏
+		const loose = (i: ManifestItem): boolean => i.unconfirmed === true || i.source.kind === "external";
+		const lines = (some: ManifestItem[]): string => some.map(renderItem).join("\n");
+		const [firm, soft] = [lines(manifest.items.filter((i) => !loose(i))), lines(manifest.items.filter(loose))];
+		const text = [firm && `团队确认过的：\n${firm}`, soft && `${UNCONFIRMED_MEMORY}：\n${soft}`].filter(Boolean).join("\n\n");
+		return text ? { manifest: manifest.id, text } : undefined;
+	} catch (err) {
+		console.error("[tna] 起草前没读到记忆", errorText(err));
+		return undefined;
+	}
+}
+
 export function draftTask(core: Core, tenantId: string, taskId: string): Promise<void> {
 	return core.job(`draft\0${tenantId}\0${taskId}`, async () => {
 		const ctx = core.sys(tenantId);
@@ -216,9 +241,13 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 			// 上一份草案里模型说过会，这次又问不成：不能因此就当没说过
 			const riskBefore = last?.model === "yes" ? { yes: true, ...(last.reason ? { reason: last.reason } : {}) } : undefined;
 			const template = core.templates.forDraft(tenantId, project.id, task.taskType, goal);
+			const short = draftShortfall(task, project);
+			// 不调模型就用不着
+			const crowded = core.memory.orgOverflow(tenantId);
+			const memory = short || crowded ? undefined : draftMemory(core, task, background);
 			const request: DraftRequest = {
 				...(template ? { template } : {}),
-				goal, ...(background ? { background } : {}), ...(risk ? { risk } : {}), ...(riskBefore ? { riskBefore } : {}),
+				goal, ...(background ? { background } : {}), ...(memory ? { memory: memory.text } : {}), ...(risk ? { risk } : {}), ...(riskBefore ? { riskBefore } : {}),
 				project: {
 					id: project.id, name: project.name, owner: project.owners[0] ?? "", aliases: project.aliases, repos: project.repos,
 					defaults: { ...project.defaults, maxAutonomy: project.maxAutonomy }, taskTypes: project.taskTypes,
@@ -230,9 +259,8 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 				memoryDefaults: project.repos.flatMap((r) => core.autonomy.defaultCriteria(ctx, task.taskType, r.id).map((c) => ({ ...c, repo: c.repo ?? r.id }))),
 			};
 			let draft: ContractDraft;
-			const short = draftShortfall(task, project);
 			if (short) request.noModel = true;
-			const span = core.trace.begin(task, { kind: "draft", name: "起草契约" });
+			const span = core.trace.begin(task, { kind: "draft", name: "起草契约", ...(memory ? { attrs: { manifest: memory.manifest } } : {}) });
 			try {
 				draft = await span.run(() => core.withTimeout(core.settings.draft(request, core.meter(tenantId, taskId))),
 					(d) => ({ attrs: { origin: d.origin.kind, criteria: d.contract.criteria.length, subtasks: d.subtasks.length } }));
@@ -240,8 +268,8 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 				console.error("[tna] 契约起草失败", errorText(err));
 				draft = fallbackDraft(project, goal, background, risk ?? riskBefore);
 			}
-			if (auto.why) draft = { ...draft, openQuestions: [auto.why, ...draft.openQuestions] };
-			if (short) draft = { ...draft, openQuestions: [short, ...draft.openQuestions] };
+			const said = [short, auto.why, crowded].filter((x) => x !== undefined);
+			if (said.length) draft = { ...draft, openQuestions: [...said, ...draft.openQuestions] };
 			if (core.stopped) return;
 			const fresh = core.store.get(ctx, taskId);
 			if (fresh.state !== "draft" && fresh.state !== "clarifying") return;
@@ -514,13 +542,15 @@ function dropLearned(core: Core, tenantId: string, where: { message: string } | 
 	const rows = core.settings.db.all<{ memory_id: string }>(`SELECT DISTINCT memory_id FROM tna_orch_learned WHERE tenant_id=? AND ${column}=?`, tenantId, value);
 	for (const { memory_id: id } of rows) {
 		const entry = core.memory.store.get(core.sys(tenantId), id);
-		if (entry?.status === "active") {
+		// 技能只能在技能页动
+		if (!entry || isSkill(entry)) continue;
+		if (entry.status === "active") {
 			core.memory.suspect(core.sys(tenantId), id);
 			out.reconfirm.push(id);
-		} else if (entry?.status === "proposed" && core.memory.store.history(core.sys(tenantId), id).some((v) => v.status === "active")) {
+		} else if (entry.status === "proposed" && core.memory.store.history(core.sys(tenantId), id).some((v) => v.status === "active")) {
 			// 有人确认过，只是上一次撤销已经把它退回待确认了：还是由人来定
 			out.reconfirm.push(id);
-		} else if (entry?.status === "proposed") {
+		} else if (entry.status === "proposed") {
 			// 以提议归属人的身份撤回系统替他提的议
 			core.memory.reject({ tenantId, actor: { kind: "human", id: entry.proposedBy } }, id);
 			out.withdrawn++;

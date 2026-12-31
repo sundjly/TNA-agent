@@ -232,6 +232,38 @@ describe("对着真的服务", () => {
 		assert.match(out, /没有配复核模型，不可逆动作只靠规则认/);
 	});
 
+	test("审阅卡：按没确认的说法偏离了项目规矩，读结论时就看得到；没偏离的不提", async (t) => {
+		const task = createTask(h.app, "alice", "alpha", "换验证码");
+		toReview(h.app, task.id);
+		const { card } = JSON.parse((await run("alice", ["review", task.id, "--json"])).out) as { card: object };
+		const lines: string[] = [];
+		t.mock.method(console, "log", (line: unknown) => { lines.push(String(line)); });
+		const shown = async (extra: object) => {
+			lines.length = 0;
+			const command = commands.find((c) => c.name === "review")!;
+			await HANDLERS.review!({ client: { json: async () => ({ card: { ...card, ...extra }, version: 1 }) }, call: parseCall(command, [task.id], EXTRA.review) } as never);
+			return lines[0]!;
+		};
+		const off = { deviations: [{ memoryId: "m1", rule: "用 react-captcha\u001b[2J", instead: "用 turnstile", by: "bob" }] };
+		assert.match(await shown(off), /本任务按未确认的说法偏离了项目规矩：「用 react-captcha[^\u001b]*」，bob 改成「用 turnstile」，负责人还没确认/);
+		assert.doesNotMatch(await shown({}), /偏离|没有用/);
+		const how = { deviations: [
+			{ memoryId: "m1", rule: "用 react-captcha", by: "bob", how: "expired" }, { memoryId: "m2", rule: "日志留 90 天", instead: "日志留 7 天", by: "bob", how: "expired" }, { memoryId: "m3", rule: "先写用例", by: "amy", how: "removed" },
+		] };
+		const listed = await shown(how);
+		assert.match(listed, /没有用项目规矩「用 react-captcha」：bob 说它过期了，负责人还没确认/);
+		assert.match(listed, /没有用项目规矩「日志留 90 天」：bob 说它过期了，要换成「日志留 7 天」，负责人还没确认/);
+		assert.match(listed, /没有用规矩「先写用例」：amy 在这个任务里剔除了它/);
+		setLang("en");
+		try {
+			const said = await shown(off);
+			assert.match(await shown(how), /“用 react-captcha”: bob says it's out of date\.[^]*should be “日志留 7 天”[^]*“先写用例”: amy removed it from this task/);
+			assert.match(said, /This task departed from a project rule[^\n]*“用 turnstile” by bob/);
+		} finally {
+			setLang("zh");
+		}
+	});
+
 	test("审阅卡：没人答、系统代选的决定写在最前面，说明不是人批准的", async () => {
 		const task = createTask(h.app, "alice", "alpha", "提示放哪");
 		const request = { id: "d1", taskId: task.id, kind: "choice" as const, question: "提示放在哪", options: [{ label: "按钮下面", consequence: "多一行" }, { label: "弹窗", consequence: "多一步" }], recommended: 0, timeout: { afterMin: 30, defaultOption: "keep_waiting" as const }, createdAt: 0, status: "open" as const };

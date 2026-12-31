@@ -262,11 +262,11 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		route("GET", "/inbox", { query: { viewing: opt(oneOf(["1"])) } }, (r) => {
 			const inbox = app.inbox(r.ctx);
 			// 决定可以直接在收件箱里做：人开着列表看，就算打开了那个任务。角标、后台刷新读的不带 viewing，不算
-			if (r.query.viewing !== undefined) for (const i of inbox.items) if (i.category === "decision" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
-			// 人自己开的会话报上来的不是任务：只有本人看得到，没有可遮的关联
+			if (r.query.viewing !== undefined) for (const i of inbox.items) if (i.category === "decision" && i.taskId !== "" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
+			// 人自己开的会话、记忆的矛盾与取代不是任务：没有可遮的关联，按项目过滤
 			const planted = (id: string) => app.learning?.calibration.owns(r.ctx, id) ?? false;
-			const shape = (items: typeof inbox.items) => items.filter((i) => i.session !== undefined || r.view.canRead(i.taskId) || planted(i.taskId)).map((i) =>
-				(i.session || !r.view.canRead(i.taskId) ? i : r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) })));
+			const shape = (items: typeof inbox.items) => items.filter((i) => i.taskId === "" ? r.view.untaskedVisible(i) : r.view.canRead(i.taskId) || planted(i.taskId)).map((i) =>
+				(i.taskId === "" || !r.view.canRead(i.taskId) ? i : r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) })));
 			const budget = budgetAlert(r as ApiRequest);
 			return {
 				...(budget ? { budget } : {}),

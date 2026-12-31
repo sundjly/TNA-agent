@@ -22,14 +22,17 @@ import type {
 	AcceptInput, ConfirmInput, CorrectionContext, MemoryChange, RecallAction, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
 import { flagStep, setFilter } from "./triage.ts";
+import { compareMemories, conflictInbox, dropCorrections, interruptForConflict, replacedInbox } from "./conflicts.ts";
 import { clip, Core, isL0Wait, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
+import { eraseMine, type ErasedMine } from "./erase-mine.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { type SessionInput, type SessionMemory, sessionMemory } from "./session-memory.ts";
 import { dismissSession, reportSession, type SessionReport, sessionInbox } from "./session-notes.ts";
 import { anchorText, evidenceConfig } from "./evidence.ts";
 import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
-import { causeLabel, openRecall, recallInbox, type RecallView, recallView, resolveRecall } from "./recall.ts";
+import { causeLabel, dropRecall, openRecall, recallInbox, type RecallView, recallView, replacedRecall, resolveRecall } from "./recall.ts";
+import { rememberInbox } from "./review-memory.ts";
 import { noteCorrections, rerunAffected, restartRun } from "./rerun.ts";
 import { adviceFeedback, followFeedback, handBackFeedback } from "./prompt.ts";
 import { mayStandIn, noteOpened, sweepDigested } from "./reversibility.ts";
@@ -66,6 +69,8 @@ export class TnaApp implements TnaCommands {
 		this.#core = new Core(withDefaults(options));
 		this.learning = new Learning(this.#core, this);
 		this.#core.pump = () => pump(this.#core);
+		this.#core.compare = (tenantId) => compareMemories(this.#core, tenantId);
+		this.#core.conflictRaised = (tenantId, namespace) => interruptForConflict(this.#core, tenantId, namespace);
 		this.#core.enforceBudget = (tenantId, taskId) => enforceBudget(this.#core, tenantId, taskId);
 		this.#core.store.subscribe((e) => this.#onEvent(e));
 		this.#core.autonomy.onChange = (ctx, unit, why) => this.#tighten(ctx.tenantId, unit, why);
@@ -96,6 +101,7 @@ export class TnaApp implements TnaCommands {
 		// 运行与验证由调度器接回；这里只补不经调度器的两类：待交付与没起草完的
 		startDeliveries(core);
 		for (const tenantId of core.tenantIds()) {
+			compareMemories(core, tenantId);
 			// 崩溃可能发生在进入终态与释放工作区之间
 			for (const task of core.store.list(core.sys(tenantId), { states: ["accepted", "cancelled"] })) {
 				try {
@@ -171,6 +177,7 @@ export class TnaApp implements TnaCommands {
 			console.error("[tna] 运行时长检查失败", err);
 		}
 		startDeliveries(core);
+		for (const tenantId of core.tenantIds()) compareMemories(core, tenantId);
 		this.learning.sweep();
 		core.kick();
 	}
@@ -746,8 +753,14 @@ export class TnaApp implements TnaCommands {
 		const all = buildInbox(input);
 		const open = new Set([...all.items, ...all.digest].map((i) => i.id));
 		// 已处理掉的那些打断也占今天的额度
+		const conflicts = conflictInbox(core, ctx);
+		for (const c of conflicts) open.add(c.id);
 		const gone = today.filter((id) => !open.has(id)).length;
 		const { items, digest } = buildInbox({ ...input, interruptsToday: gone });
+		// 矛盾排在任务后面占额度：用完就进摘要
+		let room = interruptLimit - gone - items.length;
+		for (const c of conflicts) (!focus.hold(c) && room-- > 0 ? items : digest).push(c);
+		digest.push(...replacedInbox(core, ctx), ...rememberInbox(core, ctx));
 		return {
 			items: quick(items),
 			digest: quick(digest),
@@ -1154,13 +1167,15 @@ export class TnaApp implements TnaCommands {
 	correctMemory(ctx: Ctx, memoryId: string, content: string, at: CorrectionContext = {}): MemoryChange {
 		const core = this.#core;
 		return core.once(ctx, "correctMemory", { memoryId, content, ...at }, (plain) => {
-			this.learning.skills.requireManaged(plain.tenantId, memoryId);
+			const candidate = this.learning.skills.correct(plain, memoryId, content);
+			if (candidate) return { memory: candidate, rerun: false };
 			const from = this.#viewing(plain, at.manifestId);
-			const { entry, superseded } = core.memory.correct(plain, memoryId, content);
-			// 只成了提议时旧条目仍然生效，没有什么要重做
-			const rerun = superseded ? rerunAffected(core, plain.actor, plain.tenantId, [memoryId, superseded], { from }) : false;
-			if (superseded) this.learning.skills.onCorrected(plain, memoryId, entry);
-			const recall = superseded ? this.#replaced(plain, [superseded], at.was === "wrong") : {};
+			const { entry, superseded, replaced = [] } = core.memory.correct(plain, memoryId, content);
+			// 只成了提议：别人的任务照旧，他自己委派的任务从现在起按改过的做。组织级的没有这个例外，等管理员确认
+			const rerun = superseded ? rerunAffected(core, plain.actor, plain.tenantId, [...new Set([memoryId, superseded, ...replaced])], { from })
+				: entry.status === "proposed" && entry.layer !== "org" && entry.supersedes === memoryId ? rerunAffected(core, plain.actor, plain.tenantId, core.memory.outdatedBy(plain, entry), { from, mine: entry.id }) : false;
+			// 说「原来就是错的」的只是点名的那条，顺带换掉的按过时算
+			const recall = superseded ? { ...replacedRecall(core, plain, replaced.filter((id) => id !== superseded), false), ...replacedRecall(core, plain, [superseded], at.was === "wrong") } : {};
 			return { memory: entry, ...(superseded ? { superseded } : {}), rerun, ...recall };
 		});
 	}
@@ -1168,8 +1183,17 @@ export class TnaApp implements TnaCommands {
 	/** 确认一条提议或同主题新写同样可能取代旧条目，引用过它的结果要重做 */
 	confirmMemory(ctx: Ctx, memoryId: string): MemoryChange {
 		return this.#core.once(ctx, "confirmMemory", { memoryId }, (plain) => {
-			this.learning.skills.requireManaged(plain.tenantId, memoryId);
 			return this.#afterReplace(plain, this.#core.memory.confirm(plain, memoryId));
+		});
+	}
+
+	/** 拒绝或撤回一条提议。提议人的任务要是已经按它做了，带着更正重来 */
+	rejectMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; rerun: boolean } {
+		const core = this.#core;
+		return core.once(ctx, "rejectMemory", { memoryId }, (plain) => {
+			const memory = core.memory.reject(plain, memoryId);
+			const own = memory.supersedes !== undefined && memory.layer !== "org" && memory.source.kind === "human_stated";
+			return { memory, rerun: own && rerunAffected(core, plain.actor, plain.tenantId, [memoryId]) };
 		});
 	}
 
@@ -1179,17 +1203,7 @@ export class TnaApp implements TnaCommands {
 
 	#afterReplace(ctx: Ctx, { entry, superseded, replaced }: WriteResult): MemoryChange {
 		const rerun = replaced ? rerunAffected(this.#core, ctx.actor, ctx.tenantId, replaced) : false;
-		return { memory: entry, ...(superseded ? { superseded } : {}), rerun, ...(replaced ? this.#replaced(ctx, replaced, false) : {}) };
-	}
-
-	/** 旧条目不再作数之后：没自动重跑的交给人看；原来就是错的话，连已验收的一起追。只追确认过的 */
-	#replaced(ctx: Ctx, memoryIds: string[], wrong: boolean): { recall?: string } {
-		const core = this.#core;
-		const found = memoryIds.flatMap((memoryId) => {
-			const confirmed = core.memory.store.get(ctx, memoryId)?.confirmedAt !== undefined;
-			return confirmed ? openRecall(core, ctx, { kind: "memory", memoryId }, wrong)?.id ?? [] : [];
-		});
-		return found[0] === undefined ? {} : { recall: found[0] };
+		return { memory: entry, ...(superseded ? { superseded } : {}), rerun, ...(replaced ? replacedRecall(this.#core, ctx, replaced, false) : {}) };
 	}
 
 	recallMemory(ctx: Ctx, memoryId: string): { recall?: string } {
@@ -1240,14 +1254,62 @@ export class TnaApp implements TnaCommands {
 		return created.id;
 	}
 
-	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string, at: CorrectionContext = {}): { memory: MemoryEntry; rerun: boolean; recall?: string } {
+	/** 不能拍板的人标过期，记成给负责人的意见（ask），在他自己委派的任务里先生效；组织级的除外，只通知管理员 */
+	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string, at: CorrectionContext = {}): { memory: MemoryEntry; rerun: boolean; recall?: string; ask?: string } {
 		const core = this.#core;
 		return core.once(ctx, "staleMemory", { memoryId, replacementId, ...at }, (plain) => {
 			const from = this.#viewing(plain, at.manifestId);
+			if (!core.memory.mayDecide(plain, memoryId)) {
+				const { id } = core.memory.ask(plain, { memoryId, kind: "stale", ...(replacementId === undefined ? {} : { replacementId }) });
+				const memory = core.memory.get(plain, memoryId);
+				return { memory, rerun: memory.layer !== "org" && rerunAffected(core, plain.actor, plain.tenantId, [memoryId], { from, own: true }), ask: id };
+			}
 			const memory = core.memory.markStale(plain, memoryId, replacementId);
 			const rerun = rerunAffected(core, plain.actor, plain.tenantId, [memoryId], { from });
-			return { memory, rerun, ...this.#replaced(plain, [memoryId], at.was === "wrong") };
+			return { memory, rerun, ...replacedRecall(core, plain, [memoryId], at.was === "wrong") };
 		});
+	}
+
+	/** 撤销标过期。还没带进运行的更正拿掉；已经重跑过的不再重跑 */
+	restoreMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry } {
+		const core = this.#core;
+		return core.once(ctx, "restoreMemory", { memoryId }, (plain) => {
+			const memory = core.memory.restore(plain, memoryId);
+			dropCorrections(core, plain.tenantId, memoryId);
+			dropRecall(core, plain.tenantId, memoryId);
+			return { memory };
+		});
+	}
+
+	/** 置顶给一类任务。不能拍板的人记成意见，先在他自己的任务里置顶（组织级的除外）；取消时收回自己的意见 */
+	pinMemory(ctx: Ctx, memoryId: string, taskType: string, on: boolean): { memory: MemoryEntry; ask?: string } {
+		const { memory } = this.#core;
+		return this.#core.once(ctx, "pinMemory", { memoryId, taskType, on }, (plain) => {
+			const own = on ? undefined : memory.asks(plain, false).find((a) => a.by === plain.actor.id && a.memoryId === memoryId && a.kind === "pin" && a.taskType === taskType);
+			if (own) memory.answer(plain, own.id, false);
+			else if (on && !memory.mayDecide(plain, memoryId)) return { memory: memory.get(plain, memoryId), ask: memory.ask(plain, { memoryId, kind: "pin", taskType }).id };
+			else return { memory: on ? memory.pin(plain, memoryId, taskType) : memory.unpin(plain, memoryId, taskType) };
+			return { memory: memory.get(plain, memoryId) };
+		});
+	}
+
+	/** 答复一条意见：同意就对所有人生效，不同意（或自己收回）就恢复原样 */
+	answerAsk(ctx: Ctx, askId: string, accept: boolean): { memory: MemoryEntry; rerun: boolean; recall?: string } {
+		const core = this.#core;
+		return core.once(ctx, "answerAsk", { askId, accept }, (plain) => {
+			const ask = core.memory.answer(plain, askId, accept);
+			if (!accept) {
+				if (ask.kind === "stale") dropCorrections(core, plain.tenantId, ask.memoryId, ask.by);
+				return { memory: core.memory.get(plain, ask.memoryId), rerun: false };
+			}
+			if (ask.kind === "pin") return { memory: core.memory.pin(plain, ask.memoryId, ask.taskType!), rerun: false };
+			const memory = core.memory.markStale(plain, ask.memoryId, ask.replacementId);
+			return { memory, rerun: rerunAffected(core, plain.actor, plain.tenantId, [ask.memoryId]), ...replacedRecall(core, plain, [ask.memoryId], false) };
+		});
+	}
+
+	eraseMyMemories(ctx: Ctx, confirm: string): ErasedMine {
+		return this.#core.once(ctx, "eraseMyMemories", { confirm }, (plain) => eraseMine(this.#core, plain, confirm));
 	}
 
 	removeFromManifest(ctx: Ctx, manifestId: string, memoryId: string): { rerun: boolean } {

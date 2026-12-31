@@ -93,9 +93,10 @@ test("分词：中文二元组与标识符切分；令牌估算区分中英文",
 });
 
 test("性能：5000 条编译低于 1.5s", (t) => {
-	const entries = Array.from({ length: 5000 }, (_, i) => entry(`e${i}`, i % 2 ? "project:web" : "org", `第 ${i} 条约定：pnpm install 时处理 module_${i} 的依赖与日期格式，保持 lockfile 一致`));
+	const entries = Array.from({ length: 5000 }, (_, i) => entry(`e${i}`, i % 2 ? "project:web" : "user:alice", `第 ${i} 条约定：pnpm install 时处理 module_${i} 的依赖与日期格式，保持 lockfile 一致`));
 	const start = performance.now();
-	const { manifest } = compileContext(input(entries));
+	const base = input(entries);
+	const { manifest } = compileContext({ ...base, task: { ...base.task, namespaces: [...base.task.namespaces, "user:alice"] } });
 	const ms = performance.now() - start;
 	t.diagnostic(`compile ${ms.toFixed(0)}ms`);
 	assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget + DEFAULT_POLICY.indexBudget!);
@@ -104,8 +105,8 @@ test("性能：5000 条编译低于 1.5s", (t) => {
 
 test("评测集：召回与零违例阈值，且优于全量装载基线", (t) => {
 	assert.ok(EVAL_CASES.length >= 12);
-	// 阈值版的要求。分层版放得下就全装，「不该装」里的无关噪声会装进来，见 tna-memory-tiers
-	const report = evaluateRouting(EVAL_CASES.map((c) => ({ ...c, input: { ...c.input, policy: ROUTE_1 } })), [ROUTE_1]);
+	// 阈值版当时的样子：组织规则那时也过阈值，现在一律至少占一行。分层版放得下就全装，「不该装」里的无关噪声会装进来，见 tna-memory-tiers
+	const report = evaluateRouting(EVAL_CASES.map((c) => ({ ...c, input: { ...c.input, policy: ROUTE_1, legacyOrg: true } })), [ROUTE_1]);
 	const [p] = report.policies;
 	t.diagnostic(`routing recall=${p!.recall} violations=${p!.violations.length} tokens=${p!.tokens} cases=${report.cases}`);
 	t.diagnostic(`baseline recall=${report.baseline.recall} violations=${report.baseline.violations.length} tokens=${report.baseline.tokens}`);
@@ -114,4 +115,11 @@ test("评测集：召回与零违例阈值，且优于全量装载基线", (t) =
 	assert.equal(report.baseline.recall, 1);
 	assert.ok(report.baseline.violations.length > 0);
 	assert.ok(p!.tokens < report.baseline.tokens / 2);
+});
+
+test("置顶的装不下时别的不抢在前面，组织规则除外：每一条照样装全文", () => {
+	const long = "上线前要有人签字，".repeat(30);
+	const entries = [entry("big", "org", long, { pinnedFor: ["bug-fix"] }), entry("rule", "org", "合并前要有两个人看过"), entry("mine", "project:web", "pnpm install 要锁版本")];
+	const { manifest } = compileContext(input(entries, { canExpand: true, policy: { ...DEFAULT_POLICY, tokenBudget: Math.floor(estimateTokens(long) * 0.8) } }));
+	assert.deepEqual(Object.fromEntries(manifest.items.map((i) => [i.memoryId, i.form])), { big: "index", rule: "full", mine: "index" });
 });

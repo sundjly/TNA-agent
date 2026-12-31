@@ -151,8 +151,7 @@ export function openRecall(core: Core, ctx: Ctx, cause: RecallCause, wrong: bool
 	const learned = [...(old?.learned ?? [])];
 	for (const l of deep ? found.learned : []) {
 		if (learned.some((x) => x.memoryId === l.memoryId)) continue;
-		if (l.demoted) core.memory.suspect(core.sys(tenantId), l.memoryId);
-		learned.push(l);
+		learned.push({ ...l, demoted: l.demoted && core.memory.suspect(core.sys(tenantId), l.memoryId) });
 	}
 	if (tasks.every((t) => t.resolved) && learned.length === 0 && !old) return undefined;
 	const recall: Recall = {
@@ -161,6 +160,21 @@ export function openRecall(core: Core, ctx: Ctx, cause: RecallCause, wrong: bool
 	};
 	save(core, tenantId, recall);
 	return recall;
+}
+
+/** 标过期撤销了：没人处理过、也不是说它原来就错的那条追回一并收回 */
+export function dropRecall(core: Core, tenantId: string, memoryId: string): void {
+	const r = rowBy(core, tenantId, "cause", causeKey({ kind: "memory", memoryId }));
+	if (r && !r.wrong && r.tasks.every((t) => !t.resolved || t.resolved.by === "orchestrator")) core.settings.db.run("DELETE FROM tna_orch_recalls WHERE tenant_id=? AND id=?", tenantId, r.id);
+}
+
+/** 旧条目不再作数之后：没自动重跑的交给人看；原来就是错的话，连已验收的一起追。只追确认过的 */
+export function replacedRecall(core: Core, ctx: Ctx, memoryIds: readonly string[], wrong: boolean): { recall?: string } {
+	const found = memoryIds.flatMap((memoryId) => {
+		const confirmed = core.memory.store.get(ctx, memoryId)?.confirmedAt !== undefined;
+		return confirmed ? openRecall(core, ctx, { kind: "memory", memoryId }, wrong)?.id ?? [] : [];
+	});
+	return found[0] === undefined ? {} : { recall: found[0] };
 }
 
 const tryRead = <T>(read: () => T): T | undefined => {

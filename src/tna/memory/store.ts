@@ -1,9 +1,11 @@
 import type { SQLInputValue } from "node:sqlite";
 import type { Actor, ContextManifest, Ctx, MemoryEntry, MemoryLayer, RoutingPolicy } from "../types.ts";
 import { hashOf, type TnaDb } from "../db.ts";
-import type { CompileTask, SourceState } from "./compiler.ts";
+import type { CompileAsk, CompileTask, OpenConflict, SourceState } from "./compiler.ts";
 import { topic } from "./contradiction.ts";
 import { normalizeForDedupe } from "./gate.ts";
+import { AskStore, ASKS_MIGRATION } from "./asks.ts";
+import { QUIET_MIGRATION, SUPERSESSION_MIGRATION, SupersessionStore } from "./supersession.ts";
 
 export const ERASED = "[已删除]";
 
@@ -18,11 +20,15 @@ export interface MemoryNotice {
 	id: string;
 	at: number;
 	recipient: string;
-	/** possible_conflict：两条都没有主题键，只是看起来矛盾，要人判断 */
-	kind: "superseded" | "conflict" | "possible_conflict" | "erased";
+	/** possible_conflict：两条都没有主题键，只是看起来矛盾，要人判断；auto_superseded：同一个人后说的自动取代了先说的，可以撤回；restored：取代它的那条被删了，它回来了；asked、answered：有人说它过期或要置顶，和负责人的答复；review_proposed：一次修改意见提议了几条，otherId 是任务 */
+	kind: "superseded" | "conflict" | "possible_conflict" | "auto_superseded" | "erased" | "restored" | "asked" | "answered" | "review_proposed";
 	memoryId: string;
 	otherId: string;
 	message: string;
+	/** 对应的取代关系；读取时补上，不存 */
+	supersession?: string;
+	/** 还等着确认的是哪几条；读取时补上，不存 */
+	proposals?: string[];
 }
 
 /** 清单记录：清单本身 + 编译时刻那些不随版本走的输入（回放要用） */
@@ -39,6 +45,12 @@ export interface ManifestRecord {
 	expandWith?: string;
 	/** 编译时查到的来源文件现状，回放时原样传入 */
 	sources?: Record<string, SourceState>;
+	/** 编译时还没人定的矛盾，回放时原样传入 */
+	conflicts?: OpenConflict[];
+	/** 编译时委派人提过、还没答复的 */
+	asks?: CompileAsk[];
+	/** 编译时组织层已有单独的保证（§5.2）；没有这个字段的是之前的清单，按当时的做法回放 */
+	orgKept?: boolean;
 	/** 编译前已滤掉别的任务与运行的私有条目，回放时要同样滤掉 */
 	scoped?: boolean;
 }
@@ -105,6 +117,8 @@ const COMPARED = 60;
 
 export class MemoryStore {
 	readonly db: TnaDb;
+	readonly supersessions: SupersessionStore;
+	readonly asks: AskStore;
 
 	readonly #promptInUse: PromptInUse;
 
@@ -113,7 +127,9 @@ export class MemoryStore {
 		this.#promptInUse = promptInUse;
 		// 删除的页要清零，否则硬删除后内容仍留在库文件里
 		db.raw.exec("PRAGMA secure_delete=ON");
-		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }, { id: "memory-4", sql: EVIDENCE }, { id: "memory-5", sql: LOOKUP }]);
+		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }, { id: "memory-4", sql: EVIDENCE }, { id: "memory-5", sql: LOOKUP }, SUPERSESSION_MIGRATION, ASKS_MIGRATION, QUIET_MIGRATION]);
+		this.supersessions = new SupersessionStore(db);
+		this.asks = new AskStore(db);
 		this.#backfill();
 	}
 
@@ -189,12 +205,19 @@ export class MemoryStore {
 		return this.#hydrate(ctx.tenantId, this.db.all<{ entry: string }>("SELECT entry FROM memory_current WHERE rowid IN (SELECT rowid FROM memory_current WHERE tenant_id=? AND namespace=? AND status='active' ORDER BY rowid DESC LIMIT ?) ORDER BY rowid DESC", ctx.tenantId, namespace, limit));
 	}
 
-	/** 清单里同时带上、还没人给结论的矛盾对 */
-	openConflicts(tenantId: string, ids: readonly string[]): [string, string][] {
-		const rows = this.db.all<{ memory_id: string; other_id: string }>(`SELECT DISTINCT memory_id, other_id FROM memory_notices n WHERE tenant_id=? AND kind='possible_conflict'
-			AND memory_id IN (SELECT value FROM json_each(?)) AND other_id IN (SELECT value FROM json_each(?))
-			AND id NOT IN (SELECT notice_id FROM memory_notices_done WHERE tenant_id=n.tenant_id) ORDER BY memory_id, other_id`, tenantId, JSON.stringify(ids), JSON.stringify(ids));
-		return rows.map((r) => [r.memory_id, r.other_id]);
+	/** 第一次写入的先后：谁是后说的 */
+	saidAt(tenantId: string, id: string): number {
+		return this.db.get<{ g: number | null }>("SELECT MIN(gseq) AS g FROM memory_versions WHERE tenant_id=? AND id=?", tenantId, id)?.g ?? 0;
+	}
+
+	/** 第一次被确认的先后，和 saidAt 是同一把尺子；没确认过就没有 */
+	confirmedAt(tenantId: string, id: string): number | undefined {
+		return this.db.get<{ g: number | null }>("SELECT MIN(gseq) AS g FROM memory_versions WHERE tenant_id=? AND id=? AND json_extract(entry, '$.confirmedAt') IS NOT NULL", tenantId, id)?.g ?? undefined;
+	}
+
+	/** 有人提的事定下来了：收到过通知的人都不必再处理 */
+	closeAsked(tenantId: string, about: string): void {
+		this.db.run("INSERT OR IGNORE INTO memory_notices_done (tenant_id, notice_id, at) SELECT tenant_id, id, ? FROM memory_notices WHERE tenant_id=? AND kind='asked' AND other_id=?", this.db.clock.now(), tenantId, about);
 	}
 
 	#statsOf(tenantId: string, id: string): MemoryEntry["stats"] {
@@ -264,6 +287,10 @@ export class MemoryStore {
 		return this.db.run("INSERT OR IGNORE INTO memory_removals (tenant_id, task_id, memory_id, by_actor, at) VALUES (?,?,?,?,?)", tenantId, taskId, memoryId, actorId, this.db.clock.now()).changes > 0;
 	}
 
+	/** 谁剔除的 */
+	removedBy(tenantId: string, taskId: string): Map<string, string> {
+		return new Map(this.db.all<{ memory_id: string; by_actor: string }>("SELECT memory_id, by_actor FROM memory_removals WHERE tenant_id=? AND task_id=? ORDER BY memory_id", tenantId, taskId).map((r) => [r.memory_id, r.by_actor]));
+	}
 	removals(tenantId: string, taskId: string): string[] {
 		return this.db.all<{ memory_id: string }>("SELECT memory_id FROM memory_removals WHERE tenant_id=? AND task_id=? ORDER BY memory_id", tenantId, taskId).map((r) => r.memory_id);
 	}
@@ -272,6 +299,25 @@ export class MemoryStore {
 		const notice = { id: this.db.newId("ntc"), at: this.db.clock.now(), ...n };
 		this.db.run("INSERT INTO memory_notices (tenant_id, id, recipient, kind, memory_id, other_id, message, at) VALUES (?,?,?,?,?,?,?,?)", tenantId, notice.id, n.recipient, n.kind, n.memoryId, n.otherId, n.message, notice.at);
 		return notice;
+	}
+
+	/** 被这一条取代的 */
+	replacedBy(tenantId: string, id: string): MemoryEntry[] {
+		return this.db.all<{ entry: string }>("SELECT entry FROM memory_current WHERE tenant_id=? AND status='stale' AND json_extract(entry, '$.supersededBy')=? ORDER BY id", tenantId, id).map((r) => JSON.parse(r.entry) as MemoryEntry);
+	}
+
+	/** 有记忆的范围 */
+	namespaces(tenantId: string): string[] {
+		return this.db.all<{ namespace: string }>("SELECT DISTINCT namespace FROM memory_current WHERE tenant_id=?", tenantId).map((r) => r.namespace);
+	}
+
+	/** 没处理的自动取代，新的在前；已经撤回或又变过的不算 */
+	replacedNotices(tenantId: string, recipient: string, limit: number): { id: string; at: number; supersession: string }[] {
+		return this.db.all<{ id: string; at: number; supersession: string }>(`SELECT n.id, n.at, s.id AS supersession FROM memory_notices n
+			JOIN memory_supersessions s ON s.tenant_id=n.tenant_id AND s.pair=MIN(n.memory_id, n.other_id) || '|' || MAX(n.memory_id, n.other_id) AND s.status='applied'
+			JOIN memory_current l ON l.tenant_id=s.tenant_id AND l.id=s.loser AND l.status='stale' AND json_extract(l.entry, '$.supersededBy')=s.winner
+			WHERE n.tenant_id=? AND n.recipient=? AND n.kind='auto_superseded' AND NOT EXISTS (SELECT 1 FROM memory_notices_done d WHERE d.tenant_id=n.tenant_id AND d.notice_id=n.id)
+			ORDER BY n.at DESC, n.id DESC LIMIT ?`, tenantId, recipient, limit).map((r) => ({ ...r }));
 	}
 
 	notices(tenantId: string, recipient: string): MemoryNotice[] {
@@ -288,7 +334,7 @@ export class MemoryStore {
 
 	/** 一对矛盾已有结论：收到过通知的人都不必再处理 */
 	closePair(tenantId: string, a: string, b: string): void {
-		this.db.run("INSERT OR IGNORE INTO memory_notices_done (tenant_id, notice_id, at) SELECT tenant_id, id, ? FROM memory_notices WHERE tenant_id=? AND kind='possible_conflict' AND ((memory_id=? AND other_id=?) OR (memory_id=? AND other_id=?))",
+		this.db.run("INSERT OR IGNORE INTO memory_notices_done (tenant_id, notice_id, at) SELECT tenant_id, id, ? FROM memory_notices WHERE tenant_id=? AND kind IN ('possible_conflict','auto_superseded') AND ((memory_id=? AND other_id=?) OR (memory_id=? AND other_id=?))",
 			this.db.clock.now(), tenantId, a, b, b, a);
 	}
 
@@ -361,7 +407,20 @@ export class MemoryStore {
 		});
 	}
 
+	#quiet = false;
+	/** 一次删很多条：提交后只整理一次文件 */
+	together(run: () => void): void {
+		this.#quiet = true;
+		try {
+			run();
+		} finally {
+			this.#quiet = false;
+		}
+		this.#compact();
+	}
+
 	#compact(): void {
+		if (this.#quiet) return;
 		this.db.afterCommit(() => this.db.raw.exec("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"));
 	}
 
@@ -379,7 +438,8 @@ export class MemoryStore {
 		this.db.tx(() => {
 			for (const table of ["memory_versions", "memory_current"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND id=?`, t, id);
 			this.#unindex(t, id);
-			for (const table of ["memory_stats", "memory_idempotency", "memory_restatements", "memory_corrections", "memory_kept", "memory_outdated"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, t, id);
+			this.asks.forget(t, id);
+			for (const table of ["memory_stats", "memory_idempotency", "memory_restatements", "memory_corrections", "memory_kept", "memory_outdated", "memory_order", "memory_compare"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, t, id);
 			for (const row of this.db.all<{ record: string }>("SELECT record FROM memory_manifests WHERE tenant_id=? AND instr(record, ?) > 0", t, id)) {
 				const record = JSON.parse(row.record) as ManifestRecord;
 				for (const item of record.manifest.items) {

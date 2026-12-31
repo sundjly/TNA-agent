@@ -231,6 +231,8 @@ export const SERVER_REVIEW_EN = {
 	"以下操作说不清执行了没有（放行没有确认送达，或者没等批准就动手了）：{0}。另外这些的审批超时无人批复，没有执行：{1}。怎么办？": "It's unclear whether these ran (the approval wasn't confirmed as delivered, or they started without waiting for it): {0}. Nobody approved these in time, so they weren't run: {1}. What now?",
 	"以下操作说不清执行了没有。先核对有没有生效，确认没有才重做：{0}": "It's unclear whether these ran. Check whether they took effect, and redo them only if they didn't: {0}",
 	"agent 想执行不可逆命令但没让，请确认它没有换别的办法做成": "The agent tried an irreversible command and was stopped. Check that it didn't get it done another way",
+	"{0} 在这个任务里剔除了规矩 {1}，没有照它做": "{0} removed rule {1} from this task, so it wasn't followed",
+	"按 {0} 没确认的说法做，没有照项目规矩 {1}": "Done the way {0} said, which isn't confirmed, not by project rule {1}",
 	"执行端上报的命令状态前后矛盾，按执行过处理": "The executor's reports about a command contradict each other, so it is treated as having run",
 	"命令超出记录上限，至少 {0} 条没有记下，分析不了它们做了什么": "Commands exceeded the recording limit: at least {0} {0|wasn't|weren't} recorded, so what they did can't be analyzed",
 	"想执行不可逆命令，{0}，没有执行：{1}（{2}）": "Tried an irreversible command, but it didn't run ({0}): {1} ({2})", "想执行命令，{0}，没有执行：{1}": "Tried a command, but it didn't run ({0}): {1}",

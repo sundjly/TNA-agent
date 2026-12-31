@@ -238,6 +238,14 @@ const section = (card: ReviewCard, id: string): string => {
 	return [heading(id === "steps" ? "没打扰你就放行的" : label(BLOCK_LABELS, id)), ...(lines.length ? lines : [ts("  没有")])].join("\n");
 };
 
+/** 这次没照着做的规矩：谁弄的、现在按什么 */
+function departure(d: NonNullable<ReviewCard["deviations"]>[number]): string {
+	const [rule, by, instead] = [clean(d.rule), clean(d.by), clean(d.instead ?? "")];
+	if (d.how === "removed") return `本任务没有用规矩「${rule}」：${by} 在这个任务里剔除了它`;
+	if (d.how !== "expired") return `本任务按未确认的说法偏离了项目规矩：「${rule}」，${by} 改成「${instead}」，负责人还没确认`;
+	return instead ? `本任务没有用项目规矩「${rule}」：${by} 说它过期了，要换成「${instead}」，负责人还没确认` : `本任务没有用项目规矩「${rule}」：${by} 说它过期了，负责人还没确认`;
+}
+
 function cardHead(card: ReviewCard): string {
 	const [first = "", ...rest] = card.verdictParts;
 	const stood = card.decisions.filter((d) => d.by.kind === "system");
@@ -246,6 +254,7 @@ function cardHead(card: ReviewCard): string {
 		`${bold(clean(card.title))}  ${dim(card.taskId)}`,
 		`${stateLabel(card.state)} · ${riskInfo(card.risk).label}`,
 		(bad ? red : bold)(text(first)), ...rest.map(text),
+		...(card.deviations ?? []).map((d) => yellow(text(departure(d)))),
 		...(stood.length ? [yellow(ts("没人答，系统按 agent 的推荐继续；不代表人批准")), ...stood.map((d) => `  ${text(d.question)} → ${text(d.choice)}`)] : []),
 		...(card.paceWarning ? [yellow(text(card.paceWarning))] : []),
 	].join("\n");
@@ -415,7 +424,7 @@ const inbox: Handler = async (c) => {
 	// 为什么排在前面：停着多少需求点、多少任务在干等。谁都没有就不占这一列
 	const why = (i: InboxItem) => [i.points ? ts(`关系到 ${i.points} 个需求点`) : "", i.blocking > 0 ? ts(`阻塞 ${i.blocking} 个任务`) : ""].filter(Boolean).join(" · ");
 	const reasons = items.some((i) => why(i) !== "");
-	const list = (rows: InboxItem[]) => table(rows.map((i) => [cyan(i.session ? i.session.id : shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title]));
+	const list = (rows: InboxItem[]) => table(rows.map((i) => [cyan(i.session ? i.session.id : i.conflicts || i.replaced || i.remember ? "memory" : shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ...(reasons ? [why(i)] : []), ts(i.ask), i.title]));
 	if (out.items.length) console.log(list(out.items));
 	if (out.digest.length) console.log(`${out.items.length ? "\n" : ""}${dim(ts(`有 ${out.digest.length} 件在等你，不急，先没有打扰你：`))}\n${list(out.digest)}`);
 	for (const { decision, routes, ask } of items) {
@@ -423,10 +432,13 @@ const inbox: Handler = async (c) => {
 		console.log(`\n${ts(ask)}`);
 		for (const [i, o] of decision.options.entries()) console.log(`  ${ts(o.label)}  ${cyan(`tna message reassign ${decision.id} ${routes[i] ? `--task-id ${routes[i]}` : "--new-task"}`)}`);
 	}
-	const [first] = items;
+	for (const { replaced } of items) if (replaced) console.log(`\n${replaced.loser} → ${replaced.winner}\n→ ${cyan(`tna memory restore ${replaced.id}`)}`);
+	for (const { remember } of items) if (remember) console.log(`\n${remember.texts.join("\n")}\n→ ${cyan(remember.memories.map((id) => `tna memory confirm ${id}`).join("; "))}`);
+	const first = items.find((i) => !i.replaced && !i.remember);
+	if (!first) return;
 	// 自己开的会话：代码在那台机器上，只能去那里看；看过了从这里拿掉
 	if (first!.session) console.log(`\n→ ${first!.session.machine ? ts(`在 ${first!.session.machine} 上。到那个仓库里运行 tna check 看细节；看过了：`) : ts("到那个仓库里运行 tna check 看细节；看过了：")}${cyan(`tna session done ${first!.session.id}`)}`);
-	else console.log(`\n→ ${cyan(first!.recall ? `tna recall show ${first!.recall}` : `tna show ${shortId(first!.taskId)}`)}`);
+	else console.log(`\n→ ${cyan(first!.conflicts ? "tna memory supersessions proposed" : first!.recall ? `tna recall show ${first!.recall}` : `tna show ${shortId(first!.taskId)}`)}`);
 };
 
 // ── 记忆与追回 ──

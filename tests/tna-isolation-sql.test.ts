@@ -26,7 +26,7 @@ const GLOBAL_UNIQUE: Readonly<Record<string, string>> = {
 	"tna_task_events.gseq": "服务端发的全局序号，谁也填不进来",
 	"tna_access_tokens.id": "服务端生成的随机编号；验令牌时还不知道是哪个租户",
 	"tna_devices.id": "服务端生成的随机编号；验设备凭证时还不知道是哪个租户",
-	"memory_corrections.seq": "自增行号", "review_pace.seq": "自增行号", "review_grant_history.seq": "自增行号", "review_outcomes.seq": "自增行号", "review_themes.seq": "自增行号",
+	"memory_corrections.seq": "自增行号", "memory_supersession_log.seq": "自增行号", "review_pace.seq": "自增行号", "review_grant_history.seq": "自增行号", "review_outcomes.seq": "自增行号", "review_themes.seq": "自增行号",
 	"tna_orch_commands.seq": "自增行号", "tna_templates.seq": "自增行号", "tna_orch_steps.seq": "自增行号", "memory_policies.seq": "自增行号",
 };
 

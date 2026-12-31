@@ -43,7 +43,7 @@ export interface Seeded {
 	/** 待审阅、等决定、还没确认、已验收、正在跑、取消了还有事要收拾 */
 	review: string; deciding: string; draft: string; accepted: string; running: string; cancelled: string;
 	request: string; artifact: string; evidence: string; comment: string; step: string; message: string;
-	memory: string; proposed: string; notice: string; manifest: string; recall: string; recallTask: string; proposal: string; templateProposal: string; skill: string;
+	memory: string; proposed: string; notice: string; supersession: string; ask: string; manifest: string; recall: string; recallTask: string; proposal: string; templateProposal: string; skill: string;
 	note: string; token: string; device: string; webhook: string; delivery: string; outside: string; connection: string; run: string;
 }
 export interface Reply { status: number; text: string; body: any }
@@ -236,6 +236,11 @@ export async function twoTenants(): Promise<World> {
 		const proposed = (await ok(me, "POST", "/memories/propose", { namespace, content: `${mark} 发布前跑冒烟`, subject: `${mark} 冒烟` })).memory.id;
 		const notice = id("ntc");
 		ins("memory_notices", { id: notice, recipient: "olivia", kind: "contradiction", memory_id: proposed, other_id: memory, message: `${mark} 两条说法不一样`, at: now });
+		// 两条说法不同：留一对等人定的
+		for (const n of [3, 30]) await ok(me, "POST", "/memories", { layer: "project", namespace, content: `${mark} 接口的超时时间是 ${n} 秒` });
+		const supersession = app.memory.supersessions(ctx).find((s) => s.namespace === namespace)!.id;
+		app.memory.store.supersessions.quiet(tenantId, supersession, `quiet-${machine}`);
+		const claim = app.memory.ask(as("alice", tenantId), { memoryId: memory, kind: "stale", replacementId: memory }).id;
 		await ok(me, "POST", "/routing-policy/activate", { project: projectId, change: { minScore: 0 }, note: `${mark} 策略` });
 		await ok(me, "POST", "/baselines", { project: projectId, format: "csv", content: `id,proposed_at,released_at,size,escaped_defects,hours_dev,hours_pm\n${mark},2023-01-01,2023-01-11,S,0,10,2`, note: mark });
 		await ok(me, "POST", `/projects/${projectId}/templates/bug-fix`, { name: `${mark} 模板`, criteria: [{ text: `${mark} 判据`, check: "human" }], constraints: [], subtasks: [] });
@@ -278,7 +283,7 @@ export async function twoTenants(): Promise<World> {
 		return {
 			project: projectId, repo, review: review.taskId, deciding: ask.taskId, draft: draft.taskId, cancelled: stopped.taskId, accepted: done.taskId, running: sent.task.id,
 			request: app.store.get(ctx, ask.taskId).decisionRequests[0]!.id, artifact: task.artifacts[0]!.id, evidence: task.evidence[0]!.id, comment: commentId, step, message: draft.messageId,
-			memory, proposed, notice, manifest: manifestOf(review.taskId), recall, recallTask: again.taskId, proposal, templateProposal, skill,
+			memory, proposed, notice, supersession, ask: claim, manifest: manifestOf(review.taskId), recall, recallTask: again.taskId, proposal, templateProposal, skill,
 			note, token: token.id, device, webhook: subscription.id, delivery, outside, connection: integrations.connections(ctx).find((c) => c.id.includes(repo))!.id, run,
 		};
 	};

@@ -26,7 +26,29 @@ export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 		sampled: task.state === "in_review" && isSampledNow(core, task),
 	});
 	const steps = stepReview(core, task);
-	return { ...card, ...(task.relations.rivals?.length ? { rivals: compareRivals(core, task) } : {}), ...(steps ? { stepReview: steps } : {}) };
+	const off = deviations(core, ctx, task);
+	return { ...card, ...(off.length ? { deviations: off } : {}), ...(task.relations.rivals?.length ? { rivals: compareRivals(core, task) } : {}), ...(steps ? { stepReview: steps } : {}) };
+}
+
+/** 最近这次运行没照着做的规矩：委派人纠正过或说过期、负责人还没定的，和在任务里剔除了的（技术方案 §5.3.2） */
+export function deviations(core: Core, ctx: Ctx, task: Task): NonNullable<ReviewCard["deviations"]> {
+	const found = new Map<string, NonNullable<ReviewCard["deviations"]>[number]>();
+	for (const t of isParent(task) ? liveChildren(core, task) : [task]) {
+		const id = t.manifests.at(-1);
+		if (id === undefined) continue;
+		// 看卡的人看不见的内容，清单里已经换掉了
+		const { items } = core.memory.manifest(ctx, id);
+		// 能不能看到让位给谁也按人过滤，所以从存的那份认
+		for (const { memoryId, pendingSupersededBy: by, unconfirmed } of core.memory.store.getManifest(t.tenantId, id)!.manifest.items) {
+			if (!by || by.supersession !== undefined || unconfirmed) continue;
+			const lead = core.memory.store.get(core.sys(t.tenantId), by.memoryId);
+			if (lead?.status === "active") continue;
+			const said = (which: string): string => clip(items.find((i) => i.memoryId === which)?.content ?? "", 200);
+			found.set(`${memoryId} ${by.memoryId}`, { memoryId, rule: said(memoryId), instead: said(by.memoryId), by: t.ownership.delegator });
+		}
+		for (const { rule, instead, ...d } of core.memory.departures(ctx, id)) found.set(`${d.memoryId} ${d.how}`, { ...d, rule: clip(rule || d.memoryId, 200), ...(instead ? { instead: clip(instead, 200) } : {}) });
+	}
+	return [...found.values()];
 }
 
 /** 自主授权的单元：任务类型 × 仓库。父任务涉及哪些看子任务，但同一个单元只算一次，记在父任务名下：人只接受了一次 */

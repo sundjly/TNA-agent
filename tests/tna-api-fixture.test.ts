@@ -69,6 +69,11 @@ export function makeApp(db: TnaDb) {
 
 	const app: TnaAppPort = {
 		tasks, store, memory, autonomy, pace, trace: new TraceStore(db), focus: new FocusStore(db), interruptLimit: 10,
+		restoreMemory: (ctx, id) => ({ memory: memory.restore(ctx, id) }),
+		pinMemory: (ctx, id, taskType, on) => ({ memory: on ? memory.pin(ctx, id, taskType) : memory.unpin(ctx, id, taskType) }),
+		answerAsk: (ctx, id, accept) => ({ memory: memory.get(ctx, memory.answer(ctx, id, accept).memoryId), rerun: false }),
+		eraseMyMemories: (ctx) => { const { erased, left } = memory.eraseMine(ctx); return { memories: erased, proposals: 0, themes: 0, left }; },
+		rejectMemory: (ctx, id) => ({ memory: memory.reject(ctx, id), rerun: false }),
 		confirmMemory: (ctx, id) => ({ memory: memory.confirm(ctx, id).entry, rerun: false }),
 		writeMemory: (ctx, input) => ({ memory: memory.write(ctx, input).entry, rerun: false }),
 		async start() {}, async stop() {}, async idle() {},

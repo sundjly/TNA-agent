@@ -867,6 +867,8 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	});
 	route("GET", "/memories/export", () => ({ owner: "lin", entries: [...db.memories.values()].filter((m) => m.proposedBy === "lin"), history: [] }));
 	route("GET", "/memories/notices", () => ({ notices: db.notices }));
+	route("GET", "/memories/asks", () => ({ decide: [], mine: [] }));
+	route("GET", "/memories/supersessions", () => ({ supersessions: [], uncompared: 7, judge: "model" }));
 	route("GET", "/memories/review-queue", () => ({ items: db.memories.has("mem-old") ? [{ entry: db.memories.get("mem-old"), reason: "长期未命中" }] : [] }));
 	route("GET", "/memories/:id/history", ({ params: [id] }) => ({ versions: db.history.get(id) ?? [memory(id)] }));
 	route("POST", "/memories/:id/confirm", ({ params: [id] }) => ({ memory: Object.assign(memory(id), { status: "active", confidence: "high" }) }));
@@ -880,6 +882,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		const m = Object.assign(memory(id), { status: "stale", supersededBy: body.replacementId });
 		return { memory: m, rerun: rerun(id) };
 	});
+	route("POST", "/memories/:id/restore", ({ params: [id] }) => ({ memory: Object.assign(memory(id), { status: "active", supersededBy: undefined }) }));
 	route("DELETE", "/memories/:id", ({ params: [id] }) => {
 		memory(id);
 		db.memories.delete(id);

@@ -39,6 +39,12 @@ const expiry: Schema<number | null | undefined> = (v, p) => (v === undefined || 
 /** 结果里没有记忆正文的写接口：整份记下 */
 const PLAIN_IDEM: Idempotent = { keep: (out) => out, restore: (_, kept) => kept };
 
+/** 限定了项目的令牌只能处理那些项目里的；谁能看哪一条由记忆模块把关 */
+function seenPair(app: TnaAppPort, r: ApiRequest<unknown, unknown>): void {
+	const { winner, loser } = app.memory.supersession(r.ctx, r.params.id!);
+	for (const id of [winner, loser]) r.view.memory(id);
+}
+
 export function learningRoutes(app: TnaAppPort, learning: Learning): Route[] {
 	const { templates, skills, policies, calibration } = learning;
 	const pid = (r: ApiRequest<unknown, unknown>): string => {
@@ -96,6 +102,14 @@ export function learningRoutes(app: TnaAppPort, learning: Learning): Route[] {
 			app.memory.closeNotice(r.ctx, r.params.id!);
 			return { rerun: false };
 		}),
+		route("POST", "/memories/supersessions/:id/resolve", { body: obj({ keep: oneOf(["new", "old", "both"]), scope: opt(str(500)) }) }, (r) => {
+			seenPair(app, r);
+			return learning.resolveSupersession(r.ctx, r.params.id!, r.body.keep, r.body.scope);
+		}),
+		route("POST", "/memories/supersessions/:id/undo", {}, (r) => {
+			seenPair(app, r);
+			return { memory: r.view.memoryView(learning.undoSupersession(r.ctx, r.params.id!).memory) };
+		}),
 		route("POST", "/tasks/:id/comments/:commentId/remember", { body: obj({ content: opt(CONTENT) }) }, (r) => {
 			r.view.task(r.params.id!);
 			const out = learning.rememberComment(r.ctx, r.params.id!, r.params.commentId!, r.body.content);
@@ -126,7 +140,7 @@ export function learningRoutes(app: TnaAppPort, learning: Learning): Route[] {
 		})),
 		route("POST", "/skills/:id/revise", { body: obj({ content: CONTENT }) }, (r) => ({ skill: skills.revise(r.ctx, r.params.id!, r.body.content) })),
 		route("POST", "/skills/:id/evaluate", {}, (r) => ({ evaluation: skills.evaluate(r.ctx, r.params.id!) })),
-		route("POST", "/skills/:id/publish", { body: obj({ acknowledged: opt(bool) }) }, (r) => skills.publish(r.ctx, r.params.id!, r.body.acknowledged ?? false)),
+		route("POST", "/skills/:id/publish", {}, (r) => skills.publish(r.ctx, r.params.id!)),
 		route("POST", "/skills/:id/rollback", { body: obj({ version: opt(int(1, 1_000_000)) }) }, (r) => skills.rollback(r.ctx, r.params.id!, r.body.version)),
 		route("POST", "/skills/:id/retire", {}, (r) => skills.retire(r.ctx, r.params.id!)),
 

@@ -30,6 +30,11 @@ export interface TnaAppPort extends TnaCommands {
 	dismissSession(ctx: Ctx, id: string): { ok: true };
 	/** 不由任务事件引起的收件箱变化（人自己开的会话报上来的） */
 	onInboxNotice(fn: (ctx: Ctx, item?: { id: string }) => void): () => void;
+	rejectMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; rerun: boolean };
+	restoreMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry };
+	pinMemory(ctx: Ctx, memoryId: string, taskType: string, on: boolean): { memory: MemoryEntry; ask?: string };
+	answerAsk(ctx: Ctx, askId: string, accept: boolean): { memory: MemoryEntry; rerun: boolean; recall?: string };
+	eraseMyMemories(ctx: Ctx, confirm: string): { memories: number; proposals: number; themes: number; left: { count: number; ask: string[]; note: string } };
 	confirmMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 	writeMemory(ctx: Ctx, input: MemoryInput): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 }
