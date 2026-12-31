@@ -184,7 +184,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/TNA-agent@v1.0.0-rc.2
+      - uses: sundjly/TNA-agent@v1.0.0-rc.3
 ```
 
 Findings show up on the changed lines and in the job summary. Add `with: { fail: true }` to fail the job when tests were bent.
