@@ -115,6 +115,7 @@ async function gatewayPort(config: ServerConfig, gateway: NonNullable<ServerConf
 }
 
 export async function startTna(config: ServerConfig, log: (line: string) => void = (line) => console.error(line)): Promise<TnaRuntime> {
+	for (const line of config.notices ?? []) log(`[tna] 注意：${line}`);
 	const db = new TnaDb(config.db);
 	const closers: (() => unknown)[] = [() => db.close()];
 	const close = async () => {

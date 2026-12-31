@@ -841,6 +841,20 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.equal(fx.db.tasks.get("t-auto").releasedAt, await page.evaluate(() => new Date("2026-01-02T10:30").getTime()));
 		assert.match(await page.locator("#view").innerText(), /登记 account 已上线：发布单 42 已完成/);
 		assert.equal(await facts.locator("summary", { hasText: "登记上线" }).count(), 0);
+		// 填错了有地方改
+		await facts.locator("summary", { hasText: "改上线时间" }).click();
+		await facts.getByText("只能往后改").waitFor();
+		await facts.getByLabel("怎么知道上线了").fill("日期看错了");
+		await facts.getByLabel("上线时间").fill("2026-01-03T10:30");
+		await facts.getByRole("button", { name: "登记" }).click();
+		await page.locator("#view", { hasText: "登记 account 已上线：日期看错了" }).waitFor();
+		assert.equal(fx.db.tasks.get("t-auto").releasedAt, await page.evaluate(() => new Date("2026-01-03T10:30").getTime()));
+		// 升级前按合并记下的：不说已上线，请人登记
+		delete fx.db.tasks.get("t-auto").releasedHow;
+		await page.reload();
+		await facts.getByText("只知道合并过，合并不等于上线").waitFor();
+		assert.equal(await facts.getByText("已上线").count(), 0);
+		await facts.locator("summary", { hasText: "登记上线" }).waitFor();
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});

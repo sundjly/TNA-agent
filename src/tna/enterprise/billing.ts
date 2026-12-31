@@ -4,7 +4,7 @@
  */
 import type { TnaDb } from "../db.ts";
 import { type RequirementSize, SIZE_POINTS, type Task, type TaskEvent } from "../types.ts";
-import { OBSERVATION_MS, releasedAt } from "../api/metrics/value.ts";
+import { OBSERVATION_MS } from "../api/metrics/value.ts";
 import { toCsv } from "./csv.ts";
 import { monthRange } from "./sizing.ts";
 
@@ -87,7 +87,7 @@ export function computeBill(input: BillInput): Bill {
 		const acceptedAt = t.enteredAt.accepted;
 		if (t.kind !== "requirement" || !t.size || t.state !== "accepted" || acceptedAt === undefined) continue;
 		if (within(acceptedAt)) lines.push(line(t, acceptedAt));
-		const until = (releasedAt(t) ?? acceptedAt) + OBSERVATION_MS;
+		const until = (t.releasedAt ?? acceptedAt) + OBSERVATION_MS;
 		const family = [t];
 		for (const x of family) for (const id of x.relations.children) if (byId.has(id)) family.push(byId.get(id)!);
 		// 一个需求只退一次，按最早那个缺陷所在的月份退

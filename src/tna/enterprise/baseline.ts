@@ -9,6 +9,8 @@ import { parseCsv } from "./csv.ts";
 
 /** 全租户现行基线加起来少于这个数就不算校准（PRD §3.4） */
 export const MIN_SAMPLES = 200;
+/** 一个项目自己的样本少于这个数，它的基线说明不了什么，不给它的倍数 */
+export const MIN_OWN_SAMPLES = 30;
 const MAX_RECORDS = 5_000;
 export const SIZES: readonly RequirementSize[] = ["S", "M", "L"];
 
@@ -45,7 +47,7 @@ export interface Baseline {
 	importedAt: number;
 	note: string;
 	samples: number;
-	/** 全租户的样本数：别的项目各取现行版本，本项目取这一版 */
+	/** 全租户的样本数：别的项目各取现行版本，本项目取这一版；导进几个项目的同一条只算一次 */
 	tenantSamples: number;
 	/** 全租户样本够不够校准；不够就不给倍数 */
 	sufficient: boolean;
@@ -141,7 +143,7 @@ function fromJson(text: string): Raw[] {
 }
 
 /** 任何一行有问题就整份拒绝并列出行号：悄悄丢掉坏行会让基线偏向好看的样本 */
-export function parseBaseline(format: "csv" | "json", text: string): BaselineRecord[] {
+export function parseBaseline(format: "csv" | "json", text: string, now = Date.now()): BaselineRecord[] {
 	const raw = format === "csv" ? fromCsv(text) : fromJson(text);
 	if (raw.length === 0) throw new TnaError("invalid_input", "没有任何需求记录");
 	if (raw.length > MAX_RECORDS) throw new TnaError("invalid_input", `一次最多导入 ${MAX_RECORDS} 条`);
@@ -157,6 +159,7 @@ export function parseBaseline(format: "csv" | "json", text: string): BaselineRec
 		const releasedAt = instant(r.releasedAt);
 		if (proposedAt === undefined || releasedAt === undefined) why.push("时间要写成 2025-01-31 或带时区的 ISO 8601");
 		else if (releasedAt < proposedAt) why.push("上线早于提出");
+		else if (releasedAt > now) why.push("上线时间在未来");
 		const size = SIZES.find((s) => s === r.size);
 		if (!size) why.push("规模只能是 S / M / L");
 		const hours: Record<string, number> = {};
@@ -181,11 +184,14 @@ export function parseBaseline(format: "csv" | "json", text: string): BaselineRec
 
 // ───────────── 存储 ─────────────
 
+const markOf = (r: BaselineRecord): string => JSON.stringify([r.id, r.proposedAt, r.releasedAt]);
 interface Row { project: string; version: number; imported_by: string; imported_at: number; note: string; records: string; locked_by: string | null; locked_at: number | null; rework: string | null }
 
 export class BaselineStore {
 	readonly #db: TnaDb;
 	readonly #audit: AdminAudit;
+	/** 锁定的版本不会再变，认得出每条记录的那一串只算一遍 */
+	readonly #marks = new Map<string, readonly string[]>();
 
 	constructor(db: TnaDb, audit: AdminAudit) {
 		this.#db = db;
@@ -204,7 +210,7 @@ CREATE TRIGGER IF NOT EXISTS tna_baselines_no_delete BEFORE DELETE ON tna_baseli
 
 	#view(tenantId: string, r: Row): Baseline {
 		const records = JSON.parse(r.records) as BaselineRecord[];
-		const tenantSamples = records.length + this.#others(tenantId, r.project);
+		const tenantSamples = new Set([...records.map(markOf), ...this.#others(tenantId, r.project)]).size;
 		const roles: Record<string, number> = {};
 		for (const rec of records) for (const [role, h] of Object.entries(rec.hours)) roles[role] = (roles[role] ?? 0) + h;
 		return {
@@ -214,10 +220,15 @@ CREATE TRIGGER IF NOT EXISTS tna_baselines_no_delete BEFORE DELETE ON tna_baseli
 		};
 	}
 
-	/** 别的项目现行版本的样本数之和 */
-	#others(tenantId: string, project: string): number {
-		const latest = new Map(this.#db.all<{ project: string; n: number }>("SELECT project, json_array_length(records) AS n FROM tna_baselines WHERE tenant_id=? AND project<>? AND locked_at IS NOT NULL ORDER BY locked_at, version", tenantId, project).map((r) => [r.project, r.n]));
-		return [...latest.values()].reduce((a, b) => a + b, 0);
+	/** 别的项目现行版本里的样本 */
+	#others(tenantId: string, project: string): string[] {
+		const latest = new Map(this.#db.all<{ project: string; version: number }>("SELECT project, version FROM tna_baselines WHERE tenant_id=? AND project<>? AND locked_at IS NOT NULL ORDER BY locked_at, version", tenantId, project).map((r) => [r.project, r.version]));
+		return [...latest].flatMap(([other, version]) => {
+			const key = JSON.stringify([tenantId, other, version]);
+			const marks = this.#marks.get(key) ?? this.records(tenantId, other, version).map(markOf);
+			this.#marks.set(key, marks);
+			return marks;
+		});
 	}
 
 	import(ctx: Ctx, project: string, records: BaselineRecord[], note = ""): Baseline {

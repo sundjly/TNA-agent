@@ -296,6 +296,9 @@ export interface PullRequest {
 	mergedBy?: string;
 }
 
+/** 怎么知道上线了：发布命令成功、配置写明合并即上线、具名的人登记 */
+export type ReleasedHow = "command" | "merge" | "manual";
+
 /** 一次发布的审批与执行。confirmations 只认具名的人 */
 export interface Release {
 	repo: string;
@@ -467,8 +470,9 @@ export interface Task {
 	origin?: TaskOrigin;
 	pullRequests?: PullRequest[];
 	releases?: Release[];
-	/** 最近一次上线（或合并）的时间 */
+	/** 最近一次上线的时间。没有 releasedHow 的是旧记录，当时合并也记在这里：读的时候用 liveAt */
 	releasedAt?: number;
+	releasedHow?: ReleasedHow;
 	attentionMs: number;
 	escapedDefects: number;
 	/** 本次运行开始后又重新提交过的上游任务标题：当前结果基于它们的旧版 */
@@ -565,7 +569,7 @@ export type TaskEventBody =
 	| { type: "release.confirmed"; repo: string; attempt: number; commit: string }
 	| { type: "release.finished"; repo: string; outcome: "released" | "failed" | "unknown" | "abandoned"; detail?: string; log?: string }
 	/** 已上线：交付周期从这里算到头。note 只有手工登记的才有，写怎么知道上线了 */
-	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string; note?: string }
+	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string; how?: ReleasedHow; note?: string }
 	| { type: "attention.recorded"; actor: string; surface: "contract" | "decision" | "review" | "other"; ms: number }
 	| { type: "defect.escaped"; description: string; reportedBy: string }
 	| { type: "dependency.resubmitted"; taskId: string; title: string };

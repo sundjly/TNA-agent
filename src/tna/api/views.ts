@@ -1,3 +1,4 @@
+import { liveAt } from "../task/machine.ts";
 import { TnaError } from "../db.ts";
 import { hasAuthority } from "../memory/gate.ts";
 import { publicReason } from "../review/autonomy.ts";
@@ -91,7 +92,7 @@ export class View {
 			...(t.risk ? { risk: t.risk.level } : {}), ...(t.relations.parent === undefined ? {} : { parent: t.relations.parent }),
 			children: t.relations.children.filter((id) => this.canRead(id)).length, blocking: this.blocking(t.id),
 			...(t.contract ? { autonomy: t.contract.autonomy } : {}), costUsd: t.usage.costUsd, delegator: t.ownership.delegator, executor: t.ownership.executor,
-			...(t.pullRequests ? { pullRequests: t.pullRequests } : {}), ...(t.releasedAt === undefined ? {} : { releasedAt: t.releasedAt }),
+			...(t.pullRequests ? { pullRequests: t.pullRequests } : {}), ...(liveAt(t) === undefined ? {} : { releasedAt: liveAt(t)! }),
 		};
 	}
 

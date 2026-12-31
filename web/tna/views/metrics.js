@@ -87,7 +87,7 @@ const SOURCES = labels({ calendar: "日历", self: "自己估的" });
 /** 会议、线下沟通、盯守：界面记不到，由人登记，计入分母 */
 function outsideSection(ctx, project, items) {
 	const name = tr`系统外时间`;
-	const about = h("p", { className: "hint" }, tr`会议、线下沟通和盯守花的时间，界面记不到。登记之后计入注意力；一条都没有的团队不给倍数。`);
+	const about = h("p", { className: "hint" }, tr`会议、线下沟通和盯守花的时间，界面记不到。登记之后计入注意力；没登记齐的团队不给倍数。`);
 	if (!project) return section(name, about, h("p", { className: "hint" }, tr`先在上面选一个项目。`));
 	const key = `outside:${project}`;
 	const busyKey = `${key}:busy`;
@@ -117,7 +117,7 @@ function outsideSection(ctx, project, items) {
 			field(tr`登记给`, select(ctx, `${key}:kind`, [["period", tr`一段两周的时间`], ["task", tr`一个需求`]], { initial: "period" })),
 			byTask ? field(tr`任务编号`, input(ctx, `${key}:task`)) : field(tr`第一天`, input(ctx, `${key}:from`, { type: "date" }), tr`从这天起的两周，过完才能登记`),
 			field(tr`角色`, input(ctx, `${key}:role`, { maxLength: 40, placeholder: tr`例如：产品、开发、测试` })),
-			field(tr`小时数`, input(ctx, `${key}:hours`, { type: "number", min: "0", step: "any", inputMode: "decimal" })),
+			field(tr`小时数`, input(ctx, `${key}:hours`, { type: "number", min: "0.1", step: "any", inputMode: "decimal" })),
 			field(tr`来源`, select(ctx, `${key}:source`, Object.entries(SOURCES), { initial: "calendar" })),
 			button(ctx, tr`登记`, send, { kind: "primary", busyKey, key: `${key}:send` }))),
 		items.length > 0 && h("ul", { className: "plain rows" }, items.map((o) => h("li", { data: { id: o.id } },

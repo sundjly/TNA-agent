@@ -23,10 +23,10 @@ function event(taskId: string, at: number, body: TaskEventBody, kind: "human" | 
 describe("指标（手算对照）", () => {
 	const tasks = [
 		// 已验收需求 M=3 点，带一个子任务
-		task("R1", { kind: "requirement", size: "M", submissions: 1, enteredAt: { accepted: 10_000 }, releasedAt: 10_000, relations: { children: ["C1"], dependsOn: [], related: [] }, risk: { level: "R2" } as Task["risk"], usage: { costUsd: 1 } as Task["usage"] }),
+		task("R1", { kind: "requirement", size: "M", submissions: 1, enteredAt: { accepted: 10_000 }, releasedAt: 10_000, releasedHow: "command", relations: { children: ["C1"], dependsOn: [], related: [] }, risk: { level: "R2" } as Task["risk"], usage: { costUsd: 1 } as Task["usage"] }),
 		task("C1", { relations: { parent: "R1", children: [], dependsOn: [], related: [] }, submissions: 2, usage: { costUsd: 2 } as Task["usage"], enteredAt: { accepted: 10_000 }, acceptedBy: { actor: { kind: "policy", id: "g" }, policyId: "g", confirmations: [] }, risk: { level: "R1" } as Task["risk"] }),
 		// L=8 点但子任务逃逸了缺陷：不计入 VOAH
-		task("R2", { kind: "requirement", size: "L", submissions: 1, enteredAt: { accepted: 30_000 }, releasedAt: 30_000, escapedDefects: 1 }),
+		task("R2", { kind: "requirement", size: "L", submissions: 1, enteredAt: { accepted: 30_000 }, releasedAt: 30_000, releasedHow: "command", escapedDefects: 1 }),
 		task("W1", { state: "running", enteredAt: {} }),
 		task("W2", { state: "waiting", enteredAt: {} }),
 		task("W3", { state: "verifying", enteredAt: {}, ownership: { delegator: "b" } as Task["ownership"] }),
@@ -98,6 +98,16 @@ describe("指标（手算对照）", () => {
 		assert.deepEqual(triple(by.cost_per_outcome_usd!), [3, 2, 1.5]);
 		assert.deepEqual(triple(by.verifier_detection_rate!), [9, 10, 0.9]);
 		assert.match(by.cycle_ms!.note!, /代理值/);
+	});
+
+	test("活跃任务：还没开工、只是在等依赖的不算；开过工再等依赖的、等人等预算的照算", () => {
+		const waiting = (id: string, kind: "human" | "dependency" | "budget", enteredAt: Task["enteredAt"] = {}) =>
+			task(id, { state: "waiting", enteredAt, waitingOn: { kind, reason: "x" }, ownership: { delegator: "c" } as Task["ownership"] });
+		const count = (...more: Task[]) => triple(run({ tasks: [...tasks, ...more] }).by.active_tasks!).slice(0, 2);
+		// 只有排队任务的委派人也不进分母
+		assert.deepEqual(count(waiting("Q1", "dependency", { ready: 1, waiting: 2 }), waiting("Q2", "dependency")), [3, 2]);
+		assert.deepEqual(count(waiting("Q3", "dependency", { running: 1, waiting: 2 })), [4, 3]);
+		assert.deepEqual(count(waiting("Q4", "human"), waiting("Q5", "budget")), [5, 3]);
 	});
 
 	test("一次通过率：被拒的、送审后取消的、退回还没改完的都在分母里；没送过审的不在", () => {

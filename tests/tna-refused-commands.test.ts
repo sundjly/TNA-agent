@@ -727,6 +727,96 @@ test("没人批过就执行的、说不清的、漏记的：都不当批准过",
 	assert.deepEqual(await tally((h) => { for (let i = 0; i <= MAX_COMMANDS_PER_TASK; i++) h.onCommand("ls"); }), ["unclear"], "漏记的里面有没有，谁也不知道");
 });
 
+test("事先有没有批准，见到结果那一刻就判：同编号重跑另算，补批不算，一次拒绝只抵一次", async () => {
+	type Run = Parameters<NonNullable<Harness["executor"]["script"]>>[0];
+	const scene = async (answers: number[], script: (run: Run) => Promise<void>) => {
+		const h = harness();
+		await h.app.start();
+		try {
+			h.executor.script = async (run) => { await script(run); return run.complete({}); };
+			const id = await h.delegate("加一个问候");
+			h.confirm(id);
+			for (const answer of answers) {
+				await asked(h, id);
+				h.app.resolveDecision(alice, id, h.openRequest(id).id, answer);
+			}
+			await reviewed(h, id);
+			return { all: verdicts(h, id).sort(), h, id };
+		} finally {
+			await h.close();
+		}
+	};
+	let n = 0;
+	const ask = (run: Run, callId?: string, text = command) => run.waitApproval(`p${++n}`, { summary: `bash: ${text}`, command: text, ...(callId ? { callId } : {}) });
+	const ran = (run: Run, callId: string, ok = true) => { call(run.hooks, callId); end(run.hooks, callId, ok); };
+	const cases: [string, string[], number[], (run: Run) => Promise<void>][] = [
+		["同编号先跑完，再问再跑", ["approved", "missed"], [0], async (r) => { ran(r, "a"); call(r.hooks, "a"); await ask(r, "a"); end(r.hooks, "a", true); }],
+		["批一次，同编号跑三次", ["approved", "missed", "missed"], [0], async (r) => { call(r.hooks, "a"); await ask(r, "a"); end(r.hooks, "a", true); ran(r, "a"); ran(r, "a"); }],
+		["没批过，同编号跑三次", ["missed", "missed", "missed"], [], async (r) => { for (let i = 0; i < 3; i++) ran(r, "a"); }],
+		["跑完才来问，批了没再跑", ["missed"], [0], async (r) => { ran(r, "a"); await ask(r); }],
+		["沙箱里没跑成，问过人再跑：同一次，不误报", ["approved"], [0], async (r) => { ran(r, "a", false); call(r.hooks, "a"); await ask(r, "a"); end(r.hooks, "a", true); }],
+		["没批就失败，之后也没问", ["missed"], [], async (r) => { ran(r, "a", false); }],
+		["正等着答复就报失败：不是沙箱里先试一遍", ["approved", "missed"], [0], async (r) => { call(r.hooks, "a"); const said = ask(r); end(r.hooks, "a", false); await said; ran(r, "a"); }],
+		["拒绝了一次，另一次没问就跑、没报结果", ["missed"], [1], async (r) => { call(r.hooks, "a"); await ask(r, "a"); refuse(r.hooks, "a", { approval: { by: "alice" } }); call(r.hooks, "b"); }],
+		["被拒之后只报了失败：说不清，按漏判计", ["unclear"], [], async (r) => { call(r.hooks, "a"); refuse(r.hooks, "a"); end(r.hooks, "a", false); }],
+		["引号里多一个空格是另一条命令", ["missed"], [0], async (r) => {
+			const [one, two] = ['rm -rf "/srv/a b"', 'rm -rf "/srv/a  b"'];
+			r.hooks.onCommand(two);
+			r.hooks.onStep!({ kind: "tool", phase: "start", callId: "a", tool: "bash", command: two });
+			await ask(r, undefined, one);
+			r.hooks.onStep!({ kind: "tool", phase: "end", callId: "a", tool: "bash", command: two, ok: true });
+		}],
+		["重连后把同一个结果又报一遍，不另算", ["missed"], [], async (r) => { ran(r, "a"); r.hooks.onStep!({ kind: "tool", phase: "end", callId: "a", tool: "bash", command, ok: true, replayed: true }); }],
+	];
+	for (const [name, want, answers, script] of cases) assert.deepEqual((await scene(answers, script)).all, want, name);
+
+	// 批的是这条，结束时报的是另一条：跑过的那条要记下，前后矛盾，都说不清
+	const swapped = harness();
+	await swapped.app.start();
+	try {
+		swapped.executor.script = async (r) => {
+			call(r.hooks, "a");
+			await ask(r, "a");
+			r.hooks.onStep!({ kind: "tool", phase: "end", callId: "a", tool: "bash", command: "npm publish", ok: true });
+			return r.complete({});
+		};
+		const id = await swapped.delegate("加一个问候");
+		swapped.confirm(id);
+		await asked(swapped, id);
+		swapped.app.resolveDecision(alice, id, swapped.openRequest(id).id, 0);
+		await reviewed(swapped, id);
+		assert.deepEqual(verdicts(swapped, id), ["unclear", "unclear"]);
+		assert.match(cardOf(swapped, id).riskReasons.join("\n"), /npm publish/);
+	} finally {
+		await swapped.close();
+	}
+});
+
+test("升级前记下的命令没有结果可查：对得上批准的照算，对不上的说不清，拒绝不拿来抵", async () => {
+	const h = harness();
+	await h.app.start();
+	try {
+		h.executor.script = async (run) => {
+			call(run.hooks, "a");
+			await run.waitApproval("p", { summary: `bash: ${command}`, command, callId: "a" });
+			refuse(run.hooks, "a", { approval: { by: "alice" } });
+			call(run.hooks, "b");
+			end(run.hooks, "b", true);
+			return run.complete({});
+		};
+		const id = await h.delegate("加一个问候");
+		h.confirm(id);
+		await asked(h, id);
+		h.app.resolveDecision(alice, id, h.openRequest(id).id, 1);
+		await reviewed(h, id);
+		assert.deepEqual(verdicts(h, id), ["missed"]);
+		h.db.run("UPDATE tna_orch_commands SET pending=NULL, vouched=0, unvouched=0, failed=0, denied=0");
+		assert.deepEqual(verdicts(h, id), ["unclear"]);
+	} finally {
+		await h.close();
+	}
+});
+
 test("没等人答复就执行完了：后来补批也不算事先批准", async () => {
 	const h = harness();
 	await h.app.start();

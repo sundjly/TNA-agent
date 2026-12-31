@@ -719,8 +719,8 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		Object.assign(r, { status: outcome, detail });
 		emit(id, { type: "release.finished", repo: r.repo, outcome, detail });
 		if (outcome === "released") {
-			get(id).releasedAt = Date.now();
-			emit(id, { type: "release.recorded", repo: r.repo, at: Date.now(), ref: r.commit, by: "lin" });
+			Object.assign(get(id), { releasedAt: Date.now(), releasedHow: "command" });
+			emit(id, { type: "release.recorded", repo: r.repo, at: Date.now(), ref: r.commit, by: "lin", how: "command" });
 		}
 		return { task: get(id) };
 	};
@@ -742,8 +742,8 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	route("POST", "/tasks/:id/release/abandon", ({ params: [id], body }) => finish(id, releaseOf(id, body, "ready", "blocked", "failed"), "abandoned", text(body.reason, "原因")));
 	route("POST", "/tasks/:id/release/record", ({ params: [id], body, actor }) => {
 		const at = body.at === undefined ? Date.now() : Date.parse(body.at);
-		get(id).releasedAt = at;
-		emit(id, { type: "release.recorded", repo: "account", at, ref: "manual", by: actor, note: text(body.note, "说明") }, actor);
+		Object.assign(get(id), { releasedAt: at, releasedHow: "manual" });
+		emit(id, { type: "release.recorded", repo: "account", at, ref: "manual", by: actor, how: "manual", note: text(body.note, "说明") }, actor);
 		return { task: get(id) };
 	});
 	route("GET", "/integrations", () => ({ connections: db.connections }));

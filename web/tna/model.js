@@ -41,6 +41,13 @@ export function formatDuration(ms) {
 	return tr`${Math.floor(min / 1440)} 天`;
 }
 const two = (n) => String(n).padStart(2, "0");
+/** 见到上线的时间；和服务端 task/machine.ts 的 liveAt 一致：旧记录里只按合并记下的不算 */
+export function liveAt({ releasedAt, releasedHow, releases = [], scope }) {
+	if (!releasedAt || releasedHow) return releasedAt;
+	const repos = (scope?.resources ?? []).filter((r) => r.kind === "repo");
+	return repos.length > 0 && repos.every((r) => releases.some((x) => x.repo === r.id && x.status === "released")) ? releasedAt : undefined;
+}
+
 export function formatTime(ts) {
 	const d = new Date(ts);
 	if (Number.isNaN(d.getTime())) return tr`时间未知`;

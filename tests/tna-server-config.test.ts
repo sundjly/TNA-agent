@@ -152,6 +152,9 @@ describe("TNA 服务端配置", () => {
 		// 合并即上线要写明；写明的仓库不套用项目共用的发布命令
 		const merging = load((c) => { full(c); project(c).repos[0].github.mergeIsRelease = true; }, env).integrations.repos[0]!;
 		assert.deepEqual([merging.github!.mergeIsRelease, merging.release], [true, undefined]);
+		const notices = (change: (c: any) => void) => load((c) => { full(c); change(c); }, env).notices;
+		assert.match(notices((c) => { project(c).repos[0].github.mergeIsRelease = true; })!.join(), /web-shop 写明了 mergeIsRelease.*发布命令不会用在它上面/);
+		assert.equal(notices(() => {}), undefined);
 		assert.deepEqual([config.webhooks.gh!.kind, config.webhooks.plain!.kind], ["github", undefined]);
 
 		const at = "tenants[0].projects[0]";

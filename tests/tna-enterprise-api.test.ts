@@ -280,7 +280,7 @@ describe("基线、规模复核、账单、打断设置的接口", () => {
 		assert.equal((await h.call("alice", "POST", "/baselines", { project: "alpha", format: "csv", content: many })).body.baseline.sufficient, true);
 		// 凑够 5 个有查看记录的需求，才给 VOAH 和倍数
 		const old = Array.from({ length: 5 }, (_, i) => requirement(`老需求 ${i}`));
-		for (const id of old) h.app.store.append(HUMAN("alice"), id, [{ type: "attention.recorded", actor: "alice", surface: "review", ms: 3_600_000 }, { type: "release.recorded", repo: "web", at: clock.at, ref: "manual", by: "alice", note: "发布单" }]);
+		for (const id of old) h.app.store.append(HUMAN("alice"), id, [{ type: "attention.recorded", actor: "alice", surface: "review", ms: 3_600_000 }, { type: "release.recorded", repo: "web", at: clock.at, ref: "manual", by: "alice", how: "manual", note: "发布单" }]);
 		clock.at += 15 * DAY;
 		const row = async () => (await h.call("alice", "GET", "/metrics?project=alpha")).body.groups.voah.find((g: { size: string | null }) => g.size === null);
 		assert.deepEqual([(await row()).value, (await row()).baseline], [null, null]);
@@ -298,15 +298,18 @@ describe("基线、规模复核、账单、打断设置的接口", () => {
 		const added = await add("alice", { taskId: old[0] });
 		assert.deepEqual([added.status, added.body.item.by, added.body.item.hours], [200, "alice", 5]);
 		assert.equal((await add("alice", { taskId: old[0] })).status, 409);
-		// 15 点 ÷（5 + 5 小时）= 1.5，基线 0.1
-		assert.deepEqual([Math.round((await row()).multiple), (await row()).denominator, (await row()).baseline.version], [15, 10, 2]);
+		for (const hours of [0, 0.01]) assert.equal((await add("alice", { taskId: old[1], hours })).status, 400, "0 小时等于没登记");
+		assert.deepEqual([(await row()).multiple, (await row()).pending], [null, "系统外时间只登记了 1/5 个需求"]);
+		for (const id of old.slice(1)) assert.equal((await add("alice", { taskId: id, hours: 1.25 })).status, 200);
+		// 15 点 ÷（线上 5 + 登记的 5 + 4×1.25 小时）= 1，基线 0.1
+		assert.deepEqual([Math.round((await row()).multiple), (await row()).denominator, (await row()).baseline.version], [10, 15, 2]);
 		const seen = (await h.call("bob", "GET", "/outside-time?project=alpha")).body.items;
-		assert.deepEqual(seen.map((o: { voidable: boolean }) => o.voidable), [false]);
+		assert.deepEqual(seen.map((o: { voidable: boolean }) => o.voidable), Array(5).fill(false));
 		const path = `/outside-time/${added.body.item.id}/void`;
 		assert.equal((await h.call("bob", "POST", path, { reason: "x" })).status, 403);
 		assert.equal((await h.call("carol", "GET", "/outside-time?project=alpha")).status, (await h.call("carol", "GET", "/projects")).body.projects.some((p: { id: string }) => p.id === "alpha") ? 200 : 404);
 		assert.equal((await h.call("alice", "POST", path, { reason: "单位填错" })).status, 200);
-		assert.deepEqual([(await row()).multiple, (await row()).pending], [null, "线上时间不含会议"], "作废了就不算登记过");
+		assert.deepEqual([(await row()).multiple, (await row()).pending], [null, "系统外时间只登记了 4/5 个需求"], "作废了就不算登记过");
 		const listed = (await h.call("alice", "GET", "/baselines")).body.projects;
 		assert.deepEqual([listed.length, listed[0].current, listed[0].versions[0].lockedBy], [1, 2, "root"]);
 	});

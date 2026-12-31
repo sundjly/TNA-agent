@@ -227,7 +227,7 @@ export async function twoTenants(): Promise<World> {
 		const notice = id("ntc");
 		ins("memory_notices", { id: notice, recipient: "olivia", kind: "contradiction", memory_id: proposed, other_id: memory, message: `${mark} 两条说法不一样`, at: now });
 		await ok(me, "POST", "/routing-policy/activate", { project: projectId, change: { minScore: 0 }, note: `${mark} 策略` });
-		await ok(me, "POST", "/baselines", { project: projectId, format: "csv", content: `id,proposed_at,released_at,size,escaped_defects,hours_dev,hours_pm\n${mark},2025-01-01,2025-01-11,S,0,10,2`, note: mark });
+		await ok(me, "POST", "/baselines", { project: projectId, format: "csv", content: `id,proposed_at,released_at,size,escaped_defects,hours_dev,hours_pm\n${mark},2023-01-01,2023-01-11,S,0,10,2`, note: mark });
 		await ok(me, "POST", `/projects/${projectId}/templates/bug-fix`, { name: `${mark} 模板`, criteria: [{ text: `${mark} 判据`, check: "human" }], constraints: [], subtasks: [] });
 		const { token } = await ok(me, "POST", "/tokens", { kind: "personal", name: `${mark} 令牌`, scopes: ["read"], days: 30 });
 		const { subscription } = await ok(me, "POST", "/admin/webhooks", { url: `https://hooks.example.com/${mark}`, events: ["task.created"] });

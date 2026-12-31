@@ -8,6 +8,7 @@ import { type FocusStore, focusState, localDay } from "../review/focus.ts";
 import { buildInbox, type InboxDraft, type InboxInput, pointsAtStake } from "../review/inbox.ts";
 import { minAttentionMs, type PaceMonitor } from "../review/pace.ts";
 import { personalText } from "../review/themes.ts";
+import { liveAt } from "../task/machine.ts";
 import type { TaskService } from "../task/service.ts";
 import type { TaskStore } from "../task/store.ts";
 import type { TraceStore } from "../trace/store.ts";
@@ -965,11 +966,28 @@ export class TnaApp implements TnaCommands {
 			if (actor.via !== undefined || actor.onBehalfOf !== undefined || (task.ownership.delegator !== actor.id && !owner)) throw new TnaError("forbidden", "只有委派人或项目负责人本人可以登记上线");
 			const at = input.at ?? core.now();
 			if (!Number.isSafeInteger(at) || at > core.now()) throw new TnaError("invalid_input", "上线时间不能晚于现在");
-			if (task.releases?.some((r) => r.status !== "abandoned")) throw new TnaError("conflict", "这个任务有发布审批在走，请在发布那里处理");
+			if (task.releases?.some((r) => r.status !== "abandoned" && (r.status !== "released" || liveAt(task) !== undefined))) throw new TnaError("conflict", "这个任务有发布审批在走，请在发布那里处理");
+			if (at < this.#landedAt(plain.tenantId, task)) throw new TnaError("invalid_input", "上线时间不能早于最后一次合并或交付");
 			const note = text(input.note, "说明");
 			const repos = task.scope?.resources.filter((r) => r.kind === "repo").map((r) => r.id) ?? [];
-			return core.store.append(plain, taskId, [{ type: "release.recorded", repo: repos.join("、") || task.project, at, ref: "manual", by: actor.id, note }]);
+			return core.store.append(plain, taskId, [{ type: "release.recorded", repo: repos.join("、") || task.project, at, ref: "manual", by: actor.id, how: "manual", note }]);
 		});
+	}
+
+	/** 代码全部到位的时间；还有 PR 没合并、交付没推完就不能说上线了。人放弃了交付的仓库，由登记的人自己负责 */
+	#landedAt(tenantId: string, root: Task): number {
+		const core = this.#core;
+		let at = 0;
+		for (const t of [root, ...root.relations.children.map((id) => core.store.get(core.sys(tenantId), id))]) {
+			if (t.state !== "accepted") continue;
+			const open = t.pullRequests?.find((p) => p.state !== "merged");
+			if (open) throw new TnaError("conflict", `PR #${open.number}（${open.repo}）还没有合并，不能登记上线`);
+			const stuck = core.settings.db.get<{ repo: string }>("SELECT repo FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND status NOT IN ('done','abandoned')", tenantId, t.id);
+			if (stuck) throw new TnaError("conflict", `${stuck.repo} 的交付还没有完成，不能登记上线`);
+			at = Math.max(at, ...t.delivery.map((d) => d.at), ...(t.pullRequests ?? []).map((p) => p.mergedAt ?? 0));
+		}
+		// 合并时间来自 GitHub 的时钟，可能比这边快
+		return Math.min(at, core.now());
 	}
 
 	recordAttention(ctx: Ctx, taskId: string, surface: "contract" | "decision" | "review" | "other", ms: number): void {

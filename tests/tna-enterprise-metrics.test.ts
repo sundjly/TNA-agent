@@ -19,7 +19,7 @@ function task(id: string, patch: Partial<Task> & { releasedAt?: number } = {}): 
 	return {
 		tenantId: "t", id, kind: "requirement", size: "M", taskType: "x", project: "p", title: id, intent: { goal: id, utteranceRefs: [] }, state: "accepted",
 		relations: { children: [], dependsOn: [], related: [] }, ownership: { delegator: "a", reviewers: [], executor: "agent:m", watchers: [] },
-		usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: 0 }, submissions: 1, escapedDefects: 0, createdAt: 0, enteredAt: { accepted: DAY }, ...patch,
+		usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: 0 }, submissions: 1, escapedDefects: 0, createdAt: 0, enteredAt: { accepted: DAY }, ...(patch.releasedAt === undefined ? {} : { releasedHow: "command" }), ...patch,
 	} as Task;
 }
 let gseq = 0;
@@ -53,6 +53,7 @@ describe("基线校准", () => {
 		bad("A,2025-01-01,2025-01-02,S,0,-1,0", /工时必须是非负数/);
 		bad("A,2025-01-01,2025-01-02,S,0,0,0", /工时合计为 0/);
 		bad("A,2025-01-01,2025-01-02,S,1.5,1,0", /非负整数/);
+		assert.throws(() => parseBaseline("csv", `${HEAD}\nA,2025-01-01,2025-01-03,S,0,1,0`, Date.parse("2025-01-02")), /上线时间在未来/);
 		assert.throws(() => parseBaseline("csv", "id,size\nA,S"), /缺少列：proposed_at/);
 		assert.throws(() => parseBaseline("csv", `${HEAD}\n"A,2025`), /引号/);
 		assert.throws(() => parseBaseline("json", "{}"), /数组/);
@@ -80,18 +81,25 @@ describe("基线校准", () => {
 	test("样本数按租户合计：各项目取现行版本；够 200 才算校准；锁定时记下上下文返工的起点", () => {
 		const db = new TnaDb(":memory:");
 		const store = new BaselineStore(db, new AdminAudit(db));
-		const make = (n: number) => Array.from({ length: n }, (_, i): BaselineRecord => ({ id: String(i), size: "S", proposedAt: 1, releasedAt: 2, hours: { dev: 1 }, escapedDefects: 0 }));
+		const make = (n: number, mark = "a") => Array.from({ length: n }, (_, i): BaselineRecord => ({ id: `${mark}${i}`, size: "S", proposedAt: 1, releasedAt: 2, hours: { dev: 1 }, escapedDefects: 0 }));
 		store.import(ALICE, "a", make(120));
 		assert.deepEqual([store.lock(ALICE, "a", 1, { context: 3, attributed: 5 }).rework, store.current("t", "a")!.sufficient], [{ context: 3, attributed: 5 }, false]);
-		store.import(ALICE, "b", make(80));
+		store.import(ALICE, "b", make(80, "b"));
 		// 只是导入、没锁定的不算
 		assert.deepEqual([store.current("t", "a")!.tenantSamples, store.current("t", "a")!.sufficient], [120, false]);
 		store.lock(ALICE, "b", 1);
 		assert.deepEqual(["a", "b"].map((p) => [store.current("t", p)!.tenantSamples, store.current("t", p)!.sufficient]), [[200, true], [200, true]]);
 		// 换成一份更小的现行版本，合计跟着变
-		store.import(ALICE, "b", make(10));
+		store.import(ALICE, "b", make(10, "b"));
 		store.lock(ALICE, "b", 2);
 		assert.deepEqual([store.current("t", "a")!.tenantSamples, store.current("t", "a")!.sufficient], [130, false]);
+		// 同一份记录又导进一个项目：还是那 120 条；编号相同、时间不同的是另一条
+		store.import(ALICE, "copy", make(120));
+		store.lock(ALICE, "copy", 1);
+		assert.deepEqual([store.current("t", "a")!.tenantSamples, store.current("t", "copy")!.tenantSamples], [130, 130]);
+		store.import(ALICE, "b", make(80, "a").map((r) => ({ ...r, releasedAt: 3 })));
+		store.lock(ALICE, "b", 3);
+		assert.equal(store.current("t", "a")!.tenantSamples, 200);
 		store.import({ ...ALICE, tenantId: "u" }, "a", make(1));
 		assert.equal(store.list("u", "a")[0]!.tenantSamples, 1);
 		db.close();
@@ -125,7 +133,7 @@ describe("14 天观察期与按组报告", () => {
 		attention("old", DAY, HOUR), attention("fresh", DAY, 5 * HOUR), attention("broken", DAY, HOUR), attention("chore", DAY, HOUR), attention("other", DAY, HOUR),
 		event("broken", 6 * DAY, defect, "human"), event("late", 20 * DAY, defect, "human"),
 	];
-	/** 按需求登记的一条系统外时间；0 小时也是登记过 */
+	/** 按需求登记的一条系统外时间；接口不收 0 小时，这里用 0 只为分母好算 */
 	const told = (taskId: string, hours = 0, project = "p"): OutsideTime => ({ id: `ot_${taskId}`, project, taskId, role: "pm", hours, source: "calendar", note: "", by: "a", at: DAY });
 	const compute = (extra: Partial<Parameters<typeof computeMetrics>[0]> = {}) => computeMetrics({ tasks, events, manifests: [], now, baselines: new Map([["p", baseline]]), outside: [told("old")], minMeasured: 1, ...extra });
 	const out = compute();
@@ -147,6 +155,53 @@ describe("14 天观察期与按组报告", () => {
 		assert.deepEqual([triple(none.voah!), triple(none.accepted_unreleased!), triple(none.cycle_ms!)], [[0, 2, 0], [6, 2, 6], [0, 0, null]]);
 		const one = (releasedAt: number) => triple(byId(compute({ tasks: [task("a", { releasedAt }), plain[1]!], events: seen, minMeasured: 0 }).items).voah!);
 		assert.deepEqual([one(20 * DAY), one(30 * DAY)], [[3, 2, 1.5], [0, 1, 0]]);
+	});
+
+	test("倒填上线时间跳不过观察期：14 天从登记那一刻算起，期内登记的缺陷照样算", () => {
+		const told = (at: number) => event("a", at, { type: "release.recorded", repo: "r", at: 10 * DAY, ref: "manual", by: "a", how: "manual", note: "早就上线了" }, "human");
+		const state = (recorded: number, more: TaskEvent[] = []) => {
+			const { items } = compute({ tasks: [task("a", { releasedAt: 10 * DAY, releasedHow: "manual", ...(more.length ? { escapedDefects: 1 } : {}) })], events: [attention("a", DAY, HOUR), told(recorded), ...more], minMeasured: 0 });
+			return [byId(items).voah!.numerator, byId(items).observing_share!.numerator];
+		};
+		assert.deepEqual([state(39 * DAY), state(26 * DAY + 1), state(26 * DAY)], [[0, 1], [0, 1], [3, 0]]);
+		assert.deepEqual(state(25 * DAY, [event("a", 30 * DAY, defect, "human")]), [0, 0]);
+	});
+
+	test("升级前按合并记下的上线不进分子，单列几个；发布账本里都发布成功的照旧算", () => {
+		const scope = { resources: ["x", "y"].map((id) => ({ kind: "repo", id })) } as unknown as Task["scope"];
+		const old = (releases?: string[]) => {
+			const { items } = compute({ tasks: [task("a", { releasedAt: 10 * DAY, releasedHow: undefined, scope, ...(releases ? { releases: releases.map((repo) => ({ repo, status: "released" })) as Task["releases"] } : {}) }), task("b")], events: [attention("a", DAY, HOUR)], minMeasured: 0 });
+			return [byId(items).voah!.numerator, /其中 (\d+) 个是升级前按合并记下的/.exec(byId(items).accepted_unreleased!.note!)![1]];
+		};
+		assert.deepEqual([old(), old(["x"]), old(["x", "y"])], [[0, "1"], [0, "1"], [3, "0"]]);
+	});
+
+	test("按时段看：进了分子的需求，整棵树的全部时间都算；其余任务只算时段内的", () => {
+		const list = [task("a", { createdAt: 2 * DAY, releasedAt: 20 * DAY, relations: { children: ["kid"], dependsOn: [], related: [] } }), task("kid", { kind: "task", relations: { parent: "a", children: [], dependsOn: [], related: [] } }), task("chore", { kind: "task" })];
+		const events = [attention("a", 3 * DAY, 8 * HOUR), attention("kid", 4 * DAY, 2 * HOUR), attention("a", 20 * DAY, HOUR), attention("chore", 3 * DAY, 50 * HOUR), attention("chore", 20 * DAY, HOUR)];
+		const range = { tasks: list, events, from: 16 * DAY, to: 40 * DAY };
+		// 8 + 2 + 1 + chore 时段内的 1，加上时段之外登记的 20
+		const o = compute({ ...range, outside: [told("kid", 20), told("chore", 9)] });
+		assert.deepEqual([triple(byId(o.items).voah!), rowOf(o, "voah", "p", null).denominator, rowOf(o, "voah", "p", null).pending], [[3, 32, 3 / 32], 32, undefined]);
+		// 按两周登记的往前放宽到需求进入系统那天：第 2 天起的 12 天，加上之后整段 14 天
+		const span = (from: number): OutsideTime => ({ id: `p${from}`, project: "p", from: from * DAY, to: (from + 14) * DAY, role: "pm", hours: 14, source: "self", note: "", by: "a", at: 40 * DAY });
+		assert.equal(rowOf(compute({ ...range, outside: [span(0), span(14)] }), "voah", "p", null).denominator, 12 + 26);
+	});
+
+	test("系统外时间登记齐了才给倍数：每个计入的需求都登过，或按时段的盖满整段；差几个说出来", () => {
+		const list = ["a", "b"].map((id) => task(id, { createdAt: 2 * DAY, releasedAt: 10 * DAY }));
+		const seen = ["a", "b"].map((id) => attention(id, 3 * DAY, HOUR));
+		const pending = (outside: OutsideTime[], extra = {}) => { const r = rowOf(compute({ tasks: list, events: seen, outside, ...extra }), "voah", "p", null); return r.multiple === null ? r.pending : "给"; };
+		const span = (from: number): OutsideTime => ({ id: `p${from}`, project: "p", from: from * DAY, to: (from + 14) * DAY, role: "pm", hours: 5, source: "self", note: "", by: "a", at: 40 * DAY });
+		assert.deepEqual([pending([]), pending([told("a", 5)]), pending([told("a", 5), told("b", 1)])], ["线上时间不含会议", "系统外时间只登记了 1/2 个需求", "给"]);
+		// 第 2 天到第 26 天（最近两周还不能登记）：缺头、缺中间、缺尾都不行
+		assert.deepEqual([[0, 14], [3, 17], [0, 15], [0]].map((starts) => pending(starts.map(span))), ["给", ...Array(3).fill("系统外时间只登记了 0/2 个需求")]);
+		assert.equal(pending([span(0)], { from: DAY, to: 12 * DAY }), "给");
+	});
+
+	test("本项目自己的基线样本太少：全租户够 200 也不给它的倍数", () => {
+		const own = (samples: number) => rowOf(compute({ baselines: new Map([["p", { ...baseline, samples }]]) }), "voah", "p", null);
+		assert.deepEqual([own(29).multiple, own(29).pending, own(30).pending], [null, "本项目的基线只有 29 条样本，不足 30 条", undefined]);
 	});
 
 	test("系统外时间进分母；这个团队一条都没登记就不给倍数，说清为什么", () => {
@@ -193,14 +248,14 @@ describe("14 天观察期与按组报告", () => {
 		assert.match(byId(mixed.items).cycle_ms!.note!, /代理值/);
 	});
 
-	test("逃逸缺陷率按整棵树算，总数和分组是同一批任务", () => {
+	test("逃逸缺陷率按整棵树算；和基线并排比的只算需求，零散任务只进总数", () => {
 		const kids = (n: number) => Array.from({ length: n }, (_, i) => task(`k${i}`, { kind: "task", relations: { parent: "root", children: [], dependsOn: [], related: [] }, ...(i === 0 ? { escapedDefects: 1 } : {}) }));
 		const list = [task("root", { releasedAt: 2 * DAY, relations: { children: Array.from({ length: 10 }, (_, i) => `k${i}`), dependsOn: [], related: [] } }), ...kids(10)];
 		const o = compute({ tasks: list, events: [] });
 		assert.deepEqual(triple(byId(o.items).escaped_defect_rate!), [1, 1, 1]);
 		assert.equal(rowOf(o, "escaped_rate", "p", null).value, 1);
-		const sum = out.groups.escaped_rate.filter((r) => r.size === null);
-		assert.deepEqual([sum.reduce((n, r) => n + r.numerator, 0), sum.reduce((n, r) => n + r.denominator, 0)], triple(byId(out.items).escaped_defect_rate!).slice(0, 2));
+		const chores = compute({ tasks: [...list, ...Array.from({ length: 95 }, (_, i) => task(`c${i}`, { kind: "task" }))], events: [] });
+		assert.deepEqual([triple(byId(chores.items).escaped_defect_rate!), [rowOf(chores, "escaped_rate", "p", null).numerator, rowOf(chores, "escaped_rate", "p", null).denominator]], [[1, 96, 1 / 96], [1, 1]]);
 	});
 
 	test("按项目与规模档给倍数，不跨团队平均；没有基线的项目是空而不是假数字", () => {
@@ -326,6 +381,7 @@ describe("系统外时间的登记", () => {
 		const made = times.record(ALICE, { ...base, from: "2026-02-01" });
 		assert.deepEqual([made.role, made.to! - made.from!, made.by], ["pm", 14 * DAY, "alice"]);
 		assert.throws(() => times.record(ALICE, base), /两样选一样/);
+		for (const hours of [0, -1, 0.09, Number.NaN, 2001]) assert.throws(() => times.record(ALICE, { ...base, taskId: "z", hours }), /小时数要在 0\.1 到 2000/);
 		assert.throws(() => times.record(ALICE, { ...base, from: "2026-02-01", taskId: "x" }), /两样选一样/);
 		assert.throws(() => times.record(ALICE, { ...base, from: "2026-02-16" }), /还没有过完/);
 		assert.throws(() => times.record(ALICE, { ...base, from: "2026-02-30" }), /2026-01-05/);

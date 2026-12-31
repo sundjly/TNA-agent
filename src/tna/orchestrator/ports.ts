@@ -87,8 +87,9 @@ export interface StepRequest {
 /** by：过滤 agent 的模型、grant:<人>，或 none（没有过滤 agent，照名单放行） */
 export type StepVerdict = { allow: true; by: string } | { allow: false; reason: string; grantKey?: string };
 
-/** 比命令文字用：空格多一个少一个算同一条。换行会改变意思，不动 */
-export const sameText = (command: string): string => command.trim().replace(/[ \t]+/g, " ");
+/** 比命令文字用：空格多一个少一个算同一条。换行、引号里和转义过的空格会改变意思，不动 */
+export const sameText = (command: string): string =>
+	command.trim().replace(/\\[\s\S]|'[^']*'?|"(?:\\[\s\S]|[^"\\])*"?|[ \t]+/g, (part) => (/^[ \t]/.test(part) ? " " : part));
 
 export interface ToolDenial {
 	tool: string;

@@ -65,7 +65,7 @@ const BODIES: Readonly<Record<string, (ids: Ids) => unknown>> = {
 	"POST /push/subscriptions": () => ({ endpoint: "https://fcm.googleapis.com/fcm/send/mine", keys: { p256dh: VapidKeys.publicKey, auth: Buffer.alloc(16, 1).toString("base64url") }, lang: "zh" }),
 	"POST /recalls/:id": (i) => ({ taskId: i.recallTask, action: "fine" }),
 	"POST /tasks/:id/merge": (i) => ({ into: i.draft }),
-	"POST /baselines": (i) => ({ project: i.project, format: "csv", content: "id,proposed_at,released_at,size,escaped_defects,hours_dev,hours_pm\nZ,2025-01-01,2025-01-11,S,0,10,2" }),
+	"POST /baselines": (i) => ({ project: i.project, format: "csv", content: "id,proposed_at,released_at,size,escaped_defects,hours_dev,hours_pm\nZ,2023-01-01,2023-01-11,S,0,10,2" }),
 	"POST /projects/:id/import/requirements": () => ({ file: "a.csv", format: "csv", text: "id,title\n1,x" }),
 	"POST /outside-time": (i) => ({ project: i.project, taskId: i.review, role: "qa", hours: 1, source: "self" }),
 	"POST /admin/webhooks": (i) => ({ url: "https://hooks.example.com/mine", events: ["task.created"], projects: [i.project] }),

@@ -7,7 +7,7 @@ import { TnaError } from "../db.ts";
 import { clip, type Core, errorText } from "../orchestrator/context.ts";
 import type { InboxDraft } from "../review/inbox.ts";
 import { releaseKey } from "../task/effects.ts";
-import { RELEASE_CONFIRMATIONS, releaseOf } from "../task/machine.ts";
+import { liveAt, RELEASE_CONFIRMATIONS, releaseOf } from "../task/machine.ts";
 import type { Ctx, InboxItem, Release, Task, TaskEventBody } from "../types.ts";
 import type { RepoIntegration } from "./config.ts";
 import type { DeliveryDeps } from "./delivery.ts";
@@ -47,6 +47,15 @@ function partsOf(d: DeliveryDeps, root: Task): Map<string, Part[] | undefined> {
 	return out;
 }
 
+/** 这个任务动过的每个仓库都写明了合并即上线，而且都合并了 */
+const allMerged = (d: DeliveryDeps, t: Task): boolean =>
+	d.core.settings.db.all<{ repo: string }>("SELECT repo FROM tna_orch_delivery WHERE tenant_id=? AND task_id=?", t.tenantId, t.id)
+		.every(({ repo }) => d.repo(t.tenantId, repo)?.github?.mergeIsRelease === true && landed(d.core, t, t.pullRequests?.find((p) => p.repo === repo)));
+
+/** 名下已验收的任务里，有没有哪个仓库的交付被人放弃了 */
+const abandoned = (core: Core, root: Task): boolean =>
+	[root.id, ...root.relations.children].some((id) => core.settings.db.get("SELECT 1 AS x FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND status='abandoned'", root.tenantId, id) !== undefined);
+
 /** 交付、合并或启动之后看一眼：该登记上线的登记，该发起发布的发起。重复调用无副作用 */
 export function advance(d: DeliveryDeps, tenantId: string, taskId: string): void {
 	const { core } = d;
@@ -71,26 +80,28 @@ export function advance(d: DeliveryDeps, tenantId: string, taskId: string): void
 			// 配置里写明了合并即上线。没写明的，合并只是合并，上线由人登记。先合并的先记，不等别的子任务
 			for (const t of [root, ...root.relations.children.map((id) => core.store.get(core.sys(tenantId), id))]) {
 				const pull = t.pullRequests?.find((p) => p.repo === repo && p.state === "merged");
-				if (!pull || !landed(core, t, pull) || t.releasedAt !== undefined) continue;
-				core.append(tenantId, core.sys(tenantId).actor, t.id, { type: "release.recorded", repo, at: pull.mergedAt ?? core.now(), ref: pull.mergeCommit ?? pull.head, by: pull.mergedBy ? `github:${pull.mergedBy}` : "github" });
+				if (!pull || liveAt(t) !== undefined || !allMerged(d, t)) continue;
+				core.append(tenantId, core.sys(tenantId).actor, t.id, { type: "release.recorded", repo, at: pull.mergedAt ?? core.now(), ref: pull.mergeCommit ?? pull.head, by: pull.mergedBy ? `github:${pull.mergedBy}` : "github", how: "merge" });
 			}
 		}
 	}
 	rollUp(d, tenantId, root.id);
 }
 
-/** 子任务都上线了，需求才算上线 */
+/** 子任务都上线了，需求才算上线。有仓库的交付被人放弃了，这边就不知道那部分怎么上的：留给人登记 */
 function rollUp(d: DeliveryDeps, tenantId: string, rootId: string): void {
 	const { core } = d;
 	const ctx = core.sys(tenantId);
 	const root = core.store.get(ctx, rootId);
-	if (root.releasedAt !== undefined || root.relations.children.length === 0) return;
+	if (liveAt(root) !== undefined || root.relations.children.length === 0 || abandoned(core, root)) return;
 	const parts = partsOf(d, root);
+	// 旧记录里子任务没写怎么上的，但发布账本写着这个仓库发布成功
+	const live = (t: Task, repo: string): boolean => liveAt(t) !== undefined || (t.releasedAt !== undefined && releaseOf(root, repo)?.status === "released");
 	const all = [...parts.values()].flatMap((p) => p ?? []);
-	if (all.length === 0 || [...parts.values()].includes(undefined) || all.some((p) => p.task.releasedAt === undefined)) return;
+	if (all.length === 0 || [...parts.values()].includes(undefined) || [...parts].some(([repo, list]) => list!.some((p) => !live(p.task, repo)))) return;
 	core.append(tenantId, ctx.actor, rootId, ...[...parts].map(([repo, list]): TaskEventBody => {
 		const last = list!.reduce((a, b) => (b.task.releasedAt! > a.task.releasedAt! ? b : a));
-		return { type: "release.recorded", repo, at: last.task.releasedAt!, ref: last.pull?.mergeCommit ?? last.commit, by: last.pull?.mergedBy ? `github:${last.pull.mergedBy}` : ctx.actor.id };
+		return { type: "release.recorded", repo, at: last.task.releasedAt!, ref: last.pull?.mergeCommit ?? last.commit, by: last.pull?.mergedBy ? `github:${last.pull.mergedBy}` : ctx.actor.id, how: last.task.releasedHow ?? "command" };
 	}));
 }
 
@@ -202,8 +213,8 @@ function recordReleased(d: DeliveryDeps, tenantId: string, rootId: string, repo:
 	const { core } = d;
 	const root = core.store.get(core.sys(tenantId), rootId);
 	const parts = partsOf(d, root).get(repo) ?? [];
-	for (const p of parts) if (p.task.id !== rootId) core.append(tenantId, core.sys(tenantId).actor, p.task.id, { type: "release.recorded", repo, at: core.now(), ref, by });
-	if (root.relations.children.length === 0) core.append(tenantId, core.sys(tenantId).actor, rootId, { type: "release.recorded", repo, at: core.now(), ref, by });
+	for (const p of parts) if (p.task.id !== rootId) core.append(tenantId, core.sys(tenantId).actor, p.task.id, { type: "release.recorded", repo, at: core.now(), ref, by, how: "command" });
+	if (root.relations.children.length === 0) core.append(tenantId, core.sys(tenantId).actor, rootId, { type: "release.recorded", repo, at: core.now(), ref, by, how: "command" });
 	else rollUp(d, tenantId, rootId);
 }
 

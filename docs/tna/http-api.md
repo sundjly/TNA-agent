@@ -250,7 +250,7 @@ Metrics = {
   // 按项目与规模档分别报告，不跨项目平均。size=null 是该项目全部规模
   groups: Record<"voah"|"cycle_ms"|"escaped_rate", { project, size: "S"|"M"|"L"|null, value, numerator, denominator,
            baseline: { version, value, samples, tenantSamples, sufficient } | null,   // 没有锁定的基线时为 null，界面显示「未校准」
-           multiple: number | null, pending?: string }[]>,   // pending：为什么不给倍数（样本不够、没有系统外时间、周期是代理值……）
+           multiple: number | null, pending?: string }[]>,   // pending：为什么不给倍数（样本不够、系统外时间没登记齐、周期是代理值……）；escaped_rate 只算需求
   generatedAt: number,
 }
 ```
@@ -289,7 +289,7 @@ Connection = {
 }
 ```
 
-任务上的 `Task.origin`（来源）、`Task.pullRequests`、`Task.releases`、`Task.releasedAt` 见 `types.ts`。其中的 `url` 来自外部，前端只对 http(s) 给链接。卡在 GitHub 这一段的交付沿用 §5 的 `delivery/retry` 与 `delivery/abandon`。
+任务上的 `Task.origin`（来源）、`Task.pullRequests`、`Task.releases`、`Task.releasedAt`、`Task.releasedHow` 见 `types.ts`。其中的 `url` 来自外部，前端只对 http(s) 给链接。卡在 GitHub 这一段的交付沿用 §5 的 `delivery/retry` 与 `delivery/abandon`。
 
 ### 8.3 发布
 
@@ -303,7 +303,7 @@ Connection = {
 
 - 确认的是看到的那一次检查：`attempt`、`commit` 与当前不符，或 `confirmed`（页面上已有的确认次数，0 或 1）已经变了，返回 409。前端必须把两次确认做成两个明确动作。
 - 第二次确认后立即在后台执行配置里的命令；请求不能指定或改动命令。
-- 手工登记只限已验收的顶层任务，只有委派人或项目负责人本人能做，访问令牌不行（403）；时间不早于验收、不晚于现在（400）；有发布审批在走，或想把已登记的时间往前改，返回 409。
+- 手工登记只限已验收的顶层任务，只有委派人或项目负责人本人能做，访问令牌不行（403）；时间不早于验收、不早于最后一次合并或交付、不晚于现在（400）；还有 PR 没合并、交付没推完、有发布审批在走，或想把已登记的时间往前改，返回 409。14 天观察期从登记那一刻起算。
 - 收件箱条目带 `InboxItem.release?: { repo, status }`：等确认的是 `decision`，检查没过、失败与查不清的是 `exception`。
 
 ## 9. 事件流
@@ -375,10 +375,10 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `GET /admin/members` | — | `{ admins, projects, outbound }` | 负责人、管理员 |
 | `GET /baselines?project=` | — | `{ projects: { project, versions, current, calibration }[] }` | 负责人、管理员 |
 | `POST /baselines` | `{ project, format: "csv"\|"json", content, note? }`，≤ 4 MiB、5000 条 | `{ baseline }`；有一条不合格就整份拒绝并点名 | 同上 |
-| `POST /baselines/:project/:version/lock` | — | `{ baseline }`；锁定后不可改、不可删，并记下当时的上下文返工占比作起点。`sufficient` 看全租户现行基线合计够不够 200 条 | 同上 |
+| `POST /baselines/:project/:version/lock` | — | `{ baseline }`；锁定后不可改、不可删，并记下当时的上下文返工占比作起点。`sufficient` 看全租户现行基线合计够不够 200 条（几个项目里相同的记录只算一次） | 同上 |
 | `GET /outside-time?project=` | — | `{ items: OutsideTime[] }`；会议、线下沟通、盯守花的时间，计入 VOAH 的分母 | 项目成员 |
-| `POST /outside-time` | `{ project, role, hours, source: "calendar"\|"self", taskId? , from?, note? }`；`taskId`（一个需求）与 `from`（两周时段的第一天，`YYYY-MM-DD`，过完才能登记）选一样 | `{ item }`；同一人、同一角色、同一需求或重叠时段登记过的返回 409 | 项目成员 |
-| `POST /outside-time/:id/void` | `{ reason }` | `{ item }`；作废不删除 | 登记人、项目负责人、管理员 |
+| `POST /outside-time` | `{ project, role, hours（0.1–2000）, source: "calendar"\|"self", taskId? , from?, note? }`；`taskId`（一个需求）与 `from`（两周时段的第一天，`YYYY-MM-DD`，过完才能登记）选一样 | `{ item }`；同一人、同一角色、同一需求或重叠时段登记过的返回 409 | 项目成员 |
+| `POST /outside-time/:id/void` | `{ reason }` | `{ item }`；作废不删除 | 登记人、项目负责人；管理员要先是这个项目的成员 |
 | `GET /size-reviews` · `POST /size-reviews/:taskId` | `{ size, note? }` | 本月抽中的 5% 需求与复核结果 | 项目负责人 |
 | `GET /billing?month=2026-01&format=csv\|json` | — | `{ bill, alerts, payment: "none" }`；带 `format` 时是下载文件 | 管理员 |
 | `GET /admin/audit?before=&limit=&action=` · `/admin/audit/verify` | — | `{ entries, more }` · `{ ok, checked, brokenAt? }` | 管理员 |

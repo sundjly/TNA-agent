@@ -11,6 +11,8 @@ const DAY = 86_400_000;
 /** 按时段登记的，一段就是两周 */
 export const PERIOD_DAYS = 14;
 export const OUTSIDE_SOURCES = ["calendar", "self"] as const;
+/** 不到 6 分钟的不值得登记；0 小时等于没登记 */
+export const MIN_OUTSIDE_HOURS = 0.1;
 /** 一个角色两周里花不到这么多小时；多半是单位填错了 */
 export const MAX_OUTSIDE_HOURS = 2_000;
 
@@ -53,6 +55,13 @@ export function hoursWithin(r: OutsideTime, from: number, to: number): number | 
 	return overlap <= 0 ? undefined : (r.hours * overlap) / (r.to - r.from);
 }
 
+/** 按时段登记的那些拼起来，有没有把这一段盖满 */
+export function covers(records: readonly OutsideTime[], from: number, to: number): boolean {
+	let reached = from;
+	for (const r of records.filter((x) => x.from !== undefined).sort((a, b) => a.from! - b.from!)) if (r.from! <= reached) reached = Math.max(reached, r.to!);
+	return to > from && reached >= to;
+}
+
 export class OutsideTimes {
 	readonly #db: TnaDb;
 	readonly #audit: AdminAudit;
@@ -71,6 +80,7 @@ export class OutsideTimes {
 		if ((input.taskId === undefined) === (input.from === undefined)) throw new TnaError("invalid_input", "按需求登记给任务，按两周时段登记给第一天，两样选一样");
 		const role = input.role.trim().toLowerCase();
 		if (!/^[^\p{Cc}\p{Cf}]{1,40}$/u.test(role)) throw new TnaError("invalid_input", "角色为空、过长或含有特殊字符");
+		if (!(input.hours >= MIN_OUTSIDE_HOURS && input.hours <= MAX_OUTSIDE_HOURS)) throw new TnaError("invalid_input", `小时数要在 ${MIN_OUTSIDE_HOURS} 到 ${MAX_OUTSIDE_HOURS} 之间`);
 		const now = this.#db.clock.now();
 		const from = input.from === undefined ? null : dayOf(input.from);
 		const to = from === null ? null : from + PERIOD_DAYS * DAY;

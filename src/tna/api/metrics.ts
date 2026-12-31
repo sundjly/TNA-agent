@@ -65,9 +65,11 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	const requirements = outcomes.filter((r) => r.task.kind === "requirement");
 	const attention = new Map<string, number>();
 	for (const e of ranged) if (e.body.type === "attention.recorded") attention.set(e.taskId, (attention.get(e.taskId) ?? 0) + e.body.ms);
+	const lifetime = new Map<string, number>();
+	for (const e of events) if (e.body.type === "attention.recorded") lifetime.set(e.taskId, (lifetime.get(e.taskId) ?? 0) + e.body.ms);
 	const unviewed = new Set(events.filter((e) => e.body.type === "task.accepted" && e.body.unviewed).map((e) => e.taskId));
-	const measured = (r: Observed): boolean => !unviewed.has(r.task.id) && r.tree.some((t) => (attention.get(t.id) ?? 0) > 0);
-	const value = { outcomes, byId, requirements, attention, outside: input.outside ?? [], from, to, baselines: input.baselines ?? new Map<string, Baseline>(), measured, minMeasured: input.minMeasured ?? MIN_MEASURED };
+	const measured = (r: Observed): boolean => !unviewed.has(r.task.id) && r.tree.some((t) => (lifetime.get(t.id) ?? 0) > 0);
+	const value = { outcomes, byId, requirements, attention, lifetime, now: input.now, outside: input.outside ?? [], from, to, baselines: input.baselines ?? new Map<string, Baseline>(), measured, minMeasured: input.minMeasured ?? MIN_MEASURED };
 	const items: MetricItem[] = valueItems(value);
 
 	// 第一次有结论的时间：要求修改、记忆纠正引起的重跑、验收，或送审之后被拒绝、取消
@@ -113,8 +115,9 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	const ran = new Set(ranged.filter((e) => e.body.type === "run.started").map((e) => e.taskId));
 	items.push(ratio("interrupts_per_task", "每任务打断次数", ranged.filter((e) => e.body.type === "decision.requested").length, ran.size, "count", { note: "决策请求数 / 有过运行的任务数" }));
 
-	const active = tasks.filter((t) => t.state === "running" || t.state === "waiting" || t.state === "verifying");
-	items.push(ratio("active_tasks", "单人并发活跃任务数", active.length, new Set(active.map((t) => t.ownership.delegator)).size, "count", { target: "100 以上", note: "此刻快照，不受时间段限制" }));
+	const queued = (t: Task) => t.state === "waiting" && t.waitingOn?.kind === "dependency" && t.enteredAt.running === undefined;
+	const active = tasks.filter((t) => (t.state === "running" || t.state === "waiting" || t.state === "verifying") && !queued(t));
+	items.push(ratio("active_tasks", "单人并发活跃任务数", active.length, new Set(active.map((t) => t.ownership.delegator)).size, "count", { target: "100 以上", note: "此刻快照，不受时间段限制；还没开工、只是在等别的任务的不算" }));
 
 	items.push(reworkItem(ranged, byId, value.baselines));
 

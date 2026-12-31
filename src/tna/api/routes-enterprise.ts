@@ -6,7 +6,7 @@ import { billCsv } from "../enterprise/billing.ts";
 import { exportTenant } from "../enterprise/export.ts";
 import type { Enterprise } from "../enterprise/index.ts";
 import { OUTBOUND_EVENTS } from "../enterprise/outbound.ts";
-import { MAX_OUTSIDE_HOURS, OUTSIDE_SOURCES } from "../enterprise/outside-time.ts";
+import { MAX_OUTSIDE_HOURS, MIN_OUTSIDE_HOURS, OUTSIDE_SOURCES } from "../enterprise/outside-time.ts";
 import { monthOf } from "../enterprise/sizing.ts";
 import { type AccessToken, MAX_TOKEN_DAYS, SCOPES } from "../enterprise/tokens.ts";
 import type { ProjectConfig, TenantConfig } from "../orchestrator/commands.ts";
@@ -125,7 +125,7 @@ export function enterpriseRoutes(app: TnaAppPort, db: TnaDb, ent: Enterprise, te
 		}),
 		route("POST", "/baselines", { body: obj({ project: ID, format: oneOf(["csv", "json"]), content: str(IMPORT_BYTES), note: opt(str(1000, 0)) }), maxBytes: IMPORT_BYTES }, (r) => {
 			const project = requireProject(r.ctx, r.body.project);
-			return { baseline: ent.baselines.import(r.ctx, project, parseBaseline(r.body.format, r.body.content), r.body.note) };
+			return { baseline: ent.baselines.import(r.ctx, project, parseBaseline(r.body.format, r.body.content, now()), r.body.note) };
 		}),
 		route("POST", "/baselines/:project/:version/lock", {}, (r) => {
 			const version = Number(r.params.version);
@@ -155,7 +155,7 @@ export function enterpriseRoutes(app: TnaAppPort, db: TnaDb, ent: Enterprise, te
 			};
 		}),
 		route("POST", "/outside-time", {
-			body: obj({ project: ID, role: str(40), hours: num(0, MAX_OUTSIDE_HOURS), source: oneOf(OUTSIDE_SOURCES), taskId: opt(ID), from: opt(str(10, 10)), note: opt(str(1000, 0)) }),
+			body: obj({ project: ID, role: str(40), hours: num(MIN_OUTSIDE_HOURS, MAX_OUTSIDE_HOURS), source: oneOf(OUTSIDE_SOURCES), taskId: opt(ID), from: opt(str(10, 10)), note: opt(str(1000, 0)) }),
 		}, (r) => {
 			if (!r.view.projectIds.has(r.body.project)) throw notFound();
 			if (r.body.taskId !== undefined && r.view.task(r.body.taskId).project !== r.body.project) invalid("taskId", "不是这个项目的任务");

@@ -386,10 +386,22 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(t.state === "accepted" && !t.relations.parent, "只有已验收的顶层任务能登记上线", "invalid_transition");
 		need(b.by === actor.id && text(b.note), "手工登记上线要写明怎么知道上线了");
 		need(b.at >= t.enteredAt.accepted!, "上线时间不能早于验收");
-		need(t.releasedAt === undefined || b.at > t.releasedAt, "已经登记过上线，只能往后改", "conflict");
+		need(b.how === "manual", "人登记的上线要写明是手工登记");
+		const live = liveAt(t);
+		need(live === undefined || b.at > live, "已经登记过上线，只能往后改", "conflict");
 	},
 	"utterance.attached": (_t, b) => need(text(b.utteranceId), "缺少 utteranceId"),
 };
+
+/**
+ * 见到上线的时间；没见到就没有。旧记录没写是怎么知道的：那时没配发布命令的仓库一合并就记成上线，
+ * 所以只有发布账本里每个仓库都发布成功的才算，其余按没见到处理（规则 T16：不拿合并顶替上线）。
+ */
+export function liveAt(t: Pick<Task, "releasedAt" | "releasedHow" | "releases" | "scope">): number | undefined {
+	if (t.releasedAt === undefined || t.releasedHow !== undefined) return t.releasedAt;
+	const repos = t.scope?.resources.filter((r) => r.kind === "repo") ?? [];
+	return repos.length > 0 && repos.every((r) => t.releases?.some((x) => x.repo === r.id && x.status === "released")) ? t.releasedAt : undefined;
+}
 
 function assertCreated(b: Extract<TaskEventBody, { type: "task.created" }>): void {
 	need((b.kind === "task" || b.kind === "requirement") && text(b.taskType) && text(b.project) && text(b.title) && text(b.intent?.goal), "任务缺少类型、项目、标题或目标");
@@ -637,7 +649,12 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			if (b.log !== undefined) r.log = b.log;
 			break;
 		}
-		case "release.recorded": t.releasedAt = Math.max(t.releasedAt ?? 0, b.at); break;
+		case "release.recorded": {
+			// 旧的按合并记下的不作数，新的一条直接盖过它
+			t.releasedAt = Math.max((b.how === undefined ? t.releasedAt : liveAt(t)) ?? 0, b.at);
+			if (b.how !== undefined) t.releasedHow = b.how;
+			break;
+		}
 		case "attention.recorded": t.attentionMs += b.ms; break;
 		case "defect.escaped": t.escapedDefects++; break;
 	}

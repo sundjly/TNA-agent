@@ -50,6 +50,8 @@ export type ServerAuth =
 export type ModelSource = ModelClientConfig | { agent: string; model?: string };
 
 export interface ServerConfig {
+	/** 配置没错、但结果可能和想的不一样的地方，启动时打印 */
+	notices?: string[];
 	listen: { host: string; port: number; allowedOrigins: string[]; allowedHosts?: string[] };
 	db: string;
 	policy: PolicyEngine;
@@ -326,6 +328,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	const publicUrl = listenNode.raw("publicUrl") === undefined ? undefined : url(listenNode, "publicUrl", ["http:", "https:"]);
 	listenNode.done();
 	const integrations: IntegrationsConfig = { ...(publicUrl ? { publicUrl } : {}), repos: [], requirements: [] };
+	const notices: string[] = [];
 
 	const db = path(root.str("db"));
 	const policyFile = path(root.str("policyFile", join(import.meta.dirname, "../../config/policy.yaml")));
@@ -472,7 +475,10 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 			const release = p.optNode("release");
 			if (release) {
 				const shared = parseRelease(release, env);
-				for (const r of integrations.repos) if (r.tenantId === tenantId && r.project === id && !r.github?.mergeIsRelease) r.release ??= shared;
+				for (const r of integrations.repos) if (r.tenantId === tenantId && r.project === id) {
+					if (r.github?.mergeIsRelease) notices.push(`${r.repo} 写明了 mergeIsRelease，合并就算上线，项目 ${id} 的发布命令不会用在它上面`);
+					else r.release ??= shared;
+				}
 			}
 			integrations.requirements.push(...p.list("requirements", (r, rat) => {
 				const parsed = parseRequirement(new Node(r, rat), { tenantId, project: id }, secret);
@@ -828,7 +834,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	}
 	root.done();
 
-	return { listen, db, policy, auth, ...(gateway ? { gateway } : {}), ...(agents ? { agents } : {}), executorModel, models, scheduler, tenants, repos, webhooks, schedules, enterprise, integrations, previews, ...(push ? { push } : {}) };
+	return { listen, db, policy, auth, ...(gateway ? { gateway } : {}), ...(agents ? { agents } : {}), executorModel, models, scheduler, tenants, repos, webhooks, schedules, enterprise, integrations, previews, ...(push ? { push } : {}), ...(notices.length ? { notices } : {}) };
 }
 
 export function loadServerConfig(file: string, env: NodeJS.ProcessEnv = process.env): ServerConfig {

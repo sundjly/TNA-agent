@@ -1,5 +1,6 @@
 /** PR 标题、正文与外部评论的文本，用任务本身的语言写。纯函数。模型写的内容和外部内容都经过转义，不会变成 @提醒、链接或标记。 */
 import { toEnglish } from "../../../web/tna/i18n.js";
+import { liveAt } from "../task/machine.ts";
 import type { Criterion, Task, VerifierReport } from "../types.ts";
 
 const MAX_BODY = 60_000;
@@ -89,7 +90,7 @@ export function stageOf(task: Task): SyncStage {
 		case "waiting": return task.ball === "human" ? "waiting" : "working";
 		case "in_review": return "review";
 		case "failed": return "blocked";
-		case "accepted": return task.releasedAt === undefined ? "accepted" : "released";
+		case "accepted": return liveAt(task) === undefined ? "accepted" : "released";
 		case "cancelled": return "cancelled";
 		default: return "working";
 	}

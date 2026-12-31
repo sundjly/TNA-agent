@@ -23,7 +23,7 @@ const history = (count) => JSON.stringify(Array.from({ length: count }, (_, i) =
 const item = (id, label, value, unit, denominator, extra = {}) => ({ id, label, value, unit, numerator: unit === "ratio" && value !== null ? Math.round(value * denominator) : value ?? 0, denominator, ...(GOALS[id] ? { goal: GOALS[id] } : {}), ...extra });
 const metricItems = () => [
 	item("voah", "每注意力小时已验收需求点（VOAH）", 9.4, "points_per_hour", 5.2, { numerator: 49, target: "相对基线 100 倍", note: "只计上线满 14 天、期内无逃逸缺陷且记到了查看时间的需求；没见到上线的不计。注意力含花在未验收和未见上线任务上的，不含观察中需求的；其中系统外登记 6 小时，1 个团队没有登记，线上时间不含会议" }),
-	item("accepted_unreleased", "已验收、未见上线的需求点", 4, "count", 12, { note: "3 个需求没有上线记录，不计入 VOAH。没接发布的团队可以在任务页登记上线；分母是已验收的需求数" }),
+	item("accepted_unreleased", "已验收、未见上线的需求点", 4, "count", 12, { note: "3 个需求没有上线记录，不计入 VOAH，其中 1 个是升级前按合并记下的，合并不等于上线。可以在任务页登记上线，或在仓库配置里写明 mergeIsRelease；分母是已验收的需求数" }),
 	item("observing_share", "仍在 14 天观察期的需求占比", 0.25, "ratio", 12, { note: "共 9 点，期满且无逃逸缺陷后计入 VOAH" }),
 	item("first_pass_rate", "一次通过率", 0.72, "ratio", 25, { target: "90%" }),
 	item("contract_confirm_ms", "契约确认时间", 41_000, "ms", 31, { target: "≤ 60 秒", note: "中位数；分母是样本数。从任务创建到人确认契约" }),
@@ -32,7 +32,7 @@ const metricItems = () => [
 	item("interrupts_per_day", "每人每天打断次数", 5 / 3, "count", 3, { numerator: 5, target: "不超过本人上限", note: "按产生的事项计，分母是有事项的人·天；其中 1 个人·天超过上限，超出的非紧急事项并入了摘要" }),
 	item("auto_accept_share", "零注意力任务占比（策略自动验收）", 0.52, "ratio", 25, { target: "50%" }),
 	item("r3_missed", "R3 漏判数", null, "count", 0, { note: "实际执行过、却没有具名的人事先批准的不可逆动作；其中 0 次说不清批准过没有，按漏判计。分母是发布账本和命令记录里执行过的不可逆动作数，藏在脚本里的看不到" }),
-	item("escaped_defect_rate", "逃逸缺陷率", 0.04, "ratio", 25, { target: "不高于基线", note: "按已验收的顶层任务算，子任务出的缺陷算在它头上；只含有人在系统里登记过的缺陷" }),
+	item("escaped_defect_rate", "逃逸缺陷率", 0.04, "ratio", 25, { target: "不高于基线", note: "按已验收的顶层任务算，子任务出的缺陷算在它头上；只含有人在系统里登记过的缺陷。按团队和基线比的那张表只算需求" }),
 	item("human_detection_rate", "人埋点缺陷检出率", null, "ratio", 0, { target: "≥ 90%", note: "参与埋点的人不足 3 位，不给合计，以免推出个人" }),
 	item("attribution_accuracy", "归属判断准确率", 0.96, "ratio", 50, { target: "≥ 95%", note: "线上口径：系统判断归属的消息里，事后没有被人改归属或撤销的占比；主动撤销也算判错，只会低估" }),
 	item("repeated_explanations", "重复解释次数", null, "count", 0, { target: "趋近于 0", note: "记忆质量统计还没接上" }),
