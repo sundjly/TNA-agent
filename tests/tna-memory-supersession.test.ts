@@ -709,7 +709,7 @@ describe("等人定的", () => {
 		assert.deepEqual(h.app.memory.notices(owner).map((n) => n.kind), ["possible_conflict"]);
 		// 反过来写：看得见两条的人照样告诉
 		const seen = h.app.memory.write(owner, { namespace: "project:web", layer: "project", content: "登录接口的超时时间是 9 秒", source: { kind: "human_stated", ref: "t", author: "olivia" } });
-		assert.deepEqual(seen.conflicts, [hidden]);
+		assert.deepEqual(new Set(seen.conflicts), new Set([hidden, mine.entry.id]), "没确认的提议也算");
 	});
 
 	test("分页：一页一页取，不漏不重；看不见的游标等于不存在", async (h) => {
@@ -777,7 +777,7 @@ describe("升级前就在的条目", () => {
 		await h.idle();
 		for (const t of ["memory_order", "memory_compare", "memory_supersessions", "memory_supersession_log"]) h.db.raw.exec(`DROP TABLE ${t}`);
 		h.db.raw.exec("DROP INDEX memory_notices_for");
-		h.db.run("DELETE FROM tna_migrations WHERE id='memory-6'");
+		h.db.run("DELETE FROM tna_migrations WHERE id IN ('memory-6','memory-9')");
 		await h.app.stop();
 		h.db.close();
 		if (start) await h.restart();
@@ -940,6 +940,47 @@ describe("换掉别人的那条退回待确认", () => {
 
 describe("判矛盾先看余额", () => {
 	let asked = 0;
+	const got: string[] = [];
+	const day = (h: Harness) => Math.floor(h.clock.at / 86_400_000);
+	const calls = (h: Harness) => h.db.get<{ calls: number }>("SELECT calls FROM tna_orch_compare_calls WHERE day=?", day(h))?.calls ?? 0;
+	test("当天的名额用完：不占着那个任务的余额，它的验证照样放行；第二天接着比", async (h) => {
+		const id = await h.run("修复标题");
+		asked = 0;
+		got.length = 0;
+		h.db.run("INSERT OR REPLACE INTO tna_orch_compare_calls (tenant_id, day, calls) VALUES ('t1',?,299)", day(h));
+		write(h, "发版前先写公告");
+		write(h, "图片放到对象存储");
+		const from = (content: string) => h.app.writeMemory(owner, { namespace: "project:web", layer: "project", content, source: { kind: "human_stated", ref: `task:${id}#b`, author: "olivia" } });
+		from("列表默认二十条");
+		await h.idle();
+		assert.deepEqual([asked, calls(h)], [1, 300]);
+		h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "再改一下标题颜色" });
+		await h.idle();
+		assert.deepEqual([got, h.task(id).state], [["放行"], "in_review"]);
+		h.clock.at += 86_400_000;
+		from("按钮靠右");
+		await h.idle();
+		assert.equal(h.app.memory.uncompared(owner), 0);
+	}, {
+		judge: async () => { asked++; return []; },
+		verify: async (r) => {
+			const release = await Promise.race([r.admit!(), new Promise<undefined>((done) => setTimeout(done, 1500))]);
+			got.push(release ? "放行" : "等不到");
+			release?.();
+			return { id: `vr${got.length}`, model: "o", independentModel: true, conclusion: "pass", findings: [], at: 1 };
+		},
+	});
+	test("没拿到余额的退还名额", async (h) => {
+		const id = await h.run("修复标题", {}, { budget: { timeMin: 60, costUsd: 0.8, interrupts: 2 } });
+		write(h, "发版前先写公告");
+		await h.idle();
+		h.app.writeMemory(owner, { namespace: "project:web", layer: "project", content: "金丝雀环境直接对外开放", source: { kind: "human_stated", ref: `task:${id}#a`, author: "olivia" } });
+		await h.idle();
+		const [before, used] = [asked, calls(h)];
+		h.app.writeMemory(owner, { namespace: "project:web", layer: "project", content: "按钮靠右", source: { kind: "human_stated", ref: `task:${id}#b`, author: "olivia" } });
+		await h.idle();
+		assert.deepEqual([asked - before, calls(h) - used], [1, 1], "先占的那个退了，改按存量问的那一次照算");
+	}, { judge: async (_r, meter) => { asked++; meter({ inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, activeMs: 0, costUsd: 1 }); return []; } });
 	test("出自的任务没钱了：不再记在它头上，也不停它、不当成比完，按存量补上", async (h) => {
 		asked = 0;
 		const id = await h.run("修复标题", {}, { budget: { timeMin: 60, costUsd: 0.8, interrupts: 2 } });
@@ -954,4 +995,83 @@ describe("判矛盾先看余额", () => {
 		assert.equal(h.app.memory.uncompared(owner), 0);
 		assert.deepEqual([h.task(id).state, h.task(id).decisionRequests.length], [state, 0]);
 	}, { judge: async (_r, meter) => { asked++; meter({ inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, activeMs: 0, costUsd: 1 }); return []; } });
+});
+
+describe("待确认的提议和生效的规矩", () => {
+	const TURNSTILE = "修复登录要用 turnstile 做验证码";
+	const CAPTCHA = "修复登录要用 react-captcha 做验证码";
+	const open = (h: Harness) => h.app.memory.store.supersessions.list("t1", "proposed").map((s) => [s.winner, s.loser]);
+	const shown = async (h: Harness, ids: string[]) => {
+		const id = await h.run("修复登录", { actor: "bob" });
+		const { items } = h.app.memory.store.getManifest("t1", h.task(id).manifests.at(-1)!)!.manifest;
+		return ids.map((m) => items.find((i) => i.memoryId === m)).map((i) => i?.pendingSupersededBy?.memoryId ?? i?.form);
+	};
+	const by = (h: Harness, content: string, who: string, over: object = {}) => h.app.writeMemory(as(who), { namespace: "project:web", layer: "project", content, source: { kind: "human_stated", ref: "t", author: who }, ...over }).memory.id;
+
+	test("提议在先、规矩在后，跨层也一样：都配成一对，规矩胜", async (h) => {
+		const idea = by(h, TURNSTILE, "bob");
+		const rule = by(h, CAPTCHA, "olivia");
+		await h.idle();
+		assert.deepEqual(open(h), [[rule, idea]]);
+		assert.deepEqual(await shown(h, [rule, idea]), ["full", rule]);
+		const org = by(h, "修复登录要用 hcaptcha 做验证码", "root", { namespace: "org", layer: "org" });
+		await h.idle();
+		assert.deepEqual(new Set(open(h).filter((p) => p[0] === org).map((p) => p[1])), new Set([idea, rule]));
+		assert.deepEqual(await shown(h, [org, rule, idea]), ["full", org, org]);
+		assert.equal(h.app.memory.uncompared(owner), 0);
+	});
+
+	test("同一主题、字面看不出矛盾：一条生效一条待确认也算一对；选提议就换掉旧的，能撤回", async (h) => {
+		const rule = by(h, "登录先查黑名单", "olivia", { subject: "login" });
+		const idea = by(h, "图片都放对象存储", "bob", { subject: "login" });
+		await h.idle();
+		const [pair] = h.app.memory.supersessions(owner);
+		assert.deepEqual([pair!.winner, pair!.loser, pair!.why], [rule, idea, "同一主题，说法不同"]);
+		assert.deepEqual(await shown(h, [rule, idea]), ["full", rule]);
+		h.app.learning.resolveSupersession(owner, pair!.id, "new");
+		assert.deepEqual([status(h, idea), status(h, rule), h.app.memory.supersession(owner, pair!.id).status], ["active", "stale", "applied"]);
+		// 新写的生效，同主题还挂着的提议照样配上
+		const late = by(h, "登录要记审计日志", "bob", { subject: "login" });
+		const next = by(h, "登录失败要提示原因", "olivia", { subject: "login" });
+		await h.idle();
+		assert.deepEqual(await shown(h, [next, late]), ["full", next]);
+	});
+
+	test("看不见的矛盾不占名额：打断照记，和没有那几条时一样", async (h) => {
+		const idea = by(h, "登录接口的超时时间是 30 秒", "bob");
+		by(h, "登录接口的超时时间是 9 秒", "bob", { namespace: "user:bob", layer: "user" });
+		by(h, "登录接口的超时时间是 5 秒", "olivia", { visibleTo: ["olivia"] });
+		await h.idle();
+		assert.equal(open(h).filter((p) => p.includes(idea)).length, 2);
+		assert.deepEqual([...h.app.memory.openConflicts(as("bob"), 1).keys()], ["user:bob"]);
+		h.app.writeMemory(owner, { namespace: "project:web", layer: "project", content: "登录接口的超时时间是 7 秒", source: { kind: "human_stated", ref: "t", author: "olivia" }, visibleTo: ["olivia"] });
+		await h.idle();
+		assert.deepEqual([...h.app.memory.openConflicts(as("bob"), 1).keys()], ["user:bob"]);
+	});
+
+	test("两条都没确认的不配对；后一条先被确认，再和更早的提议比", async (h) => {
+		const [first, second] = [by(h, TURNSTILE, "bob", { namespace: "procedural:web", layer: "procedural" }), by(h, CAPTCHA, "bob")];
+		await h.idle();
+		assert.deepEqual(open(h), []);
+		h.app.confirmMemory(owner, second);
+		await h.idle();
+		assert.deepEqual(open(h), [[second, first]], "写在前面、别的范围里的提议也比得到");
+		assert.equal(h.app.memory.uncompared(owner), 0);
+	});
+
+	test("升级前就挂着的提议补上序号，照样比", async (h) => {
+		const rule = by(h, CAPTCHA, "olivia");
+		const idea = by(h, TURNSTILE, "bob");
+		await h.idle();
+		h.db.run("DELETE FROM memory_supersessions");
+		h.db.run("DELETE FROM memory_compare");
+		h.db.run("DELETE FROM memory_order WHERE memory_id=?", idea);
+		h.db.raw.exec("ALTER TABLE memory_compare DROP COLUMN proposals");
+		h.db.run("DELETE FROM tna_migrations WHERE id='memory-9'");
+		await h.app.stop();
+		h.db.close();
+		await h.restart();
+		await h.idle();
+		assert.deepEqual(open(h), [[rule, idea]]);
+	});
 });

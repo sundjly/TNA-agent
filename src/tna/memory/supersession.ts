@@ -39,9 +39,15 @@ export interface Window {
 	stock: boolean;
 	/** 撤回、恢复之后重新比的：人动过的，查出来只提议 */
 	asks: boolean;
+	/** 只和等确认的提议比：它自己等确认的时候没和它们比过 */
+	proposals: boolean;
 }
-interface WindowRow { memory_id: string; lo: number; hi: number; tries: number; ruled: number; ruled_to: number | null; stock: number; asks: number }
-const toWindow = (r: WindowRow): Window => ({ memoryId: r.memory_id, lo: r.lo, hi: r.hi, tries: r.tries, ruledTo: r.ruled === 1 ? r.lo + 1 : r.ruled_to ?? r.hi, stock: r.stock === 1, asks: r.asks === 1 });
+export type Statuses = readonly MemoryEntry["status"][];
+/** 生效的和等确认的提议也比；两条都没确认的不比 */
+export const comparedWith = (e: Pick<MemoryEntry, "status">, proposals = false): Statuses =>
+	(e.status !== "active" ? (proposals ? [] : ["active"]) : proposals ? ["proposed"] : ["active", "proposed"]);
+interface WindowRow { memory_id: string; lo: number; hi: number; tries: number; ruled: number; ruled_to: number | null; stock: number; asks: number; proposals: number }
+const toWindow = (r: WindowRow): Window => ({ memoryId: r.memory_id, lo: r.lo, hi: r.hi, tries: r.tries, ruledTo: r.ruled === 1 ? r.lo + 1 : r.ruled_to ?? r.hi, stock: r.stock === 1, asks: r.asks === 1, proposals: r.proposals === 1 });
 
 const SCHEMA = `
 CREATE TABLE memory_order (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (tenant_id, memory_id)) STRICT;
@@ -70,6 +76,15 @@ INSERT INTO memory_supersession_log (tenant_id, supersession_id, action, actor, 
 export const SUPERSESSION_MIGRATION = { id: "memory-6", sql: SCHEMA };
 /** 只管得了低的那条的人说「两条都对」：只对他自己不再提醒 */
 export const QUIET_MIGRATION = { id: "memory-8", sql: "CREATE TABLE memory_supersession_quiet (tenant_id TEXT NOT NULL, supersession_id TEXT NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, supersession_id, actor)) STRICT;" };
+/** 升级前就在等确认的提议没领过号：补上，各记一个从头开始的窗口。文档切出来的等确认时再比 */
+export const PROPOSALS_MIGRATION = { id: "memory-9", sql: `
+ALTER TABLE memory_compare ADD COLUMN proposals INTEGER NOT NULL DEFAULT 0;
+CREATE TEMP TABLE memory_unordered AS SELECT c.tenant_id, c.id, COALESCE((SELECT MAX(seq) FROM memory_order o WHERE o.tenant_id=c.tenant_id), 0) + ROW_NUMBER() OVER (PARTITION BY c.tenant_id ORDER BY c.rowid) AS seq
+	FROM memory_current c WHERE c.status='proposed' AND c.layer NOT IN ('task','working') AND json_extract(c.entry, '$.source.kind')<>'document' AND NOT EXISTS (SELECT 1 FROM memory_order o WHERE o.tenant_id=c.tenant_id AND o.memory_id=c.id);
+INSERT INTO memory_order (tenant_id, memory_id, seq) SELECT tenant_id, id, seq FROM memory_unordered;
+INSERT INTO memory_compare (tenant_id, memory_id, lo, hi, stock) SELECT tenant_id, id, 0, seq, 1 FROM memory_unordered WHERE seq>1;
+DROP TABLE memory_unordered;
+` };
 
 const pairOf = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
 const toPublic = (r: Row): Supersession => ({
@@ -106,9 +121,9 @@ export class SupersessionStore {
 		return this.#db.all<{ namespace: string; layer: MemoryEntry["layer"] }>("SELECT DISTINCT c.namespace, c.layer FROM memory_supersessions s JOIN memory_current c ON c.tenant_id=s.tenant_id AND c.id IN (s.winner, s.loser) WHERE s.tenant_id=? AND s.status='proposed' ORDER BY c.namespace", tenantId).map((r) => ({ ...r }));
 	}
 	/** 一个范围里没结论、两条都还作数的 */
-	openIn(tenantId: string, namespace: string, limit: number): Supersession[] {
+	openIn(tenantId: string, namespace: string, limit: number, skip = 0): Supersession[] {
 		return this.#db.all<Row & Record<string, unknown>>(`SELECT s.* FROM memory_supersessions s JOIN memory_current w ON w.tenant_id=s.tenant_id AND w.id=s.winner JOIN memory_current l ON l.tenant_id=s.tenant_id AND l.id=s.loser
-			WHERE s.tenant_id=? AND s.status='proposed' AND (w.namespace=? OR l.namespace=?) AND w.status IN ('active','proposed') AND l.status IN ('active','proposed') ORDER BY s.at DESC, s.id DESC LIMIT ?`, tenantId, namespace, namespace, limit).map(toPublic);
+			WHERE s.tenant_id=? AND s.status='proposed' AND (w.namespace=? OR l.namespace=?) AND w.status IN ('active','proposed') AND l.status IN ('active','proposed') ORDER BY s.at DESC, s.id DESC LIMIT ? OFFSET ?`, tenantId, namespace, namespace, limit, skip).map(toPublic);
 	}
 	/** 它靠取代别人上位的那些 */
 	wonBy(tenantId: string, winner: string): Supersession[] {
@@ -160,12 +175,14 @@ export class SupersessionStore {
 
 	// ───────────── 比对进度 ─────────────
 
-	/** 领一个新序号，并记下欠着的比对：上一次领号之后进来的都还没和它比（第一次就是全部） */
-	enroll(tenantId: string, memoryId: string, asks = false): void {
+	/** 领一个新序号，并记下欠着的比对：上一次领号之后进来的都还没和它比（第一次就是全部）。active：更早的提议也要比 */
+	enroll(tenantId: string, memoryId: string, asks = false, active = false): void {
 		const last = this.#db.get<{ seq: number }>("SELECT seq FROM memory_order WHERE tenant_id=? AND memory_id=?", tenantId, memoryId)?.seq ?? 0;
 		const seq = (this.#db.get<{ n: number | null }>("SELECT MAX(seq) AS n FROM memory_order WHERE tenant_id=?", tenantId)?.n ?? 0) + 1;
 		this.#db.run("INSERT INTO memory_order (tenant_id, memory_id, seq) VALUES (?,?,?) ON CONFLICT (tenant_id, memory_id) DO UPDATE SET seq=excluded.seq", tenantId, memoryId, seq);
 		this.#db.run("INSERT INTO memory_compare (tenant_id, memory_id, lo, hi, asks) VALUES (?,?,?,?,?)", tenantId, memoryId, last, seq, asks ? 1 : 0);
+		// 等确认时欠的那一段还没比完：它从头再比，那时已经连提议一起比了
+		if (active && last > 1) this.#db.run("INSERT INTO memory_compare (tenant_id, memory_id, lo, hi, asks, proposals) VALUES (?,?,0,?,?,1) ON CONFLICT (tenant_id, memory_id, lo) DO UPDATE SET hi=excluded.hi, ruled=0, ruled_to=NULL, tries=0, next_at=0", tenantId, memoryId, last, asks ? 1 : 0);
 	}
 	/** 字面还没比的窗口；ruled = 字面比完、等模型的 */
 	window(tenantId: string, ruled: boolean, now: number): Window | undefined {
@@ -175,15 +192,15 @@ export class SupersessionStore {
 	windows(tenantId: string): Window[] {
 		return this.#db.all<WindowRow & Record<string, unknown>>("SELECT * FROM memory_compare WHERE tenant_id=? ORDER BY rowid", tenantId).map(toWindow);
 	}
-	/** 序号在 lo 和 hi 之间、这些范围里的现行条目，最近进来的在前 */
-	within(tenantId: string, w: Pick<Window, "memoryId" | "lo" | "hi">, namespaces: readonly string[], limit = -1): { seq: number; entry: MemoryEntry }[] {
+	/** 序号在 lo 和 hi 之间、这些范围里的条目，最近进来的在前 */
+	within(tenantId: string, w: Pick<Window, "memoryId" | "lo" | "hi">, namespaces: readonly string[], statuses: Statuses, limit = -1): { seq: number; entry: MemoryEntry }[] {
 		return this.#db.all<{ seq: number; entry: string }>(`SELECT o.seq, c.entry FROM memory_order o JOIN memory_current c ON c.tenant_id=o.tenant_id AND c.id=o.memory_id
-			WHERE o.tenant_id=? AND o.seq>? AND o.seq<? AND o.memory_id<>? AND c.namespace IN (SELECT value FROM json_each(?)) AND c.status='active' ORDER BY o.seq DESC LIMIT ?`,
-		tenantId, w.lo, w.hi, w.memoryId, JSON.stringify(namespaces), limit).map((r) => ({ seq: r.seq, entry: JSON.parse(r.entry) as MemoryEntry }));
+			WHERE o.tenant_id=? AND o.seq>? AND o.seq<? AND o.memory_id<>? AND c.namespace IN (SELECT value FROM json_each(?)) AND c.status IN (SELECT value FROM json_each(?)) ORDER BY o.seq DESC LIMIT ?`,
+		tenantId, w.lo, w.hi, w.memoryId, JSON.stringify(namespaces), JSON.stringify(statuses), limit).map((r) => ({ seq: r.seq, entry: JSON.parse(r.entry) as MemoryEntry }));
 	}
-	/** 这些范围里现行条目的序号 */
-	seqs(tenantId: string, namespaces: readonly string[]): { id: string; seq: number }[] {
-		return this.#db.all<{ id: string; seq: number }>("SELECT c.id, o.seq FROM memory_current c JOIN memory_order o ON o.tenant_id=c.tenant_id AND o.memory_id=c.id WHERE c.tenant_id=? AND c.namespace IN (SELECT value FROM json_each(?)) AND c.status='active' ORDER BY o.seq", tenantId, JSON.stringify(namespaces)).map((r) => ({ ...r }));
+	/** 这些范围里条目的序号 */
+	seqs(tenantId: string, namespaces: readonly string[], statuses: Statuses): { id: string; seq: number }[] {
+		return this.#db.all<{ id: string; seq: number }>("SELECT c.id, o.seq FROM memory_current c JOIN memory_order o ON o.tenant_id=c.tenant_id AND o.memory_id=c.id WHERE c.tenant_id=? AND c.namespace IN (SELECT value FROM json_each(?)) AND c.status IN (SELECT value FROM json_each(?)) ORDER BY o.seq", tenantId, JSON.stringify(namespaces), JSON.stringify(statuses)).map((r) => ({ ...r }));
 	}
 	/** 这一条和谁已经有结论或提议 */
 	paired(tenantId: string, id: string): Set<string> {

@@ -11,6 +11,7 @@ import { contradiction, CONTRADICTION_TEXT, MIN_SHARED } from "./contradiction.t
 import { PolicyStore } from "./policies.ts";
 import type { MemoryAsk } from "./asks.ts";
 import type { Supersession, SupersessionLog, SupersessionStatus, Window } from "./supersession.ts";
+import { comparedWith } from "./supersession.ts";
 import { MemoryStore, type ManifestRecord, type MemoryFilter, type MemoryNotice, type PromptInUse } from "./store.ts";
 
 export const HIDDEN = "[无权查看]";
@@ -32,7 +33,7 @@ export interface WriteResult {
 }
 
 /** 这个任务没照着做的生效中规矩：按没确认的说法改了、说它过期了、或在任务里剔除了 */
-export interface Departure { memoryId: string; how: "expired" | "removed"; by: string; rule: string; instead?: string }
+export interface Departure { memoryId: string; /** 不填 = 按没确认的纠正做 */ how?: "expired" | "removed"; by: string; rule: string; instead?: string }
 
 /** 生效中的组织规则，标题行加起来最多这么多：每一条至少占一行，再多任务的提示词就放不下 */
 export const ORG_MAX_BYTES = 20 * 1024;
@@ -91,11 +92,19 @@ export const JUDGED_CANDIDATES = 60;
 const JUDGED_MIN = 5;
 const JUDGED_CHARS = 24_000;
 
+const SAME_SUBJECT = "同一主题，说法不同";
+
 const saidBy = (e: MemoryEntry, actorId: string): boolean => e.source.kind === "human_stated" && e.source.author === actorId;
 
+const sameSubject = (a: MemoryEntry, b: MemoryEntry): boolean => a.subject !== undefined && a.subject === b.subject && a.namespace === b.namespace;
+/** 同一主题、一条生效一条等确认、说得不一样：不看字面也算一对。技能的归技能页管 */
+const rivals = (a: MemoryEntry, b: MemoryEntry): boolean =>
+	sameSubject(a, b) && !isSkill(a) && [a, b].some((e) => e.status === "active") && [a, b].some((e) => e.status === "proposed") && normalizeForDedupe(a.content) !== normalizeForDedupe(b.content);
 /** 同一主题的新旧、取代关系不算矛盾 */
 const comparable = (entry: MemoryEntry, other: MemoryEntry): boolean =>
-	other.id !== entry.id && !other.supersededBy && entry.supersedes !== other.id && (entry.subject === undefined || entry.subject !== other.subject || entry.namespace !== other.namespace);
+	other.id !== entry.id && !other.supersededBy && entry.supersedes !== other.id && (!sameSubject(entry, other) || rivals(entry, other));
+/** 文档切出来、还没确认的：确认时再比，免得导入一次就刷屏 */
+const unread = (e: MemoryEntry): boolean => e.status !== "active" && e.source.kind === "document";
 
 const isLive = (e: MemoryEntry | undefined): e is MemoryEntry => e !== undefined && !e.supersededBy && (e.status === "active" || e.status === "proposed");
 /** 由技能版本管着的条目：只有技能页（by = "skills"）能动它的状态和正文 */
@@ -358,12 +367,12 @@ export class MemoryService {
 	/** 写入、提议、确认之后：当场比相近的和最近的，其余记成欠账，提交后接着比 */
 	#withConflicts(ctx: Ctx, r: WriteResult): WriteResult {
 		const { entry } = r;
-		// 文档切出来的提议先不查，等负责人确认时再查，免得导入一次就刷屏
-		if (isShort(entry) || (entry.status !== "active" && entry.source.kind === "document")) return r;
+		if (isShort(entry) || unread(entry)) return r;
 		const { tenantId } = ctx;
 		const conflicts: string[] = [];
 		const replaced: string[] = [];
-		const near = new Map([...this.store.similar(ctx, entry.namespace, entry.content, MIN_SHARED, CONFLICT_CANDIDATES), ...this.store.recent(ctx, entry.namespace, RECENT_CANDIDATES)].map((o) => [o.id, o]));
+		const kinds = comparedWith(entry);
+		const near = new Map([...this.store.similar(ctx, entry.namespace, entry.content, MIN_SHARED, CONFLICT_CANDIDATES, kinds), ...this.store.recent(ctx, entry.namespace, RECENT_CANDIDATES, kinds)].filter((o) => !unread(o)).map((o) => [o.id, o]));
 		for (const other of near.values()) {
 			const hit = this.#compare(tenantId, entry, other);
 			if (hit?.loser === other.id) replaced.push(other.id);
@@ -371,7 +380,7 @@ export class MemoryService {
 			else if (hit === null && this.#canView(ctx, other)) conflicts.push(other.id);
 		}
 		if (this.#hooks) {
-			this.store.supersessions.enroll(tenantId, entry.id);
+			this.store.supersessions.enroll(tenantId, entry.id, false, entry.status === "active");
 			this.#db.afterCommit(() => this.#hooks!.pending(tenantId));
 		}
 		const all = [...r.replaced ?? [], ...replaced];
@@ -385,8 +394,12 @@ export class MemoryService {
 	#compare(tenantId: string, a: MemoryEntry, b: MemoryEntry, mayReplace = true): Replaced | null | undefined {
 		if (!comparable(a, b) || !comparable(b, a)) return undefined;
 		// 有的只在「先说的、后说的」这个次序上才看得出来，两个次序都问
-		if (!contradiction(a.content, b.content) && !contradiction(b.content, a.content)) return undefined;
+		const literal = contradiction(a.content, b.content) ?? contradiction(b.content, a.content);
+		if (!literal && !rivals(a, b)) return undefined;
 		const [older, newer] = this.#inOrder(tenantId, a, b);
+		// 从对方改过来的措辞不是另一种说法：那是纠正，另有去处
+		if (!literal && [this.#corrected(tenantId, newer), this.#corrected(tenantId, older)].some((line) => line.some((e) => e.id === older.id) && line.some((e) => e.id === newer.id))) return undefined;
+		if (!literal) return this.#found(tenantId, older, newer, "rule", SAME_SUBJECT, false);
 		// 先后只影响「后说的那句是不是要换掉先说的」
 		const clash = contradiction(older.content, newer.content);
 		return clash && this.#found(tenantId, older, newer, "rule", CONTRADICTION_TEXT[clash.kind], clash.replaces && mayReplace && older.namespace === newer.namespace);
@@ -488,9 +501,9 @@ export class MemoryService {
 				some = true;
 				const entry = this.store.get(ctx, w.memoryId);
 				if (isLive(entry) && !near.has(entry.namespace)) near.set(entry.namespace, this.#around(tenantId, entry.namespace));
-				const others = isLive(entry) ? supersessions.within(tenantId, { ...w, hi: w.ruledTo }, near.get(entry.namespace)!, left) : [];
+				const others = isLive(entry) ? supersessions.within(tenantId, { ...w, hi: w.ruledTo }, near.get(entry.namespace)!, comparedWith(entry, w.proposals), left) : [];
 				for (const { entry: other } of others) {
-					if (!contradiction(entry!.content, other.content)) continue;
+					if (!contradiction(entry!.content, other.content) && !rivals(entry!, other)) continue;
 					// 前面的一对可能刚让其中一条退下
 					const [now, then] = [this.store.get(ctx, entry!.id), this.store.get(ctx, other.id)];
 					if (!isLive(now)) break;
@@ -524,7 +537,7 @@ export class MemoryService {
 					let chars = 0;
 					let hi = w.hi;
 					let last = true;
-					for (const { seq, entry: o } of supersessions.within(tenantId, w, this.#around(tenantId, entry.namespace))) {
+					for (const { seq, entry: o } of supersessions.within(tenantId, w, this.#around(tenantId, entry.namespace), comparedWith(entry, w.proposals))) {
 						if (known.has(o.id) || !comparable(entry, o) || !comparable(o, entry)) continue;
 						if (others.length === max || (others.length > 0 && chars + o.content.length > JUDGED_CHARS)) {
 							last = false;
@@ -570,11 +583,13 @@ export class MemoryService {
 		for (const w of supersessions.windows(ctx.tenantId)) {
 			const entry = this.store.get(ctx, w.memoryId);
 			if (!isLive(entry) || !this.#canView(ctx, entry)) continue;
-			let list = seqs.get(entry.namespace);
+			const kinds = comparedWith(entry, w.proposals);
+			const key = `${entry.namespace}\0${kinds.join()}`;
+			let list = seqs.get(key);
 			if (!list) {
 				const around = this.#around(ctx.tenantId, entry.namespace).filter((n) => this.#mayEnter(ctx, n));
-				const seen = new Set(around.flatMap((namespace) => this.list(ctx, { namespace, status: "active" })).map((e) => e.id));
-				seqs.set(entry.namespace, list = supersessions.seqs(ctx.tenantId, around).filter((x) => seen.has(x.id)));
+				const seen = new Set(around.flatMap((namespace) => kinds.flatMap((status) => this.list(ctx, { namespace, status }))).map((e) => e.id));
+				seqs.set(key, list = supersessions.seqs(ctx.tenantId, around, kinds).filter((x) => seen.has(x.id)));
 			}
 			n += Math.max(0, firstAt(list, this.judgedByModel ? w.hi : w.ruledTo) - firstAt(list, w.lo + 1));
 		}
@@ -629,7 +644,14 @@ export class MemoryService {
 		for (const scope of this.store.supersessions.openScopes(ctx.tenantId)) {
 			if ((only !== undefined && scope.namespace !== only) || out.has(scope.namespace) || !this.#authorityOver(ctx, scope)) continue;
 			// 两头都归他管的一对只数一次
-			const list = this.store.supersessions.openIn(ctx.tenantId, scope.namespace, limit).flatMap((s) => this.#supersessionView(ctx, s) ?? []).filter((s) => s.decidable && !counted.has(s.id) && !this.store.supersessions.isQuiet(ctx.tenantId, s.id, ctx.actor.id));
+			const list: SupersessionView[] = [];
+			// 看不见的不占名额：占了，数出来的就会随看不见的内容变
+			for (let from = 0, more = true; more && list.length < limit; from += PAGE) {
+				const page = this.store.supersessions.openIn(ctx.tenantId, scope.namespace, PAGE, from);
+				list.push(...page.flatMap((s) => this.#supersessionView(ctx, s) ?? []).filter((s) => s.decidable && !counted.has(s.id) && !this.store.supersessions.isQuiet(ctx.tenantId, s.id, ctx.actor.id)));
+				more = page.length === PAGE;
+			}
+			list.length = Math.min(list.length, limit);
 			for (const s of list) counted.add(s.id);
 			if (list.length > 0) out.set(scope.namespace, list);
 		}
@@ -1269,7 +1291,7 @@ export class MemoryService {
 				manifest: result.manifest, task: input.task, removed: [...input.removed], policy: input.policy, scoped: true, orgKept: true, ...canExpand,
 				...(run.expandWith === undefined ? {} : { expandWith: run.expandWith }),
 				penalized: entries.filter((e) => wasted(e, input.policy)).map((e) => e.id), vectorizerId: this.#vectorizer.id,
-				...(run.model === undefined ? {} : { model: run.model }), ...(sources ? { sources } : {}), ...settled,
+				...(run.model === undefined ? {} : { model: run.model }), ...(sources ? { sources } : {}), ...settled, ...(result.yielded.length ? { yielded: result.yielded } : {}),
 			});
 			for (const item of own || run.counted === false ? [] : result.manifest.items) {
 				if (item.form === "full" || item.form === "summary_with_pointer") this.store.bumpStats(ctx.tenantId, item.memoryId, { loaded: 1 });
@@ -1402,14 +1424,21 @@ export class MemoryService {
 		return all;
 	}
 
-	/** 这份清单因为委派人说过期、或被人剔除而没照着做的规矩，只算现在还在生效的（技术方案 §5.3.2） */
+	/** 这份清单没照着做的规矩（技术方案 §5.3.2）：委派人点名纠正、负责人还没确认的；他说过期、或被人剔除，而现在还在生效的 */
 	departures(ctx: Ctx, manifestId: string): Departure[] {
 		const r = this.store.getManifest(ctx.tenantId, manifestId)!;
 		const now = this.#db.clock.now();
 		const by = this.store.removedBy(ctx.tenantId, r.task.id);
 		const text = (e: MemoryEntry | undefined): string => (e && this.#canView(ctx, e) ? e.content : "");
 		const missing = new Map<string, Departure["how"]>([...(r.asks ?? []).filter((a) => a.kind === "stale").map((a) => [a.memoryId, "expired"] as const), ...r.removed.map((id) => [id, "removed"] as const)]);
-		return [...missing].sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([memoryId, how]): Departure[] => {
+		// 不看清单里装没装下：编译单独记了一份
+		const yielded = (r.yielded ?? []).flatMap(({ memoryId, to }): Departure[] => {
+			const lead = this.store.get(ctx, to);
+			if (lead?.status === "active") return [];
+			const instead = text(lead);
+			return [{ memoryId, by: r.task.delegator, rule: text(this.store.get(ctx, memoryId)), ...(instead ? { instead } : {}) }];
+		});
+		return [...yielded, ...[...missing].sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([memoryId, how]): Departure[] => {
 			const e = this.store.get(ctx, memoryId);
 			if (!e || e.status !== "active" || levelOf(e) === 0 || (e.expiresAt !== undefined && e.expiresAt <= now) || permissionBlock(e, ctx.tenantId, r.task, r.manifest.runId) !== undefined) return [];
 			// 说组织规则过期不算数，照样带着
@@ -1417,7 +1446,7 @@ export class MemoryService {
 			const other = how === "expired" ? this.store.asks.replacementOf(ctx.tenantId, r.task.delegator, memoryId) : undefined;
 			const instead = other === undefined ? "" : text(this.store.get(ctx, other));
 			return [{ memoryId, how, by: how === "removed" ? by.get(memoryId) ?? r.task.delegator : r.task.delegator, rule: text(e), ...(instead ? { instead } : {}) }];
-		});
+		})];
 	}
 
 	/** 运行中对该任务仍然可读：当前权限、剔除、过期都要重新过一遍 */

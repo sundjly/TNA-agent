@@ -160,7 +160,12 @@ export async function reviewIrreversible(input: IrreversibleInput, model: ModelC
 		for (let attempt = kept ? 1 : 0; ; attempt++) {
 			const release = await input.admit?.();
 			if (input.admit && !release) throw new ModelError("aborted", input.signal?.aborted ? "已经取消或总时限到了" : "预算用完了");
-			const { text } = await within(model.complete({ system: SYSTEM, user, maxTokens: 8000, timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) }), input.timeoutMs + 1000, input.signal).finally(release);
+			let text: string;
+			try {
+				({ text } = await within(model.complete({ system: SYSTEM, user, maxTokens: 8000, timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) }), input.timeoutMs + 1000, input.signal));
+			} finally {
+				release?.();
+			}
 			const answer = collect(text, seen.places, found[i]!);
 			if (answer.over.length > over[i]!.length) over[i] = answer.over;
 			if (input.reviewed) input.reviewed[mark] = { findings: [...found[i]!.values()].map((f) => ({ ...f })), over: [...over[i]!], whole: answer.whole };

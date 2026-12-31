@@ -1,11 +1,11 @@
 import type { SQLInputValue } from "node:sqlite";
 import type { Actor, ContextManifest, Ctx, MemoryEntry, MemoryLayer, RoutingPolicy } from "../types.ts";
 import { hashOf, type TnaDb } from "../db.ts";
-import type { CompileAsk, CompileTask, OpenConflict, SourceState } from "./compiler.ts";
+import type { CompileAsk, CompileTask, OpenConflict, SourceState, Yielded } from "./compiler.ts";
 import { topic } from "./contradiction.ts";
 import { normalizeForDedupe } from "./gate.ts";
 import { AskStore, ASKS_MIGRATION } from "./asks.ts";
-import { QUIET_MIGRATION, SUPERSESSION_MIGRATION, SupersessionStore } from "./supersession.ts";
+import { PROPOSALS_MIGRATION, QUIET_MIGRATION, SUPERSESSION_MIGRATION, SupersessionStore } from "./supersession.ts";
 
 export const ERASED = "[已删除]";
 
@@ -49,6 +49,8 @@ export interface ManifestRecord {
 	conflicts?: OpenConflict[];
 	/** 编译时委派人提过、还没答复的 */
 	asks?: CompileAsk[];
+	/** 编译时让位给委派人纠正的规矩，装没装下都在；审阅卡的偏离只读它 */
+	yielded?: Yielded[];
 	/** 编译时组织层已有单独的保证（§5.2）；没有这个字段的是之前的清单，按当时的做法回放 */
 	orgKept?: boolean;
 	/** 编译前已滤掉别的任务与运行的私有条目，回放时要同样滤掉 */
@@ -127,7 +129,7 @@ export class MemoryStore {
 		this.#promptInUse = promptInUse;
 		// 删除的页要清零，否则硬删除后内容仍留在库文件里
 		db.raw.exec("PRAGMA secure_delete=ON");
-		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }, { id: "memory-4", sql: EVIDENCE }, { id: "memory-5", sql: LOOKUP }, SUPERSESSION_MIGRATION, ASKS_MIGRATION, QUIET_MIGRATION]);
+		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }, { id: "memory-4", sql: EVIDENCE }, { id: "memory-5", sql: LOOKUP }, SUPERSESSION_MIGRATION, ASKS_MIGRATION, QUIET_MIGRATION, PROPOSALS_MIGRATION]);
 		this.supersessions = new SupersessionStore(db);
 		this.asks = new AskStore(db);
 		this.#backfill();
@@ -179,10 +181,10 @@ export class MemoryStore {
 	}
 
 	/**
-	 * 同一范围里说的事最相近的几条现行条目：至少共有 minShared 个主题词，按占较短一方的比例排。
+	 * 同一范围里说的事最相近的几条（statuses 里的）条目：至少共有 minShared 个主题词，按占较短一方的比例排。
 	 * 每个词只看一批、只细比其中最像的一批，开销不随范围大小长；范围很大时会漏
 	 */
-	similar(ctx: Ctx, namespace: string, content: string, minShared: number, limit: number): MemoryEntry[] {
+	similar(ctx: Ctx, namespace: string, content: string, minShared: number, limit: number, statuses: readonly MemoryEntry["status"][]): MemoryEntry[] {
 		const terms = topic(content);
 		const hits = new Map<string, number>();
 		for (const term of terms) {
@@ -193,16 +195,16 @@ export class MemoryStore {
 		const near = [...hits].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1)).slice(0, COMPARED);
 		return near.flatMap(([id]) => {
 			const e = this.get(ctx, id);
-			if (e?.status !== "active") return [];
+			if (!e || !statuses.includes(e.status)) return [];
 			const theirs = topic(e.content);
 			const shared = [...terms].filter((t) => theirs.has(t)).length;
 			return shared >= minShared ? [{ e, score: shared / Math.min(terms.size, theirs.size) }] : [];
 		}).sort((a, b) => b.score - a.score || (a.e.id < b.e.id ? 1 : -1)).slice(0, limit).map((x) => x.e);
 	}
 
-	/** 一个范围里最近写过的现行条目 */
-	recent(ctx: Ctx, namespace: string, limit: number): MemoryEntry[] {
-		return this.#hydrate(ctx.tenantId, this.db.all<{ entry: string }>("SELECT entry FROM memory_current WHERE rowid IN (SELECT rowid FROM memory_current WHERE tenant_id=? AND namespace=? AND status='active' ORDER BY rowid DESC LIMIT ?) ORDER BY rowid DESC", ctx.tenantId, namespace, limit));
+	/** 一个范围里最近写过的条目 */
+	recent(ctx: Ctx, namespace: string, limit: number, statuses: readonly MemoryEntry["status"][]): MemoryEntry[] {
+		return this.#hydrate(ctx.tenantId, this.db.all<{ entry: string }>("SELECT entry FROM memory_current WHERE rowid IN (SELECT rowid FROM memory_current WHERE tenant_id=? AND namespace=? AND status IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC LIMIT ?) ORDER BY rowid DESC", ctx.tenantId, namespace, JSON.stringify(statuses), limit));
 	}
 
 	/** 第一次写入的先后：谁是后说的 */

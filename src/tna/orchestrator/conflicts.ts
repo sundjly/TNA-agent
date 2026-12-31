@@ -21,10 +21,12 @@ export const STOCK_CALLS_PER_DAY = 200;
 const DAY = 86_400_000;
 
 const today = (core: Core): number => Math.floor(core.now() / DAY);
-/** 今天还有名额就占一个 */
-function claimCall(core: Core, tenantId: string, limit: number): boolean {
+/** 今天还有名额就占一个，返回怎么退还；没有名额返回 undefined */
+function claimCall(core: Core, tenantId: string, limit: number): (() => void) | undefined {
 	const { db } = core.settings;
-	return db.run(`INSERT INTO tna_orch_compare_calls (tenant_id, day, calls) VALUES (?,?,1) ON CONFLICT (tenant_id, day) DO UPDATE SET calls=calls+1 WHERE calls<?`, tenantId, today(core), limit).changes > 0;
+	const day = today(core);
+	const { changes } = db.run(`INSERT INTO tna_orch_compare_calls (tenant_id, day, calls) VALUES (?,?,1) ON CONFLICT (tenant_id, day) DO UPDATE SET calls=calls+1 WHERE calls<?`, tenantId, day, limit);
+	return changes === 0 ? undefined : () => void db.run("UPDATE tna_orch_compare_calls SET calls=calls-1 WHERE tenant_id=? AND day=?", tenantId, day);
 }
 
 /** 旧的那条不再作数：和人纠正走同一条路 */
@@ -70,13 +72,20 @@ export function compareMemories(core: Core, tenantId: string): void {
 			// 补比不是那个任务引起的，不花它的预算
 			const taskId = window.stock ? undefined : /^(?:task|review):([^#]+)/.exec(entry.source.ref)?.[1];
 			const purse = taskId === undefined ? undefined : core.purse(tenantId, taskId);
-			const settled = purse && await purse.admit("conflicts", new AbortController().signal)();
+			// 先占名额再等余额：拿到余额之后就没有提前返回的路了
+			const refund = claimCall(core, tenantId, limitOf(window));
+			if (!refund) return;
+			const waited = AbortSignal.timeout(settings.modelTimeoutMs);
+			const settled = purse && await purse.admit("conflicts", waited)();
 			if (purse && !settled) {
+				refund();
+				if (core.stopped) return;
+				// 只是在等别的调用结账：过一会再来，别让整个租户跟着等
+				if (waited.aborted) memory.store.supersessions.postpone(tenantId, window, core.now() + DELIVERY_BACKOFF_MIN[0]! * 60_000);
 				// 那个任务没有余额了：不再花它的钱，也不能就此不比，改按存量补，占存量那份每日上限
-				memory.store.supersessions.ruled(tenantId, window, true);
+				else memory.store.supersessions.ruled(tenantId, window, true);
 				continue;
 			}
-			if (!claimCall(core, tenantId, limitOf(window))) return;
 			let found: string[];
 			try {
 				found = knownConflicts(await core.withTimeout(settings.judge({ content: entry.content, others: others.map(({ id, content }) => ({ id, content })) }, taskId ? purse!.meter("conflicts", core.meter(tenantId, taskId)) : () => {})), others);
@@ -119,9 +128,10 @@ export function settleConflict(core: Core, commands: MemoryCommands, skills: Ski
 		return { rerun };
 	}
 	const [winner, loser] = keep === "new" ? [later, earlier] : [earlier, later];
-	// 选了还没生效的那条就等于确认它，否则两条都不作数。已经生效的不归他管也能选：他只是让自己那条退下
-	if (memory.get(ctx, winner).status === "proposed") commands.confirmMemory(ctx, winner);
+	// 选了还没生效的那条就等于确认它，否则两条都不作数。已经生效的不归他管也能选：他只是让自己那条退下。
+	// 先让位再确认：同一主题的旧条目不会先被确认换掉，这一对的结论才记得下来
 	memory.settle(ctx, id, winner);
+	if (memory.get(ctx, winner).status === "proposed") commands.confirmMemory(ctx, winner);
 	return retired(core, ctx, [{ winner, loser }]);
 }
 

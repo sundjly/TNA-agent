@@ -478,12 +478,21 @@ async function verifierReport(core: Core, request: VerifyRequest, haveDiff: bool
 	// 批次串行、各有单次时限：总时限要容得下全部批次；超时后中止，别继续计费
 	const expired = new AbortController();
 	const signal = AbortSignal.any([cancel, expired.signal]);
+	const take = purse.admit("verify", signal);
+	const held: (() => void)[] = [];
+	const admit = async () => {
+		const release = await take();
+		if (release) held.push(release);
+		return release;
+	};
 	try {
-		return await core.withTimeout(core.settings.verify({ ...request, admit: purse.admit("verify", signal), signal }, purse.meter("verify", meter)), core.settings.modelTimeoutMs * DEFAULT_MAX_BATCHES);
+		return await core.withTimeout(core.settings.verify({ ...request, admit, signal }, purse.meter("verify", meter)), core.settings.modelTimeoutMs * DEFAULT_MAX_BATCHES);
 	} catch (err) {
 		return unavailable(clip(errorText(err), 200));
 	} finally {
 		expired.abort();
+		// 不理会中止的验证器也不能一直占着余额
+		for (const release of held) release();
 	}
 }
 

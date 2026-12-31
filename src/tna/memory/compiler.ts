@@ -164,7 +164,11 @@ export interface SourceState {
 export interface CompileResult {
 	sections: { instructions: string; data: string };
 	manifest: ContextManifest;
+	yielded: Yielded[];
 }
+
+/** 委派人点名纠正、还没人确认，因而没照着做的生效规矩。和清单里装没装下无关 */
+export interface Yielded { memoryId: string; to: string }
 
 export type Decision =
 	| { included: true; item: ManifestItem }
@@ -318,6 +322,16 @@ function settleOpen(conflicts: readonly OpenConflict[], entries: ReadonlyMap<str
 	}));
 }
 
+/** 纠正和它压住的规矩同时到场就算；改过几次以最后一次为准 */
+function yieldedRules(conflicts: readonly OpenConflict[], entries: ReadonlyMap<string, MemoryEntry>): Yielded[] {
+	const out = new Map<string, string>();
+	for (const c of conflicts) {
+		const [older, newer] = [entries.get(c.older), entries.get(c.newer)];
+		if (c.id === undefined && older?.status === "active" && newer?.status === "proposed" && older.namespace === newer.namespace) out.set(older.id, newer.id);
+	}
+	return [...out].map(([memoryId, to]) => ({ memoryId, to }));
+}
+
 /** 条目对该任务是否不可见；返回值只用于给有权查看者解释，清单里一律写通用说明 */
 export function permissionBlock(e: MemoryEntry, tenantId: string, task: CompileTask, runId: string, legacyOrg = false): string | undefined {
 	if (e.tenantId !== tenantId) return "其他租户";
@@ -358,7 +372,7 @@ export function loadForm(e: MemoryEntry, policy: RoutingPolicy, canExpand?: bool
 }
 
 /** 逐条给出装载或排除的决定。compileContext 与「为什么没带上」共用这一份逻辑 */
-export function routeEntries(input: CompileInput): { decisions: Map<string, Decision>; items: ManifestItem[]; tokensUsed: number } {
+export function routeEntries(input: CompileInput): { decisions: Map<string, Decision>; items: ManifestItem[]; tokensUsed: number; yielded: Yielded[] } {
 	const { task, policy, now, run } = input;
 	const vectorizer = input.vectorizer ?? ngramVectorizer;
 	const removed = new Set(input.removed);
@@ -393,7 +407,11 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 		if (path === undefined || disputed.has(e.id)) live.push(e);
 		else native.push({ entry: e, path });
 	}
-	const yields = settleOpen(input.conflicts ?? [], new Map(live.map((e) => [e.id, e])));
+	const present = new Map(live.map((e) => [e.id, e]));
+	const yields = settleOpen(input.conflicts ?? [], present);
+	const yielded = yieldedRules(input.conflicts ?? [], present);
+	/** 至少占一行标题的：点名纠正的那一对，和压住它们的那条 */
+	const owed = new Set(policy.selective ? yielded.flatMap((y) => [y.memoryId, y.to]).flatMap((id) => [id, yields.get(id)?.to ?? id]) : []);
 	const leading = new Set([...yields.values()].map((y) => y.to));
 	/** 让位给它的那些原来就置顶的，这一次由它顶上 */
 	const pinnedHere = (e: MemoryEntry): boolean => e.pinnedFor.includes(task.taskType) || asked(e, "pin", task.taskType);
@@ -530,15 +548,15 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 		}
 	}
 
-	// 哪一版策略都一样：组织规则至少占一行
+	// 哪一版策略都一样：组织规则至少占一行。点名纠正的那一对也是
 	for (const c of input.legacyOrg ? [] : effective) {
 		const out = decisions.get(c.entry.id);
-		if (c.entry.layer !== "org" || !out || out.included) continue;
+		if ((c.entry.layer !== "org" && !owed.has(c.entry.id)) || !out || out.included) continue;
 		decisions.delete(c.entry.id);
 		listed.set(c.entry.id, "只列了标题（全文放不下）");
 		const { outdated } = parts.get(c)!;
 		const content = indexTitle(c.entry);
-		take(c, { content, form: "index", tokens: estimateTokens(renderItem({ cite: "M000", layer: "org", content, outdated })), outdated });
+		take(c, { content, form: "index", tokens: estimateTokens(renderItem({ cite: "M000", layer: c.entry.layer, content, outdated, unconfirmed: marked(c.entry) })), outdated });
 	}
 
 	// 让位的跟着压住它的那条：那条没带上，它也不带。两条往往只在一点上冲突，标题说不全又放得下就给全文
@@ -557,7 +575,7 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 		const { tokens } = part;
 		const lead = decisions.get(by.to);
 		if (!taken.has(by.to)) skip(c.entry.id, lead && !lead.included ? lead.cause : "budget", "有说法不同、应以它为准的另一条，那条没有带上，这条也不单独带");
-		else if (tokensUsed + tokens > limit && (c.entry.layer !== "org" || input.legacyOrg)) skip(c.entry.id, "budget", "有说法不同、应以它为准的另一条；这条的标题放不下");
+		else if (tokensUsed + tokens > limit && (c.entry.layer !== "org" || input.legacyOrg) && !owed.has(c.entry.id)) skip(c.entry.id, "budget", "有说法不同、应以它为准的另一条；这条的标题放不下");
 		else {
 			tokensUsed += tokens;
 			items.push({ ...item(c, part, `有说法不同的另一条，待确认，冲突的那一点先按那条做；${c.reason}`), pinned: false, pendingSupersededBy });
@@ -577,7 +595,7 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 		...(rest.pendingSupersededBy ? { pendingSupersededBy: { ...rest.pendingSupersededBy, cite: cites.get(rest.pendingSupersededBy.memoryId)! } } : rest.form === "index" ? { reason: `${listed.get(rest.memoryId)!}，${rest.reason}` } : {}),
 	}));
 	for (const i of numbered) decisions.set(i.memoryId, { included: true, item: i });
-	return { decisions, items: numbered, tokensUsed };
+	return { decisions, items: numbered, tokensUsed, yielded };
 }
 
 export function inputHashOf(input: CompileInput): string {
@@ -599,7 +617,7 @@ export function inputHashOf(input: CompileInput): string {
 const SAMPLE_CAP = 50;
 
 export function compileContext(input: CompileInput): CompileResult {
-	const { decisions, items, tokensUsed } = routeEntries(input);
+	const { decisions, items, tokensUsed, yielded } = routeEntries(input);
 	const excludedCounts: Record<ExclusionCause, number> = { permission: 0, budget: 0, relevance: 0, stale: 0, user_removed: 0 };
 	const excluded: ExcludedItem[] = [];
 	for (const [memoryId, d] of decisions) {
@@ -621,6 +639,7 @@ export function compileContext(input: CompileInput): CompileResult {
 	const header = !index && !dataIndex ? "" : input.canExpand === false ? "记忆目录（只列了标题，这次没有工具能读全文。和本任务有关、标题又说不全的，先在仓库里找依据，找不到就在报告里写明）：" : "记忆目录（只列了标题。动手前扫一遍，和本任务有关的先用 memory_expand 按编号读全文，再照着做）：".replace("memory_expand", () => input.expandWith ?? "memory_expand");
 
 	return {
+		yielded,
 		sections: {
 			instructions: [instructions && `工作记忆（用到某条时请引用其编号）：\n${instructions}`, header && [header, index].filter(Boolean).join("\n")].filter(Boolean).join("\n\n"),
 			data: dataBody ? fenceData(dataBody) : "",

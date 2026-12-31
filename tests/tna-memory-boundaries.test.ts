@@ -237,6 +237,62 @@ test("说它过期、纠正之后又说过期、拿自己的提议替代：都�
 	assert.equal(h.app.card(olivia, id).card.deviations, undefined);
 });
 
+/** 直接存，不触发比对：要的只是占地方 */
+const fill = (h: Harness, who: Ctx, content: (i: number) => string, count: number): void => {
+	const { store } = h.app.memory;
+	const model = raw(h, say(h, content(0), who, mine(who)));
+	h.db.tx(() => { for (let i = 1; i < count; i++) store.save({ ...model, id: `note_${i}`, version: 0, content: content(i) }, who.actor); });
+};
+const LONG = "修复登录要用 react-captcha 做验证码，验证失败三次以后必须锁定账号十分钟并且写审计日志，任何人不得绕过这个检查";
+
+for (const size of [40, 52, 64]) test(`个人备忘占满了目录（每条 ${size} 字）：纠正过的规矩仍留一行，算偏离，不自动验收`, async (h) => {
+	l4(h);
+	const rule = say(h, LONG);
+	const fix = h.app.correctMemory(bob, rule, "修复登录要用 turnstile 做验证码").memory.id;
+	fill(h, bob, (i) => `备忘 ${i} ${"甲乙丙丁戊己庚辛".repeat(30).slice(0, size)}`, 420);
+	const id = await auto(h, "bob");
+	assert.deepEqual([h.task(id).state, loaded(h, id, rule)?.pendingSupersededBy?.memoryId, loaded(h, id, fix) !== undefined], ["in_review", fix, true]);
+	assert.deepEqual(h.app.card(olivia, id).card.deviations, [{ memoryId: rule, by: "bob", rule: LONG, instead: "修复登录要用 turnstile 做验证码" }]);
+}, { agentTools: true });
+
+it("不变量：条目多少、长短、预算怎么变，点名纠正而让位的规矩都在偏离清单里，也都至少占一行", async () => {
+	let squeezed = 0;
+	for (let seed = 1; seed <= 60; seed++) {
+		let x = seed * 2654435761 % 4294967296;
+		const next = (n: number): number => {
+			x = (x * 1664525 + 1013904223) % 4294967296;
+			return Math.floor(x / 4294967296 * n);
+		};
+		const long = (n: number): string => "甲乙丙丁戊己庚辛".repeat(300).slice(0, n);
+		const h = harness();
+		await h.app.start();
+		try {
+			const { memory } = h.app;
+			const owed: string[] = [];
+			for (let i = 0; i <= next(3); i++) {
+				const rule = say(h, `第 ${i} 个接口的超时时间是 3 秒，${long(next(500))}`, olivia, next(2) ? { namespace: "procedural:web", layer: "procedural" } : {});
+				for (let k = 0; k <= next(3); k++) h.app.correctMemory(bob, rule, `第 ${i} 个接口的超时时间是 ${30 + k} 秒，${long(next(500))}`);
+				if (next(2)) say(h, `第 ${i} 个接口的超时时间是 9 秒`, next(2) ? root : olivia, next(2) ? ORG : {});
+				owed.push(rule);
+			}
+			await h.idle();
+			// 被后来的定论换掉的不算
+			const rules = owed.filter((r) => raw(h, r).status === "active");
+			fill(h, bob, (i) => `备忘 ${i} ${long(20 + next(next(2) ? 60 : 400))}`, 1 + next(700));
+			const limits = [{}, { maxBytes: 2000 + next(30_000) }, { maxChars: 500 + next(8000) }][next(3)]!;
+			const { manifest } = memory.compileFor(bob, { id: "probe", taskType: "bug-fix", project: "web", goal: "调接口的超时时间", criteria: [], constraints: [], namespaces: ["org", "project:web", "procedural:web", "user:bob"], delegator: "bob", repos: ["site"] }, { runId: "r1", canExpand: next(2) === 0, ...limits });
+			const why = `种子 ${seed} ${JSON.stringify(limits)}`;
+			if ((manifest.excludedCounts.budget ?? 0) > 0) squeezed++;
+			assert.deepEqual(new Set(memory.departures(root, manifest.id).map((d) => d.memoryId)), new Set(rules), why);
+			for (const r of rules) assert.ok(manifest.items.some((i) => i.memoryId === r), `${why}：${r} 一行都没留`);
+			assert.equal(memory.replay(bob, manifest.id).identical, true, why);
+		} finally {
+			await h.close();
+		}
+	}
+	assert.ok(squeezed > 20, `真挤掉过东西的只有 ${squeezed} 次，等于没试`);
+});
+
 test("在任务里剔除了生效中的规矩：算偏离；组织规则只有管理员剔除得了，剔除了也算；个人偏好不算", async (h) => {
 	l4(h);
 	const [rule, org, habit] = [say(h, RULE), say(h, "修复登录必须留审计日志", root, ORG), say(h, "修复登录时先列计划", bob, mine(bob))];

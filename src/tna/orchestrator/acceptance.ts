@@ -36,17 +36,7 @@ export function deviations(core: Core, ctx: Ctx, task: Task): NonNullable<Review
 	for (const t of isParent(task) ? liveChildren(core, task) : [task]) {
 		const id = t.manifests.at(-1);
 		if (id === undefined) continue;
-		// 看卡的人看不见的内容，清单里已经换掉了
-		const { items } = core.memory.manifest(ctx, id);
-		// 能不能看到让位给谁也按人过滤，所以从存的那份认
-		for (const { memoryId, pendingSupersededBy: by, unconfirmed } of core.memory.store.getManifest(t.tenantId, id)!.manifest.items) {
-			if (!by || by.supersession !== undefined || unconfirmed) continue;
-			const lead = core.memory.store.get(core.sys(t.tenantId), by.memoryId);
-			if (lead?.status === "active") continue;
-			const said = (which: string): string => clip(items.find((i) => i.memoryId === which)?.content ?? "", 200);
-			found.set(`${memoryId} ${by.memoryId}`, { memoryId, rule: said(memoryId), instead: said(by.memoryId), by: t.ownership.delegator });
-		}
-		for (const { rule, instead, ...d } of core.memory.departures(ctx, id)) found.set(`${d.memoryId} ${d.how}`, { ...d, rule: clip(rule || d.memoryId, 200), ...(instead ? { instead: clip(instead, 200) } : {}) });
+		for (const { rule, instead, ...d } of core.memory.departures(ctx, id)) found.set(`${d.memoryId} ${d.how ?? d.by}`, { ...d, rule: clip(rule || d.memoryId, 200), ...(instead ? { instead: clip(instead, 200) } : {}) });
 	}
 	return [...found.values()];
 }
