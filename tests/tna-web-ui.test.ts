@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, describe, test } from "node:test";
-import { placed } from "./fixtures/web-placed.ts";
+import { placed, traffic } from "./fixtures/web-placed.ts";
 
 let chromium: any;
 try {
@@ -394,14 +394,15 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		let lost = false;
 		fx.hooks.fail = (e: any) => (!lost && e.path.endsWith("/accept") ? ((lost = true), "after") : undefined);
 		await until(async () => !(await acceptButton(page).isDisabled()), "可接受");
-		// 服务端已执行但没发事件给本页之前就重试
-		fx.hooks.delay = async (e: any) => {
-			if (e.path.endsWith("/card")) await new Promise((r) => setTimeout(r, 600));
-		};
+		// 服务端已执行，本页还没读到新内容就重试：新内容扣到重试发出为止
+		let read = () => {};
+		const unread = new Promise<void>((r) => (read = r));
+		fx.hooks.delay = (e: any) => (e.path.endsWith("/card") ? unread : undefined);
 		await acceptButton(page).click();
 		await page.locator(".flash.bad").waitFor();
-		// 点之前事件可能已经到了，按钮随之换掉：那就不用重试
-		if ((await acceptButton(page).count()) > 0 && !(await acceptButton(page).isDisabled())) await acceptButton(page).click({ timeout: 1500 }).catch(() => {});
+		await acceptButton(page).click();
+		await until(() => writes(fx, "t-purge/accept").length === 2, "重试发出");
+		read();
 		await page.locator(".second-step").waitFor();
 		assert.equal(fx.db.tasks.get("t-purge").reviewConfirmations.length, 1);
 		assert.equal(state(fx, "t-purge"), "in_review");
@@ -416,6 +417,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		// 掐断事件流时 Chromium 自己会记一条网络错误
 		const s = await open({ hash: "#/review/t-auth", allowNetwork: "ERR_INCOMPLETE_CHUNKED_ENCODING" });
 		const { page, fx } = s;
+		const net = traffic(page);
 		await page.locator('#conn[data-status="live"]').waitFor();
 		await expand(page, "unverified");
 		fx.touch("t-auth", (t: any) => t.risk.unverified.push("后台新增的缺口"));
@@ -436,8 +438,9 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.evaluate(() => (location.hash = "#/review/t-purge"));
 		await until(() => release, "慢请求发出");
 		await go(page, "#/review/t-bug1");
+		const late = net.response(/\/t-purge\/card$/);
 		release!();
-		await page.waitForTimeout(150);
+		await late;
 		assert.match(await page.locator("#view h1").innerText(), /商城站重复提交/);
 
 		assert.deepEqual(s.problems, []);
@@ -477,6 +480,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 	test("留过话的提问：写明不会自动处理，可以让它按留言重新来；侧栏读收件箱不算看过", async () => {
 		const s = await open();
 		const { page, fx } = s;
+		const net = traffic(page);
 		const reads: string[] = [];
 		page.on("request", (r: any) => { if (new URL(r.url()).pathname.endsWith("/api/v1/inbox")) reads.push(new URL(r.url()).search); });
 		fx.touch("t-decide", (t: any) => Object.assign(t.decisionRequests[0], { id: "decision_1", replied: { by: "lin", at: Date.now() } }));
@@ -503,7 +507,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.evaluate(() => { delete (document as any).hasFocus; window.dispatchEvent(new Event("focus")); });
 		await until(() => reads.some((q) => q === "?viewing=1"), "回到眼前再读一次");
 		// 不在眼前时发出的那次还没读完，人就回来了
-		await page.waitForTimeout(300);
+		await net.quiet();
 		let free = () => {};
 		const gate = new Promise<void>((r) => (free = r));
 		await page.route(/\/inbox$/, async (route: any) => { await gate; await route.continue(); });
@@ -524,6 +528,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 	test("数字键只选中决策选项，回车才生效；过程步骤点开才看", async () => {
 		const s = await open({ hash: "#/task/t-decide" });
 		const { page, fx } = s;
+		const net = traffic(page);
 		const options = page.locator(".ask-dock .btn.option");
 		await options.first().waitFor();
 		const steps = page.locator(".steps-head").first();
@@ -534,7 +539,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator("#view").focus();
 		await page.keyboard.press("2");
 		assert.equal(await options.nth(1).evaluate((el: Element) => el === document.activeElement), true);
-		await page.waitForTimeout(100);
+		await net.quiet();
 		assert.equal(writes(fx, "/decide").length + writes(fx, "/decisions").length, 0);
 		assert.equal(state(fx, "t-decide"), "waiting", "只按数字不算决定");
 		await page.keyboard.press("Enter");
@@ -625,6 +630,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 	test("手机：无横向滚动、点按区域足够大、决策与 R3 审阅可完成", async () => {
 		const s = await open({ viewport: { width: 390, height: 844 } });
 		const { page, fx } = s;
+		const net = traffic(page);
 		await page.locator(".item-row").first().waitFor();
 		assert.equal(await overflow(page), 0);
 		assert.deepEqual(await smallTargets(page), []);
@@ -633,9 +639,9 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.deepEqual(await smallTargets(page), [], "抽屉里的点按区域");
 		await page.locator(".scrim").tap({ position: { x: 370, y: 400 } });
 		await until(async () => !(await page.locator("#side").isVisible()), "点外面收起抽屉");
-		// 事件流接通后会重读一次并重绘；点按落在重绘当中会丢，等它过去
+		// 事件流接通后会重读一次并重绘，等它过去
 		await until(() => fx.log.filter((e: any) => e.path === "/inbox").length >= 2, "接通后的重读");
-		await page.waitForTimeout(100);
+		await net.quiet();
 		assert.equal(await page.locator('li[data-id="decision:t-decide:d-1"] .keys').isVisible(), false, "没有键盘就不提按数字键");
 		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().tap();
 		await until(() => state(fx, "t-decide") === "running", "手机决策");
@@ -1156,6 +1162,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 	test("聚合卡：相同改动只看一次，文件头写明仓库和子任务；自己操作后不提示内容更新", async () => {
 		const s = await open({ hash: "#/review/t-login" });
 		const { page, fx } = s;
+		const net = traffic(page);
 		const shared = page.locator(".file", { has: page.locator(".path", { hasText: "src/captcha.js" }) });
 		await shared.first().waitFor();
 		assert.equal(await shared.count(), 1);
@@ -1170,7 +1177,10 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		fx.hooks.afterChanges = (t: any) => (t.risk = { ...(t.risk ?? {}), level: "R2", reasons: ["返工中"], sensitiveSurfaces: [], irreversible: [], unverified: ["返工中"], novelty: [], engineVersion: "r" });
 		await page.getByRole("button", { name: "提交修改要求" }).click();
 		await page.locator(".action-bar", { hasText: "当前状态" }).waitFor();
-		await page.waitForTimeout(400);
+		// 自己操作完重读一次，事件流说有变化再重读一次：两次都画过才算数
+		const reads = () => fx.log.slice(fx.log.findIndex((e: any) => e.path.endsWith("/request-changes"))).filter((e: any) => e.path.endsWith("/t-login/card"));
+		await until(() => reads().length >= 2, "事件引起的重读");
+		await net.quiet();
 		assert.equal(await page.locator(".notice", { hasText: "内容刚刚更新" }).count(), 0);
 		assert.deepEqual(s.problems, []);
 		await s.close();

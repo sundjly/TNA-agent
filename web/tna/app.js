@@ -687,12 +687,13 @@ document.addEventListener("compositionend", () => {
 	render();
 });
 document.addEventListener("pointerdown", (e) => (dragging = Boolean(e.target.closest?.(".compare-range, .region-layer"))), true);
-// 触屏上 click 比 pointerup 晚一点到；按住不放也不能一直不画
+// 触屏上 click 比 pointerup 晚一点到。松开的消息可能丢（比如弹出了系统菜单），所以按着也有上限；
+// 用鼠标时画过之后这一下就丢了，上限要比手慢的人、忙不过来的机器更宽
 const pressFor = (ms) => {
 	clearTimeout(pressing);
 	pressing = setTimeout(lifted, ms);
 };
-window.addEventListener("pointerdown", () => pressFor(1000), true);
+window.addEventListener("pointerdown", () => pressFor(3000), true);
 window.addEventListener("pointerup", () => pressing && pressFor(80), true);
 // blur 不能在捕获阶段听：按下时别的控件失焦也会到这里
 for (const [type, early] of [["click", true], ["pointercancel", true], ["blur", false]]) window.addEventListener(type, lifted, early);
