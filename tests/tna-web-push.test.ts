@@ -115,9 +115,16 @@ describe("推送（浏览器）", { skip: chromium ? false : "没有可用的 Pl
 		const cdp = await context.newCDPSession(page);
 		const registered = new Promise<string>((resolve) => cdp.on("ServiceWorker.workerRegistrationUpdated", (e: any) => e.registrations[0] && resolve(e.registrations[0].registrationId)));
 		await cdp.send("ServiceWorker.enable");
+		// 等它自己说弹完了再去查，只查一次。不能边等边查：通知已经登记、还没显示出来的那一刻去查，浏览器会当它是过期的删掉，之后就一直查不到
+		const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+		await worker.evaluate(() => {
+			const { registration } = self as any;
+			const show = registration.showNotification.bind(registration);
+			(self as any).shown = new Promise<void>((resolve) => (registration.showNotification = (...args: unknown[]) => show(...args).then(resolve)));
+		});
 		await cdp.send("ServiceWorker.deliverPushMessage", { origin: fx.url, registrationId: await registered, data: JSON.stringify({ category: "decision", lang: "zh" }) });
 		const titles = () => page.evaluate(async () => (await (await navigator.serviceWorker.getRegistration("/tna/"))!.getNotifications()).map((n) => n.title));
-		for (let i = 0; i < 100 && (await titles()).length === 0; i++) await page.waitForTimeout(50);
+		assert.equal(await worker.evaluate(() => Promise.race([(self as any).shown.then(() => "弹了"), new Promise((r) => setTimeout(r, 8000, "8 秒没弹"))])), "弹了");
 		assert.deepEqual(await titles(), ["有一项决策等你"]);
 
 		await toggle.uncheck();

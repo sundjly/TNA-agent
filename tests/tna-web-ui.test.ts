@@ -716,23 +716,31 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		test(`登录失效、页面还没重载时地址又变了（${late ? "重载已经开始" : "重载之前"}${old ? "，没有 Navigation API 的浏览器" : ""}）：原因照样说`, async () => {
 			const s = await open({ allow: [401] });
 			const { page } = s;
-			await page.context().clearCookies();
 			await page.evaluate(([old, late]: readonly [boolean, boolean]) => {
 				if (old) Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
 				const real = history.replaceState;
 				history.replaceState = function (state: any, title: string, url?: any) {
 					real.call(this, state, title, url);
-					if (!state?.signout) return;
+					if (!state?.lang) return;
 					history.replaceState = real;
 					// 重载是异步的，点链接、按后退正好落在这中间
-					const click = () => void (location.hash = "#/memory");
+					const click = () => {
+						location.hash = "#/memory";
+						// 页面马上要没了，只有这里记得住：证明地址确实在这中间变过
+						sessionStorage.setItem("test-moved", location.hash);
+					};
 					if (late) queueMicrotask(click);
 					else click();
 				};
-				location.hash = "#/cockpit";
-			}, [old, late] as const).catch((err: unknown) => assert.match(String(err), /navigation/));
+			}, [old, late] as const);
+			// 先埋好再清：后台请求可能先一步收到 401
+			await page.context().clearCookies();
+			await page.evaluate(() => void (location.hash = "#/cockpit")).catch((err: unknown) => assert.match(String(err), /navigation/));
 			await page.locator("#login-error", { hasText: "登录已失效" }).waitFor();
-			assert.equal(await page.evaluate(() => sessionStorage.length), 0, "看过就不留");
+			assert.deepEqual(await page.evaluate(() => [{ ...sessionStorage }, window.name, location.hash]), [{ "test-moved": "#/memory" }, "", ""], "看过就不留，也不落在上一个人点的页上");
+			await page.reload();
+			await page.locator("#login").waitFor();
+			assert.equal(await page.locator("#login-error").textContent(), "", "再刷新就不说了");
 			assert.deepEqual(s.problems, []);
 			await s.close();
 		});
