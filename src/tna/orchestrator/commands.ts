@@ -180,7 +180,10 @@ export interface TnaCommands {
 
 	inbox(ctx: Ctx): InboxResult;
 	resolveDecision(ctx: Ctx, taskId: string, requestId: DecisionRequest["id"], option: number, note?: string): Task;
-	card(ctx: Ctx, taskId: string): { card: ReviewCard; version: number };
+	/** 提问之后留过话：撤下提问，让 agent 按留言重新来 */
+	followReply(ctx: Ctx, taskId: string, requestId: string): Task;
+	/** watching=false：页面在后台自己刷新，不算人打开过 */
+	card(ctx: Ctx, taskId: string, watching?: boolean): { card: ReviewCard; version: number };
 	/** R3 的第一次调用只记确认；confirmed 达到 required 才验收 */
 	accept(ctx: Ctx, taskId: string, input: AcceptInput): { task: Task; confirmed: number; required: number };
 	requestChanges(ctx: Ctx, taskId: string, input: { expectedVersion: number; summary: string; commentIds?: string[]; cause?: ReviewComment["cause"]; theme?: string; attentionMs?: number }): Task;

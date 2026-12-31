@@ -10,7 +10,12 @@ import { criterionOf, sameTheme } from "./themes.ts";
 export interface Unit { taskType: string; repo: string }
 export type Outcome =
 	| "accepted_as_is" | "accepted_after_changes" | "rejected" | "auto_accepted"
-	| "spot_check_pass" | "spot_check_fail" | "escaped";
+	| "spot_check_pass" | "spot_check_fail" | "escaped"
+	/** 要求修改（或被人接管）之后取消：没有通过 */
+	| "abandoned"
+	/** 抽中了但没人真的看成：看得不够就接受、被接管、被取消 */
+	| "spot_check_none";
+export type SpotOutcome = Extract<Outcome, "auto_accepted" | "spot_check_pass" | "spot_check_fail" | "spot_check_none">;
 export type Rollback =
 	| { by: "unit"; taskType: string; repo: string; reason: string }
 	| { by: "confirmer"; confirmer: string; reason: string }
@@ -30,6 +35,8 @@ export interface AutoAcceptDecision { accept: boolean; policyId?: string; sample
 const LEVELS: readonly AutonomyLevel[] = ["L0", "L1", "L2", "L3", "L4"];
 const minLevel = (...levels: AutonomyLevel[]): AutonomyLevel => LEVELS[Math.min(...levels.map((l) => LEVELS.indexOf(l)))]!;
 const STREAK = 20;
+/** 出过事的看多久 */
+const BAD_DAYS = 30;
 const THEME_RUN = 3;
 const PROPOSED_SAMPLE_RATE = 0.1;
 /** 自动验收必须有人抽着看：不抽检的 L4，错了没人会知道 */
@@ -38,7 +45,7 @@ export const MIN_SAMPLE_RATE = 0.05;
 export const CALIBRATION_DOWNGRADE = "校准后降级";
 const NAMED_PLANT = /校准未检出：[^）\n]*/g;
 /** 打断连续原样接受的结果；downgrade 是降级时写入的标记 */
-const BREAKERS = ["accepted_after_changes", "rejected", "spot_check_fail", "escaped", "downgrade"];
+const BREAKERS = ["accepted_after_changes", "rejected", "abandoned", "spot_check_fail", "escaped", "downgrade"];
 
 /**
  * 抽样由任务 id 与库内私有种子共同决定：可复现，但执行者算不出自己会不会被抽中。
@@ -158,6 +165,12 @@ DELETE FROM review_themes WHERE theme IN ('按评论修改','addressthecomments'
 		return row.status === "active" ? minLevel(requested, row.level) : minLevel(requested, row.level, this.#defaultMax);
 	}
 
+	/** 这个单元此刻有效的等级；授权被降级或撤销过、还没重新批的算 L0 */
+	standing(ctx: Ctx, taskType: string, repo: string): AutonomyLevel {
+		const row = this.#applicable(ctx.tenantId, { taskType, repo });
+		return row === undefined ? this.#defaultMax : row.status === "active" ? row.level : "L0";
+	}
+
 	/** 这几个仓库上此刻有效的 L4 授权；起草与确认契约时写进契约 */
 	l4Grants(ctx: Ctx, taskType: string, repos: readonly string[]): GrantRef[] {
 		return repos.flatMap((repo) => {
@@ -246,7 +259,7 @@ DELETE FROM review_themes WHERE theme IN ('按评论修改','addressthecomments'
 		if (!taskType || !repo || repo === "*" || !taskId) throw new TnaError("invalid_input", "审阅结果必须落在具体单元上");
 		return this.#db.tx(() => {
 			// 重试的重复记录不能凑出连续次数。负面结果不去重：同一任务的第二个缺陷照样要收回授权
-			if (["accepted_as_is", "auto_accepted", "spot_check_pass"].includes(outcome) && this.#db.get("SELECT 1 AS ok FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND task_id=? AND outcome=?", ctx.tenantId, taskType, repo, taskId, outcome)) {
+			if (["accepted_as_is", "auto_accepted", "spot_check_pass", "spot_check_none", "abandoned"].includes(outcome) && this.#db.get("SELECT 1 AS ok FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND task_id=? AND outcome=?", ctx.tenantId, taskType, repo, taskId, outcome)) {
 				return { downgraded: false };
 			}
 			this.#db.run("INSERT INTO review_outcomes (tenant_id,task_type,repo,task_id,outcome,by_id,at,counted) VALUES (?,?,?,?,?,?,?,?)", ctx.tenantId, taskType, repo, taskId, outcome, by, this.#db.clock.now(), input.counted === false ? 0 : 1);
@@ -259,20 +272,42 @@ DELETE FROM review_themes WHERE theme IN ('按评论修改','addressthecomments'
 		});
 	}
 
-	/** 该单元最近 n 次有结论的任务：接受了几次，这段时间里有没有出过事。风险引擎据此判断「历史通过率高」 */
+	/**
+	 * 该单元最近 n 次由人下的结论里，看过之后原样接受了几次；近期有没有出过事。风险引擎据此判断「历史通过率高」（§7.1）。
+	 * 自动验收和没看过的接受两边都不进。出事看最近 30 天，或那 n 次之内，取大的：后来接受得再多也挤不出去。
+	 */
 	recentRecord(ctx: Ctx, unit: Unit, n = STREAK): { concluded: number; accepted: number; bad: number } {
 		const rows = this.#db.all<{ seq: number; outcome: string }>(
-			"SELECT seq, outcome FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN ('accepted_as_is','accepted_after_changes','auto_accepted','rejected') ORDER BY seq DESC LIMIT ?",
+			"SELECT seq, outcome FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND (outcome IN ('accepted_after_changes','rejected','abandoned') OR (outcome='accepted_as_is' AND counted=1)) ORDER BY seq DESC LIMIT ?",
 			ctx.tenantId, unit.taskType, unit.repo, n);
-		const { bad } = this.#db.get<{ bad: number }>("SELECT COUNT(*) AS bad FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN ('escaped','spot_check_fail') AND seq>=?",
-			ctx.tenantId, unit.taskType, unit.repo, rows.at(-1)?.seq ?? 0)!;
-		return { concluded: rows.length, accepted: rows.filter((r) => r.outcome !== "rejected").length, bad };
+		const { bad } = this.#db.get<{ bad: number }>("SELECT COUNT(*) AS bad FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN ('escaped','spot_check_fail') AND (at>=? OR seq>=?)",
+			ctx.tenantId, unit.taskType, unit.repo, this.#db.clock.now() - BAD_DAYS * 86_400_000, rows.at(-1)?.seq ?? 0)!;
+		return { concluded: rows.length, accepted: rows.filter((r) => r.outcome === "accepted_as_is").length, bad };
+	}
+
+	/** 累计：看过之后原样接受、拒绝、逃逸各几个任务 */
+	tally(ctx: Ctx, unit: Unit): { accepted: number; rejected: number; escaped: number } {
+		return this.#db.get<{ accepted: number; rejected: number; escaped: number }>(
+			`SELECT COUNT(DISTINCT CASE WHEN outcome='accepted_as_is' AND counted=1 THEN task_id END) AS accepted, COUNT(DISTINCT CASE WHEN outcome='rejected' THEN task_id END) AS rejected,
+			 COUNT(DISTINCT CASE WHEN outcome='escaped' THEN task_id END) AS escaped FROM review_outcomes WHERE tenant_id=? AND task_type=? AND (repo=? OR ?='*')`,
+			ctx.tenantId, unit.taskType, unit.repo, unit.repo)!;
+	}
+
+	/** 生效中的 L4 里，看过之后原样接受不满 20 次的：不自动收回，授权页写明依据不足 */
+	weakGrants(ctx: Ctx): { id: string; accepted: number; needed: number }[] {
+		return this.listGrants(ctx).filter((g) => g.status === "active" && g.level === "L4")
+			.map((g) => ({ id: g.id, accepted: this.tally(ctx, g).accepted, needed: STREAK })).filter((g) => g.accepted < STREAK);
+	}
+
+	/** 这个任务记过这几种结果里的哪一种没有 */
+	recorded(ctx: Ctx, taskId: string, ...outcomes: Outcome[]): boolean {
+		return this.#db.get(`SELECT 1 AS ok FROM review_outcomes WHERE tenant_id=? AND task_id=? AND outcome IN (${outcomes.map(() => "?").join(",")}) LIMIT 1`, ctx.tenantId, taskId, ...outcomes) !== undefined;
 	}
 
 	/** 某个时刻以来的自动验收和抽检结果，一条一个任务；驾驶舱用 */
-	spotChecks(ctx: Ctx, since: number): { taskId: string; outcome: "auto_accepted" | "spot_check_pass" | "spot_check_fail"; at: number }[] {
-		return this.#db.all<{ task_id: string; outcome: "auto_accepted" | "spot_check_pass" | "spot_check_fail"; at: number }>(
-			"SELECT task_id, outcome, MAX(at) AS at FROM review_outcomes WHERE tenant_id=? AND at>=? AND outcome IN ('auto_accepted','spot_check_pass','spot_check_fail') GROUP BY task_id, outcome ORDER BY at DESC", ctx.tenantId, since)
+	spotChecks(ctx: Ctx, since: number): { taskId: string; outcome: SpotOutcome; at: number }[] {
+		return this.#db.all<{ task_id: string; outcome: SpotOutcome; at: number }>(
+			"SELECT task_id, outcome, MAX(at) AS at FROM review_outcomes WHERE tenant_id=? AND at>=? AND outcome IN ('auto_accepted','spot_check_pass','spot_check_fail','spot_check_none') GROUP BY task_id, outcome ORDER BY at DESC", ctx.tenantId, since)
 			.map((r) => ({ taskId: r.task_id, outcome: r.outcome, at: r.at }));
 	}
 

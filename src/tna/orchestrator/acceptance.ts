@@ -29,22 +29,36 @@ export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 	return { ...card, ...(task.relations.rivals?.length ? { rivals: compareRivals(core, task) } : {}), ...(steps ? { stepReview: steps } : {}) };
 }
 
-/** 自主授权的单元：任务类型 × 仓库；父任务按子任务计 */
+/** 自主授权的单元：任务类型 × 仓库。父任务涉及哪些看子任务，但同一个单元只算一次，记在父任务名下：人只接受了一次 */
 export function unitsOf(core: Core, task: Task): { taskType: string; repo: string; taskId: string }[] {
-	return (isParent(task) ? liveChildren(core, task) : [task]).flatMap((t) => {
+	const live = liveChildren(core, task);
+	const units = new Map<string, { taskType: string; repo: string; taskId: string }>();
+	for (const t of !isParent(task) ? [task] : live.length ? live : childrenOf(core, task)) {
 		const repos = writableRepos(t.scope);
-		return (repos.length ? repos : [repoOf(core, t)]).map((repo) => ({ taskType: t.taskType, repo, taskId: t.id }));
-	});
+		for (const repo of repos.length ? repos : [repoOf(core, t)]) units.set(`${t.taskType}\0${repo}`, { taskType: t.taskType, repo, taskId: task.id });
+	}
+	return [...units.values()];
 }
 
 /** 接受的人看得够不够认真：不够的不计入连续次数；节奏报警期间不提议放宽授权 */
 export interface AcceptQuality { counted: boolean; hold: boolean }
 
 export function recordOutcome(core: Core, ctx: Ctx, task: Task, outcome: Outcome, quality?: AcceptQuality): void {
-	for (const unit of unitsOf(core, task)) {
-		core.autonomy.recordOutcome(ctx, { ...unit, outcome, by: ctx.actor.id, ...quality });
-		core.settings.db.run("INSERT OR IGNORE INTO tna_orch_outcomes (tenant_id, task_type, repo, task_id, outcome) VALUES (?,?,?,?,?)", ctx.tenantId, unit.taskType, unit.repo, unit.taskId, outcome);
-	}
+	for (const unit of unitsOf(core, task)) core.autonomy.recordOutcome(ctx, { ...unit, outcome, by: ctx.actor.id, ...quality });
+}
+
+/** 抽中了却没人看成就离开了审阅：留一条记录，不当作通过 */
+export function recordUnseenSample(core: Core, ctx: Ctx, task: Task): void {
+	if (isSampledNow(core, task) && !core.autonomy.recorded(ctx, task.id, "spot_check_pass", "spot_check_fail")) recordOutcome(core, ctx, task, "spot_check_none");
+}
+
+/** 取消也是一种结论：要求修改或接管之后取消的、打开看过结果就取消的，算没通过。子任务并在父任务上算，拒绝的已经记过 */
+export function recordCancelled(core: Core, task: Task): void {
+	const ctx = core.sys(task.tenantId);
+	if (task.relations.parent) return;
+	recordUnseenSample(core, ctx, task);
+	const seen = core.pace.viewedMs(task.tenantId, task.id, task.submissions) !== undefined;
+	if ((seen || core.state(task.tenantId, task.id).reworked) && !core.autonomy.recorded(ctx, task.id, "rejected")) recordOutcome(core, ctx, task, "abandoned");
 }
 
 /**

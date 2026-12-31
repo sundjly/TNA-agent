@@ -38,7 +38,7 @@ test("新颖：最近 20 次接受不到九成，或期内出过逃逸缺陷、�
 	assert.equal(at({ concluded: 20, accepted: 18, bad: 0 }).level, "R0", "正好九成");
 	const low = at({ concluded: 20, accepted: 17, bad: 0 });
 	assert.equal(low.level, "R1");
-	assert.match(low.novelty.join("\n"), /同类任务最近 20 次只接受了 17 次/);
+	assert.match(low.novelty.join("\n"), /同类任务最近 20 次人工审阅只有 17 次原样接受/);
 	const bad = at({ concluded: 20, accepted: 20, bad: 1 });
 	assert.equal(bad.level, "R1");
 	assert.match(bad.novelty.join("\n"), /逃逸缺陷或抽检失败/);

@@ -621,7 +621,7 @@ export function pendingAsks(core: Core, ctx: Ctx): InboxDraft[] {
 			id: `route:${id}`, category: "decision" as const, taskId: first.id, title: clip(record.text.split("\n")[0]!, 80), project: first.project, blocking: 0, ask: question, since: at, digestible: false, routes: record.pending.options,
 			decision: {
 				id, taskId: first.id, kind: "choice" as const, question, options, recommended: record.pending.risky ? options.length - 1 : 0,
-				timeout: { afterMin: ASK_TIMEOUT_MIN, defaultOption: options.length - 1 }, createdAt: at, status: "open" as const,
+				timeout: { afterMin: ASK_TIMEOUT_MIN, defaultOption: options.length - 1 }, createdAt: at, shownAt: at, status: "open" as const,
 			},
 		}];
 	});

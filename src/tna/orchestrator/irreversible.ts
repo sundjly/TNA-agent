@@ -91,7 +91,8 @@ const keyOf = (f: IrreversibleFinding): string => `${f.at}\0${f.category}\0${f.a
 function collect(text: string, places: ReadonlyMap<string, Place>, into: Map<string, IrreversibleFinding>): { whole: boolean; over: string[] } {
 	const raw = own(soleObject(text) ?? {}, "findings");
 	if (!Array.isArray(raw)) return { whole: false, over: [] };
-	let whole = true;
+	// 键写了两遍时只读得到后一份：读得到的照收，但不能当成看完了
+	let whole = (text.match(/(?<!\\)"findings"\s*:/g) ?? []).length <= 1;
 	for (const [i, item] of raw.entries()) {
 		if (into.size >= PER_BATCH) return { whole, over: raw.slice(i).map((rest) => whereOf(locate(own(asObject(rest) ?? {}, "at"), places))) };
 		const f = asObject(item);

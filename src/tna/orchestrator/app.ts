@@ -17,7 +17,7 @@ import type { TraceStore } from "../trace/store.ts";
 import type {
 	AutonomyLevel, Budget, Ctx, Criterion, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody, Unreleased,
 } from "../types.ts";
-import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordChanges, recordOutcome, release, startDeliveries, startDelivery } from "./acceptance.ts";
+import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordCancelled, recordChanges, recordOutcome, recordUnseenSample, release, startDeliveries, startDelivery } from "./acceptance.ts";
 import type {
 	AcceptInput, ConfirmInput, CorrectionContext, MemoryChange, RecallAction, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
@@ -31,7 +31,8 @@ import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
 import { causeLabel, openRecall, recallInbox, type RecallView, recallView, resolveRecall } from "./recall.ts";
 import { noteCorrections, rerunAffected, restartRun } from "./rerun.ts";
-import { adviceFeedback, handBackFeedback } from "./prompt.ts";
+import { adviceFeedback, followFeedback, handBackFeedback } from "./prompt.ts";
+import { mayStandIn, noteOpened, sweepDigested } from "./reversibility.ts";
 import { askDecision, askHeld, deliverApprovals, enforceBudget, needsPlan, repoOf, resolveSkipped, sameMessages, sweepRunTime } from "./run-loop.ts";
 import { clearJournal, settleUnknown } from "./journal.ts";
 import { listLeftovers, openLeftovers, settleLeftover } from "./leftovers.ts";
@@ -148,7 +149,12 @@ export class TnaApp implements TnaCommands {
 		const core = this.#core;
 		if (core.stopped) return;
 		try {
-			core.tasks.sweepDecisions(core.now());
+			sweepDigested(core, (ctx) => this.inbox(ctx), (ctx, item) => this.#tellNotice(ctx, item));
+		} catch (err) {
+			console.error("[tna] 摘要转收件箱检查失败", err);
+		}
+		try {
+			core.tasks.sweepDecisions(core.now(), (task, request) => mayStandIn(core, task, request));
 		} catch (err) {
 			console.error("[tna] 决策超时结算失败", err);
 		}
@@ -183,7 +189,13 @@ export class TnaApp implements TnaCommands {
 				// 不经 cancelTask 取消的（超预算、受阻后选了停止）在这里补
 				listLeftovers(core, tenantId, taskId);
 				const task = core.store.find(core.sys(tenantId), taskId);
-				if (task) release(core, task);
+				if (!task) break;
+				try {
+					recordCancelled(core, task);
+				} catch (err) {
+					console.error(`[tna] 取消的任务 ${taskId} 没记上结果`, err);
+				}
+				release(core, task);
 				break;
 			}
 			case "decision.requested": this.#interrupt(tenantId, taskId, `decision:${taskId}:${body.request.id}`); break;
@@ -425,6 +437,7 @@ export class TnaApp implements TnaCommands {
 		return core.once(ctx, "takeOver", taskId, (plain) => {
 			const task = core.actable(plain, taskId);
 			if (liveChildren(core, task).length) throw new TnaError("invalid_transition", "分解过的需求请接管具体的子任务");
+			if (task.state === "in_review") recordUnseenSample(core, plain, task);
 			const taken = core.store.append(plain, taskId, [{ type: "task.taken_over", by: plain.actor.id }]);
 			core.update(plain.tenantId, taskId, (s) => {
 				delete s.activeRun;
@@ -617,6 +630,8 @@ export class TnaApp implements TnaCommands {
 			const task = core.actable(plain, taskId);
 			const sampled = task.state === "in_review" && isSampledNow(core, task);
 			if (!sampled && task.acceptedBy?.actor.kind !== "policy") throw new TnaError("invalid_transition", "这个任务不需要抽检");
+			const looked = core.pace.viewedMs(plain.tenantId, taskId, task.submissions, plain.actor.id) ?? -1;
+			if (pass && (plain.actor.via !== undefined || looked < minAttentionMs(task.risk!.level))) throw new TnaError("forbidden", "先打开这次提交看够时间，才能记抽检通过");
 			if (note) this.#comment(plain, taskId, note);
 			recordOutcome(core, plain, task, pass ? "spot_check_pass" : "spot_check_fail");
 			return core.store.get(plain, taskId);
@@ -776,17 +791,35 @@ export class TnaApp implements TnaCommands {
 		});
 	}
 
+	followReply(ctx: Ctx, taskId: string, requestId: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "followReply", { taskId, requestId }, (plain) => {
+			const request = core.actable(plain, taskId).decisionRequests.find((r) => r.id === requestId);
+			// 受阻、有步骤没做成这几类要按选项收尾，留言说不清是哪一项
+			if (request && !requestId.startsWith("decision")) throw new TnaError("invalid_transition", "这个问题要点一个选项");
+			const task = core.tasks.followReply(plain, taskId, requestId);
+			core.update(plain.tenantId, taskId, (s) => {
+				s.nextReason = "changes";
+				s.feedback = followFeedback(request!.question);
+			});
+			return task;
+		});
+	}
+
 	// ───────────────────────────── 审阅 ─────────────────────────────
 
 	observed(ctx: Ctx, taskId: string): void {
 		if (ctx.actor.kind !== "human" || ctx.actor.via !== undefined) return;
 		this.#core.pace.opened(ctx, taskId);
+		const task = this.#core.store.find(ctx, taskId);
+		if (task?.state === "in_review" || task?.state === "accepted") this.#core.pace.viewed(ctx, taskId, task.submissions);
+		noteOpened(this.#core, ctx, taskId);
 		seenNews(this.#core, ctx, taskId);
 	}
 
-	card(ctx: Ctx, taskId: string): { card: ReviewCard; version: number } {
+	card(ctx: Ctx, taskId: string, watching = true): { card: ReviewCard; version: number } {
 		const task = this.#core.readable(ctx, taskId);
-		this.observed(ctx, taskId);
+		if (watching) this.observed(ctx, taskId);
 		return { card: cardFor(this.#core, ctx, task), version: task.version };
 	}
 
@@ -830,7 +863,8 @@ export class TnaApp implements TnaCommands {
 			if (parent) core.tasks.acceptWithChildren(plain, taskId, { unviewed });
 			else core.store.append(plain, taskId, [{ type: "task.accepted", confirmations: [], ...(unviewed ? { unviewed } : {}) }]);
 			finishAccepted(core, plain, taskId, core.state(plain.tenantId, taskId).reworked || liveChildren(core, task).some((c) => core.state(plain.tenantId, c.id).reworked) ? "accepted_after_changes" : "accepted_as_is", quality);
-			if (sampled) recordOutcome(core, plain, task, "spot_check_pass");
+			// 看得不够的不算抽检通过：抽中就是要有人真的看过
+			if (sampled) recordOutcome(core, plain, task, quality.counted ? "spot_check_pass" : "spot_check_none");
 			for (const rival of liveRivals(core, task)) this.#cancel(plain, rival, "已接受另一个 agent 做的那份");
 			return { task: core.store.get(plain, taskId), confirmed: required, required };
 		});

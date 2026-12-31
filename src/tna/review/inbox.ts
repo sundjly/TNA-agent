@@ -80,12 +80,13 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 	const push = (task: Task, category: InboxItem["category"], id: string, ask: string, since: number, decision?: InboxItem["decision"]) => {
 		const blocking = input.blocking(task.id);
 		const points = input.points?.(task.id) ?? 0;
-		const level = task.risk?.level;
+		// agent 停在一条命令前：风险是这条命令的，不是任务的。旧记录里没写的按最高算
+		const level = decision?.kind === "step_approval" ? decision.risk ?? "R3" : task.risk?.level;
 		const waited = input.waited?.(task.id) ?? blocking > 0;
 		add({
 			id, category, taskId: task.id, title: task.title, project: task.project, blocking, ask, since,
 			// 等的人在看不见的项目里：条目上没有数字可依，直接不让免打扰扣下它
-			digestible: level !== "R3" && !(waited && (category === "decision" || blocking === 0)),
+			digestible: level !== "R3" && decision?.kind !== "step_approval" && !(waited && (category === "decision" || blocking === 0)),
 			...(level ? { risk: level } : {}), ...(points > 0 ? { points } : {}), ...(decision ? { decision } : {}),
 		});
 	};
@@ -135,13 +136,14 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 
 	all.sort((a, b) => b.score - a.score || a.since - b.since || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-	// 到了每天的上限只有 R3 还打断；它们照常占额度，其余按分数分剩下的
-	let slots = input.interruptLimit - input.interruptsToday - all.filter((i) => levelOf(i) === "R3").length;
+	// 到了每天的上限只有 R3 和步骤审批（压进摘要就没人看到，agent 干等到超时）还打断；它们照常占额度，其余按分数分剩下的
+	const always = (i: InboxItem): boolean => levelOf(i) === "R3" || i.decision?.kind === "step_approval";
+	let slots = input.interruptLimit - input.interruptsToday - all.filter(always).length;
 	const items: InboxItem[] = [];
 	const digest: InboxItem[] = [];
 	for (const item of all) {
-		const interrupts = levelOf(item) === "R3" || (!input.hold?.(item) && slots > 0);
-		if (interrupts && levelOf(item) !== "R3" && !input.free?.(item)) slots--;
+		const interrupts = always(item) || (!input.hold?.(item) && slots > 0);
+		if (interrupts && !always(item) && !input.free?.(item)) slots--;
 		(interrupts ? items : digest).push(item);
 	}
 	return { items, digest };

@@ -14,9 +14,10 @@ const unit = { taskType: "bug-fix", repo: "app" };
 const forbidden = (fn: () => unknown) => assert.throws(fn, (e: TnaError) => e.code === "forbidden");
 
 function setup() {
-	const db = new TnaDb(":memory:");
+	const clock = { t: Date.now(), now() { return this.t; } };
+	const db = new TnaDb(":memory:", { clock });
 	// 抽检率有下限，抽没抽中不能碰运气：给 1 才抽中
-	return { db, svc: new AutonomyService(db, { sample: (_seed, _id, rate) => rate >= 1 }) };
+	return { db, clock, svc: new AutonomyService(db, { sample: (_seed, _id, rate) => rate >= 1 }) };
 }
 function ready(id = "task_ok"): { task: Task; card: ReturnType<typeof buildCard> } {
 	const input = baselineInput([], [{ path: "src/a.ts", added: ["x"] }]);
@@ -134,18 +135,30 @@ test("L4 抽检率不能低于 5%：建授权拒绝，确认提议和旧数据�
 	assert.equal(svc.listGrants(ctx())[0]!.sampleRate, 0.05);
 });
 
-test("最近 20 次有结论的：更早的不算，期内出过事要说出来", () => {
-	const { svc } = setup();
+test("最近 20 次由人下的结论：原样接受的才算过，更早的不算；出过事的另看 30 天", () => {
+	const { svc, clock } = setup();
 	const out = (from: number, to: number, outcome: Parameters<typeof svc.recordOutcome>[1]["outcome"]) => { for (let i = from; i < to; i++) svc.recordOutcome(system, { ...unit, taskId: `n${i}`, outcome, by: "u1" }); };
 	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 0, accepted: 0, bad: 0 });
 	out(0, 5, "rejected");
 	out(5, 10, "escaped");
 	out(10, 28, "accepted_as_is");
 	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 18, bad: 5 });
-	out(28, 30, "accepted_after_changes");
-	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 20, bad: 0 }, "都滚出窗口了");
-	out(30, 31, "spot_check_fail");
-	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 20, bad: 1 }, "抽检失败不是结论，但算出过事");
+	for (let i = 0; i < 20; i++) {
+		svc.recordOutcome(system, { ...unit, taskId: `auto${i}`, outcome: "auto_accepted", by: "policy" });
+		svc.recordOutcome(system, { ...unit, taskId: `blind${i}`, outcome: "accepted_as_is", by: "u1", counted: false });
+	}
+	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 18, bad: 5 }, "自动验收和没看过的接受，两边都不进");
+	out(28, 48, "accepted_as_is");
+	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 20, bad: 5 }, "接受得再多，30 天内出过的事也挤不出去");
+	clock.t += 30 * 86_400_000 + 1;
+	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 20, bad: 0 }, "30 天之后，也滚出了窗口");
+	out(48, 49, "accepted_after_changes");
+	out(49, 50, "abandoned");
+	out(50, 51, "spot_check_fail");
+	assert.deepEqual(svc.recentRecord(ctx(), unit), { concluded: 20, accepted: 18, bad: 1 }, "返工后接受、要求修改后取消都算没过；抽检失败不是结论，但算出过事");
+	clock.t += 60 * 86_400_000;
+	assert.equal(svc.recentRecord(ctx(), unit).bad, 1, "做得少的单元，过了 30 天也还在窗口里");
+	assert.deepEqual({ ...svc.tally(ctx(), unit) }, { accepted: 38, rejected: 5, escaped: 5 });
 	assert.deepEqual(svc.recentRecord(ctx(), { ...unit, repo: "lib" }), { concluded: 0, accepted: 0, bad: 0 });
 	assert.deepEqual(svc.recentRecord(ctx("human", "u1", "t2"), unit), { concluded: 0, accepted: 0, bad: 0 });
 });

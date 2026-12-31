@@ -6,7 +6,7 @@ import { createApi } from "../web/tna/api.js";
 import { normalizeAppearance, THEMES } from "../web/tna/appearance.js";
 import { changedParts, groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import { addSubtask, splitTask, orderOptions, droppedRepos, dropSubtask, 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
-	AUTONOMY_LABELS, decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
+	AUTONOMY_LABELS, canFollow, decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, repliedHint, riskInfo, searchEntries,
 	goalState, niceMax, sidebarGroups, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
@@ -86,9 +86,15 @@ test("标签、时间与指标", () => {
 	assert.equal(riskInfo("__proto__").tone, "unknown");
 	assert.equal(formatMetric({ value: null, unit: "ratio" }), "暂无数据");
 	assert.equal(formatMetric({ value: 0, unit: "ratio" }), "0.0%");
-	const request = { createdAt: 0, timeout: { afterMin: 30, defaultOption: 1 }, options: [{ label: "甲" }, { label: "乙" }] };
+	const request = { shownAt: 0, timeout: { afterMin: 30, defaultOption: 1 }, options: [{ label: "甲" }, { label: "乙" }] };
 	assert.equal(decisionTiming(request, 10 * 60_000), "20 分钟内不回应，按「乙」处理。");
 	assert.match(decisionTiming(request, 31 * 60_000), /已超时/);
+	assert.equal(decisionTiming({ ...request, shownAt: undefined }, 7 * 86_400_000), "你看到之后 30 分钟内不回应，按「乙」处理。");
+	const said = { ...request, id: "decision_1", kind: "choice", replied: { by: "alice", at: 1 } };
+	assert.match(decisionTiming(said, 31 * 60_000), /有人留了话，不会自动处理/);
+	assert.equal(repliedHint(said, "alice"), "你留了话，请点一个选项，或让它按你的话重新来。");
+	assert.match(repliedHint(said, "bob"), /^有人留了话/);
+	assert.deepEqual([canFollow(said), canFollow({ ...said, id: "blocked_1" }), canFollow({ id: "decision_1" })], [true, false, false]);
 	assert.match(decisionTiming({ ...request, timeout: { afterMin: 1, defaultOption: "keep_waiting" } }, 0), /一直等你/);
 	assert.equal(describeEvent({ at: 1, actor: { kind: "human", id: "lin" }, body: { type: "review.ready" } }).text, "进入审阅");
 	assert.equal(describeEvent({ at: 1, actor: { kind: "system", id: "s" }, body: { type: "constructor" } }).text, "constructor");

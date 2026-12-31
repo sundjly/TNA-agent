@@ -191,10 +191,11 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		route("GET", "/tasks", {
 			query: { project: opt(ID), state: opt(stateList), parent: opt(ID), kind: opt(oneOf(["task", "requirement"])), limit: opt(intText(1, 200)), before: opt(ID) },
 		}, (r) => listTasks(app, r)),
-		route("GET", "/tasks/:id", { query: { at: opt(str(40)) } }, (r) => {
+		route("GET", "/tasks/:id", { query: { at: opt(str(40)), background: opt(oneOf(["1"])) } }, (r) => {
 			const task = r.view.task(r.params.id!);
 			if (r.query.at !== undefined) return pastTask(app, r.view, task, r.query.at);
-			app.observed(r.ctx, task.id);
+			// 页面在后台自己重读的，不算人打开过
+			if (r.query.background === undefined) app.observed(r.ctx, task.id);
 			const children = readableChildren(r.view, task);
 			const unreleased = app.unreleased(r.ctx, task.id);
 			return {
@@ -257,10 +258,10 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		command("executor", obj({ executor: EXECUTOR, reason: TEXT }), (r, id) => app.setExecutor(r.ctx, id, r.body.executor, r.body.reason)),
 		command("defects", obj({ description: TEXT }), (r, id) => app.reportDefect(r.ctx, id, r.body.description)),
 
-		route("GET", "/inbox", {}, (r) => {
+		route("GET", "/inbox", { query: { viewing: opt(oneOf(["1"])) } }, (r) => {
 			const inbox = app.inbox(r.ctx);
-			// 决定可以直接在收件箱里做：看到列表就算打开了那个任务
-			for (const i of inbox.items) if (i.category === "decision" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
+			// 决定可以直接在收件箱里做：人开着列表看，就算打开了那个任务。角标、后台刷新读的不带 viewing，不算
+			if (r.query.viewing !== undefined) for (const i of inbox.items) if (i.category === "decision" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
 			// 人自己开的会话报上来的不是任务：只有本人看得到，没有可遮的关联
 			const planted = (id: string) => app.learning?.calibration.owns(r.ctx, id) ?? false;
 			const shape = (items: typeof inbox.items) => items.filter((i) => i.session !== undefined || r.view.canRead(i.taskId) || planted(i.taskId)).map((i) =>
@@ -278,11 +279,15 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			r.view.task(r.params.taskId!);
 			return { task: r.view.publicTask(app.resolveDecision(r.ctx, r.params.taskId!, r.params.requestId!, r.body.option, r.body.note)) };
 		}),
-		route("GET", "/tasks/:id/card", {}, (r) => {
+		route("POST", "/decisions/:taskId/:requestId/follow", {}, (r) => {
+			r.view.task(r.params.taskId!);
+			return { task: r.view.publicTask(app.followReply(r.ctx, r.params.taskId!, r.params.requestId!)) };
+		}),
+		route("GET", "/tasks/:id/card", { query: { background: opt(oneOf(["1"])) } }, (r) => {
 			const task = r.view.task(r.params.id!);
 			// 聚合卡含子任务内容，有一个看不见就整张不给
 			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
-			const { card, version } = app.card(r.ctx, task.id);
+			const { card, version } = app.card(r.ctx, task.id, r.query.background === undefined);
 			return { card: r.view.scrubFor(task, card), version };
 		}),
 		route("POST", "/tasks/:id/accept", { body: obj({ expectedVersion: VERSION, inspected: INSPECTED, attentionMs: opt(MS) }) }, (r) => {

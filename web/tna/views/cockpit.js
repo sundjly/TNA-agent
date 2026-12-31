@@ -64,10 +64,11 @@ const NEAR = 0.8;
 
 /** 自动验收的刹车灵不灵：抽中复核的有几件没过 */
 function spotSection(task, checks) {
-	const { autoAccepted, passed, failed, failures, days } = checks;
+	const { autoAccepted, passed, failed, failures, days, unseen = 0 } = checks;
 	return section(tr`自动验收抽检`,
-		autoAccepted + passed + failed === 0 ? empty(tr`近 ${days} 天没有自动验收，也没有抽检。`) : [
+		autoAccepted + passed + failed + unseen === 0 ? empty(tr`近 ${days} 天没有自动验收，也没有抽检。`) : [
 			h("p", null, tr`近 ${days} 天自动验收 ${autoAccepted} 件，抽检 ${passed + failed} 件：${passed} 件通过，${failed} 件没通过。`),
+			unseen > 0 && h("p", null, tr`另有 ${unseen} 件抽中了但没人真的看成：没看够就接受、被接管或取消了，不算通过。`),
 			failures.length > 0 && h("ul", { className: "plain" }, failures.map((t) => h("li", null, tag(tr`没通过`, "strong"), " ", task(t))))]);
 }
 
@@ -84,14 +85,20 @@ function budgetSection(task, budget) {
 			}))]);
 }
 
-function grantSection(ctx, grants, uncalibrated) {
+/** 定期校准差在哪 */
+const GAPS = labels({ off: "定期校准被关掉了", no_humans: "定期校准不包括审阅的人", no_verifier: "定期校准不包括验证器" });
+
+function grantSection(ctx, grants, uncalibrated, weak) {
+	const thin = new Map(weak.map((w) => [w.id, w]));
 	const confirmers = [...new Set(grants.filter((g) => g.status === "active").map((g) => g.confirmedBy))];
 	return section(tr`自主授权`,
-		uncalibrated.length > 0 && h("p", { className: "notice warn" }, tr`${uncalibrated.map((p) => p.name).join(tr`、`)} 开着自动验收，但定期校准被关掉了：验证器和人漏看了什么，没有人会知道。`, " ",
-			uncalibrated.map((p) => button(ctx, tr`去打开 ${p.name} 的校准`, () => ctx.go({ view: "knowledge", id: "calibration", task: p.id }), { kind: "link", key: `calib:${p.id}` }))),
+		uncalibrated.map((p) => h("p", { className: "notice warn" },
+			tr`${p.name} 开着自动验收，但${(p.gaps ?? ["off"]).map((g) => (g === "rare" ? tr`定期校准 ${p.everyDays} 天才一次` : GAPS[g] ?? g)).join(tr`，`)}：漏看了什么，没有人会知道。`, " ",
+			button(ctx, tr`去调整 ${p.name} 的校准`, () => ctx.go({ view: "knowledge", id: "calibration", task: p.id }), { kind: "link", key: `calib:${p.id}` }))),
 		grants.length === 0 ? empty(tr`还没有授权，所有结果都由人审。`) : h("ul", { className: "plain" }, grants.map((g) => h("li", { className: "grant" },
 			h("span", null, tag(GRANT[g.status] ?? g.status, g.status === "active" ? "accent" : ""), ` ${g.taskType} · ${g.repo} · ${AUTONOMY_LABELS[g.level] ?? g.level}`,
-				h("span", { className: "hint" }, tr` 抽检 ${Math.round(g.sampleRate * 100)}% · ${g.confirmedBy} 于 ${formatTime(g.confirmedAt)} 确认${g.statusReason ? ` · ${ts(g.statusReason)}` : ""}`)),
+				h("span", { className: "hint" }, tr` 抽检 ${Math.round(g.sampleRate * 100)}% · ${g.confirmedBy} 于 ${formatTime(g.confirmedAt)} 确认${g.statusReason ? ` · ${ts(g.statusReason)}` : ""}`),
+				thin.has(g.id) && h("span", { className: "hint block-hint" }, tag(tr`依据不足`, "strong"), " ", tr`看过之后原样接受的只有 ${thin.get(g.id).accepted} 次，不到 ${thin.get(g.id).needed} 次。没有自动收回，由你决定要不要回滚。`)),
 			g.status === "active" && rollback(ctx, `rb:${g.id}`, tr`回滚`, { by: "unit", taskType: g.taskType, repo: g.repo })))),
 		confirmers.length > 0 && h("div", { className: "row" },
 			confirmers.map((c) => rollback(ctx, `rb:by:${c}`, tr`回滚 ${c} 确认的全部`, { by: "confirmer", confirmer: c })),
@@ -108,9 +115,9 @@ export const cockpitView = {
 			if (err.status !== 403) throw err;
 		});
 		const [cockpit, metrics, grants, proposals] = await Promise.all([ctx.api.get("/cockpit"), ctx.api.get("/metrics"), governed("/grants"), governed("/proposals")]);
-		return { cockpit, metrics, grants: grants?.grants, uncalibrated: grants?.uncalibrated ?? [], proposals: proposals?.proposals };
+		return { cockpit, metrics, grants: grants?.grants, uncalibrated: grants?.uncalibrated ?? [], weak: grants?.weak ?? [], proposals: proposals?.proposals };
 	},
-	render(ctx, { cockpit, metrics, grants, uncalibrated, proposals }) {
+	render(ctx, { cockpit, metrics, grants, uncalibrated, weak, proposals }) {
 		const task = (t) => button(ctx, t.title, () => ctx.go({ view: "task", id: t.id }), { kind: "link" });
 		return h("div", { className: "cockpit" },
 			h("div", { className: "page-head" }, h("h1", null, tr`驾驶舱`)),
@@ -135,6 +142,6 @@ export const cockpitView = {
 					h("td", null, ts(m.target) ?? "—"),
 					h("td", { className: "num" }, formatSample(m))))))), h("p", null, button(ctx, tr`看全部指标与走势`, () => ctx.go({ view: "metrics" }), { kind: "link" }))),
 			proposals && proposalSection(ctx, proposals),
-			grants && grantSection(ctx, grants, uncalibrated));
+			grants && grantSection(ctx, grants, uncalibrated, weak));
 	},
 };

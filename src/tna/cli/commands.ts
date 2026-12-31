@@ -46,6 +46,7 @@ const GROUPS: Row[] = [
 	["task trace <id>", "GET /tasks/:id/trace", "执行轨迹；--format otlp 输出 OpenTelemetry", "Execution trace; --format otlp for OpenTelemetry"],
 	["task workspace <id>", "GET /tasks/:id/workspace", "工作区在哪、怎么接手", "Where the workspace is and how to take over"],
 	["task evidence <id> <evidenceId>", "GET /tasks/:id/evidence/:evidenceId", "取一份证据的原文或截图", "Fetch a piece of evidence or a screenshot"],
+	["task follow <taskId> <requestId>", "POST /decisions/:taskId/:requestId/follow", "提问之后你留过话：不点选项，让 agent 按留言重新来", "You left a message after the question: skip the options and have the agent follow your message"],
 	["task option <id> <requestId> <option>", "GET /tasks/:id/decisions/:requestId/options/:option", "看某个选项的预览内容", "Read the preview attached to an option"],
 	["task option-open <id> <requestId> <option>", "POST /tasks/:id/decisions/:requestId/options/:option/open", "取得某个选项的预览地址", "Get a preview address for an option"],
 	["task redraft <id>", "POST /tasks/:id/redraft", "补充说明后重新起草契约", "Add background and draft the contract again"],

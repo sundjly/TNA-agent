@@ -212,6 +212,18 @@ describe("对着真的服务", () => {
 		assert.match(out, /没有配复核模型，不可逆动作只靠规则认/);
 	});
 
+	test("审阅卡：没人答、系统代选的决定写在最前面，说明不是人批准的", async () => {
+		const task = createTask(h.app, "alice", "alpha", "提示放哪");
+		const request = { id: "d1", taskId: task.id, kind: "choice" as const, question: "提示放在哪", options: [{ label: "按钮下面", consequence: "多一行" }, { label: "弹窗", consequence: "多一步" }], recommended: 0, timeout: { afterMin: 30, defaultOption: "keep_waiting" as const }, createdAt: 0, status: "open" as const };
+		toReview(h.app, task.id, { extra: [
+			{ type: "decision.requested", request }, { type: "decision.cleared", requestId: "d1", model: "m" }, { type: "decision.shown", requestIds: ["d1"], to: "alice" },
+			{ type: "decision.resolved", requestId: "d1", option: 0, by: SYSTEM().actor, status: "expired" }, { type: "waiting.left", to: "running", reason: "超时" },
+		] });
+		const { out, err } = await run("alice", ["review", task.id]);
+		const at = [out.indexOf("没人答，系统按 agent 的推荐继续；不代表人批准"), out.indexOf("提示放在哪 → 按钮下面"), out.indexOf("超时由系统代选：提示放在哪 → 按钮下面")];
+		assert.ok(at[0]! > 0 && at[0]! < at[1]! && at[1]! < at[2]!, `${at} ${out} ${err}`);
+	});
+
 	test("没到待审阅就去验收：说现在到哪了，不叫人去看区块；审阅卡也不教这一步", async () => {
 		const task = createTask(h.app, "alice", "alpha", "还没开工");
 		const early = await run("alice", ["accept", task.id]);

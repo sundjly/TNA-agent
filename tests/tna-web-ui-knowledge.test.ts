@@ -342,7 +342,7 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 	test("校准：混在收件箱里，接受之后当场揭晓；负责人只看得到设置与验证器结果", async () => {
 		const real = await h.run("修复近期问题");
 		const { calibration } = h.app.learning;
-		const s = await open("olivia", "#/knowledge/calibration/web");
+		const s = await open("olivia", "#/knowledge/calibration/web", { allow: [409] });
 		await s.page.getByLabel("校准最近审阅过的人").uncheck();
 		h.verifyResult = () => ({ conclusion: "fail" as const, findings: [{ severity: "blocker" as const, text: "条件写反了" }] });
 		await s.click("现在投放一次");
@@ -357,6 +357,9 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		await s.click("保存设置");
 		await s.flash(/下一次大约在/);
 		assert.deepEqual(calibration.settings(olivia, "web").everyDays, 14);
+		await s.click("现在投放一次");
+		await s.page.getByText(/刚手动投放过，\d+ 分钟后才能再投。没有执行你的操作/).waitFor();
+		h.clock.at += 3_600_000;
 		await s.click("现在投放一次");
 		await s.flash(/验证器 0 次，审阅人 1 位/);
 		await s.shot("calibration-owner");

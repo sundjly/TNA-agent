@@ -225,8 +225,10 @@ export async function twoTenants(): Promise<World> {
 		const skill = id("skill");
 		ins("tna_skills", { id: skill, project: projectId, task_type: "feature", name: `${mark} 技能`, status: "candidate", created_at: now });
 		ins("tna_skill_versions", { skill_id: skill, version: 1, state: "candidate", memory_id: memory, evidence: JSON.stringify([review.taskId]), evaluation: null, by_actor: "olivia", at: now, restored_from: null });
+		db.run("INSERT OR IGNORE INTO review_viewed (tenant_id, actor, task_id, submission, at) VALUES (?,?,?,1,?)", tenantId, "olivia", review.taskId, now);
 		const calibration = { project: projectId, task_type: "feature", repo, defect: "logic", plant: "{}", comments: "[]", detail: `${mark} 细节`, model: mark, created_at: now, resolved_at: now, rule: 1, track: "t" };
 		ins("tna_calibrations", { ...calibration, id: id("cal"), subject: "verifier", plant_key: `${mark}-1`, status: "caught" });
+		ins("tna_calibration_manual", { project: projectId, at: now });
 		ins("tna_calibration_settings", { project: projectId, every_days: 0, verifier: 0, humans: 0, next_at: now + 1e9, by_actor: "olivia", at: now });
 		const proposal = app.autonomy.propose(sys, { kind: "default_criterion", taskType: "feature", repo, evidenceTaskIds: [review.taskId], summary: `${mark} 提议`, payload: { text: `${mark} 判据`, check: "human" } }).id;
 		app.autonomy.grant(ctx, { taskType: "feature", repo, level: "L3", sampleRate: 0.1 });

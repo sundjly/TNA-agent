@@ -236,8 +236,17 @@ function reviewNote(card) {
 	return note && h("p", { className: "hint" }, note, r.status === "complete" && r.sameModel && tr`它和干活的是同一个模型。`);
 }
 
+/** 没人答、系统按推荐继续的：和人作的决定分开摆，免得被当成批准过 */
+function stoodIn(card) {
+	const list = card.decisions.filter((d) => d.by.kind === "system");
+	return list.length > 0 && h("section", { className: "notice warn stood-in", ariaLabel: tr`系统代选的决定` },
+		h("strong", null, tr`没人答，系统按 agent 的推荐继续；不代表人批准`),
+		h("ul", null, list.map((d) => h("li", null, tr`${ts(d.question)} → ${ts(d.choice)}`))));
+}
+
 function riskBlock(ctx, card, version) {
 	const raised = card.evidence.filter((e) => e.kind === "irreversible");
+	const decided = card.decisions.filter((d) => d.by.kind !== "system");
 	const reasons = () => card.riskReasons.length + raised.length > 0
 		? [card.riskReasons.length > 0 && h("ul", { className: "plain reasons" }, card.riskReasons.map((r) => h("li", null, ts(r)))), raised.map((e) => findingItem(ctx, card, version, e))]
 		: h("p", { className: "hint" }, card.risk === "R0" || card.risk === "R1" ? tr`没有发现风险点。` : tr`风险级别来自验收标准与独立验证的结果。`);
@@ -249,7 +258,7 @@ function riskBlock(ctx, card, version) {
 			reasons(),
 			reviewNote(card),
 			card.sensitiveSurfaces.length > 0 && h("p", null, tr`触及：`, card.sensitiveSurfaces.map((s) => tag(ts(s)))),
-			card.decisions.length > 0 && h("div", null, h("h4", null, tr`过程中的决定`), h("ul", { className: "plain" }, card.decisions.map((d) => h("li", null, d.by.kind === "system" ? tr`${ts(d.question)} → ${ts(d.choice)}（超时没人答，系统选了推荐的那项）` : tr`${ts(d.question)} → ${ts(d.choice)}（${d.by.id}）`)))),
+			decided.length > 0 && h("div", null, h("h4", null, tr`过程中的决定`), h("ul", { className: "plain" }, decided.map((d) => h("li", null, tr`${ts(d.question)} → ${ts(d.choice)}（${d.by.id}）`)))),
 		],
 	});
 }
@@ -538,9 +547,12 @@ function verdictHero(ctx, card) {
 	const said = [...card.criteria.map((c) => c.text), ...card.evidence.map((e) => e.title), ...(card.verifier?.findings ?? []).map((f) => f.text)];
 	const quoted = parts[1] !== undefined && (said.includes(parts[1]) || (card.constraints ?? []).some((c) => parts[1].startsWith(c.text)));
 	const quote = quoted ? ts(parts[1]) : "";
+	// 窄屏上风险块在好几屏之后：R3 是因为什么，先在结论里说出第一条具体的
+	const why = card.risk === "R3" ? [...card.evidence.filter((e) => e.kind === "irreversible" && !e.dismissed).map((e) => e.title), ...card.riskReasons].find((r) => r !== parts[0] && r !== parts[1]) : undefined;
 	return h("div", { className: `verdict ${tone}` },
 		h("p", { className: "verdict-answer" }, headline),
 		quote && h("p", { className: "verdict-why" }, quote),
+		why && h("p", { className: "verdict-why phone-only" }, tr`R3：${ts(why)}`),
 		factsStrip(ctx, card, cardFacts(card)),
 		headline !== text && tone !== "bad" && h("p", { className: "verdict-next" }, text),
 		wrong(ctx, card, quote));
@@ -701,7 +713,7 @@ function queueNav(ctx, card) {
 
 export const reviewView = {
 	async load(ctx, route) {
-		const [{ card, version }, { task }] = await Promise.all([ctx.api.get(taskPath(route.id, "card")), ctx.api.get(taskPath(route.id))]);
+		const [{ card, version }, { task }] = await Promise.all([ctx.api.get(ctx.watched(taskPath(route.id, "card"))), ctx.api.get(ctx.watched(taskPath(route.id)))]);
 		const children = card.batch ? (await ctx.api.get(`/tasks?parent=${encodeURIComponent(route.id)}`)).tasks : [];
 		// 上一轮只在事件里。读不到不该连卡也打不开
 		const last = card.state === "in_review" ? await ctx.api.get(taskPath(route.id, "events")).then(({ events }) => lastReturn(events), () => undefined) : undefined;
@@ -747,6 +759,7 @@ export const reviewView = {
 				queueNav(ctx, card),
 				button(ctx, tr`看过程`, () => ctx.go({ view: "task", id: card.taskId }), { kind: "link" })),
 			verdictHero(ctx, card),
+			stoodIn(card),
 			rivalsView(ctx, card),
 			card.state === "in_review" && deepReview(card) && h("p", { className: "notice phone-only" }, tr`这件要细看，建议到电脑上审。`, " ", button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { kind: "link" })),
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),

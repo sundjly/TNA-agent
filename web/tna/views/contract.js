@@ -252,7 +252,7 @@ function renderForm(ctx, task) {
 
 export const contractView = {
 	async load(ctx, route) {
-		const out = await ctx.api.get(path(route.id));
+		const out = await ctx.api.get(ctx.watched(path(route.id)));
 		return { task: { ...out.task, draftHash: out.draftHash }, version: out.task.version };
 	},
 	snapshot: (data) => data?.task,

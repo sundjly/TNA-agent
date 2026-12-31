@@ -66,6 +66,13 @@ UPDATE review_plants SET reviewer='verifier:old-rule' WHERE reviewer='verifier';
 
 const BY_DEFAULT = "ALTER TABLE tna_calibration_settings ADD COLUMN by_default INTEGER NOT NULL DEFAULT 0;";
 
+const MANUAL = "CREATE TABLE tna_calibration_manual (tenant_id TEXT NOT NULL, project TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, project)) STRICT;";
+
+/** 手动投放两次之间至少隔这么久：每次都是真的模型调用 */
+export const MANUAL_COOLDOWN_MS = 3_600_000;
+/** 间隔再长就起不到校准的作用 */
+export const MAX_GUARD_DAYS = 90;
+export type CalibrationGap = "off" | "rare" | "no_humans" | "no_verifier";
 /** 开着自动验收又没人设过频率时，多少天校准一次 */
 export const DEFAULT_EVERY_DAYS = 30;
 const DAY = 86_400_000;
@@ -91,7 +98,7 @@ export class Calibration {
 
 	constructor(core: Core) {
 		this.#core = core;
-		core.settings.db.migrate([{ id: "orch-calibration-1", sql: SCHEMA }, { id: "orch-calibration-2", sql: RULE_2 }, { id: "orch-calibration-3", sql: BY_DEFAULT }]);
+		core.settings.db.migrate([{ id: "orch-calibration-1", sql: SCHEMA }, { id: "orch-calibration-2", sql: RULE_2 }, { id: "orch-calibration-3", sql: BY_DEFAULT }, { id: "orch-calibration-4", sql: MANUAL }]);
 	}
 
 	// ───────────── 设置（项目负责人） ─────────────
@@ -117,10 +124,15 @@ export class Calibration {
 		return project !== undefined && this.#core.autonomy.hasL4(tenantId, project.repos.map((r) => r.id));
 	}
 
-	/** 开着自动验收却被人明确关掉定期校准的项目：授权页要醒目写出来 */
-	unguarded(ctx: Ctx): { id: string; name: string }[] {
-		const off = new Set(this.#core.settings.db.all<{ project: string }>("SELECT project FROM tna_calibration_settings WHERE tenant_id=? AND every_days=0", ctx.tenantId).map((r) => r.project));
-		return this.#core.visibleProjects(ctx).filter((p) => off.has(p.id) && this.#autoAccepts(ctx.tenantId, p.id)).map(({ id, name }) => ({ id, name }));
+	/** 开着自动验收，定期校准却被人关掉、隔得太久或只校准一边的项目：授权页要醒目写出来 */
+	unguarded(ctx: Ctx): { id: string; name: string; gaps: CalibrationGap[]; everyDays: number }[] {
+		const rows = new Map(this.#core.settings.db.all<SettingsRow>("SELECT * FROM tna_calibration_settings WHERE tenant_id=?", ctx.tenantId).map((r) => [r.project, r]));
+		return this.#core.visibleProjects(ctx).flatMap(({ id, name }) => {
+			const r = rows.get(id);
+			if (!r || !this.#autoAccepts(ctx.tenantId, id)) return [];
+			const gaps: CalibrationGap[] = r.every_days === 0 ? ["off"] : [...(r.every_days > MAX_GUARD_DAYS ? ["rare" as const] : []), ...(r.humans === 0 ? ["no_humans" as const] : []), ...(r.verifier === 0 ? ["no_verifier" as const] : [])];
+			return gaps.length ? [{ id, name, gaps, everyDays: r.every_days }] : [];
+		});
 	}
 
 	/** 有 L4 授权而没人设过频率的项目按缺省排上；授权没了，缺省排上的也撤掉。人设过的不动 */
@@ -161,7 +173,17 @@ export class Calibration {
 
 	/** 手动投放一轮。不说投给了谁 */
 	start(ctx: Ctx, projectId: string, input: { verifier: boolean; humans: boolean }): { verifier: number; humans: number } {
-		return this.#core.once(ctx, "startCalibration", { projectId, input }, (plain) => this.#launch(plain.tenantId, this.#owned(plain, projectId), input));
+		return this.#core.once(ctx, "startCalibration", { projectId, input }, (plain) => {
+			const project = this.#owned(plain, projectId);
+			const { db } = this.#core.settings;
+			const now = this.#core.now();
+			// 只看手动的：按定期投放的时间拒绝，等于告诉人什么时候投过
+			const last = db.get<{ at: number }>("SELECT at FROM tna_calibration_manual WHERE tenant_id=? AND project=?", plain.tenantId, projectId);
+			if (last && now < last.at + MANUAL_COOLDOWN_MS) throw new TnaError("conflict", `刚手动投放过，${Math.ceil((last.at + MANUAL_COOLDOWN_MS - now) / 60_000)} 分钟后才能再投`);
+			const started = this.#launch(plain.tenantId, project, input);
+			if (started.verifier + started.humans > 0) db.run("INSERT INTO tna_calibration_manual (tenant_id, project, at) VALUES (?,?,?) ON CONFLICT (tenant_id, project) DO UPDATE SET at=excluded.at", plain.tenantId, projectId, now);
+			return started;
+		});
 	}
 
 	// ───────────── 投放 ─────────────

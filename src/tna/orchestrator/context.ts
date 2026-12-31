@@ -28,7 +28,7 @@ import { Templates } from "./templates.ts";
 import type { Check } from "./verification.ts";
 import type { BatchVerdict } from "./verifier.ts";
 import type { ReviewedBatch } from "./irreversible.ts";
-import type { Prices } from "./purse.ts";
+import { Flights, type Prices, Purse } from "./purse.ts";
 import { type FailureKind, failureReport } from "./failure-report.ts";
 import { WATCH_MIGRATION } from "./watch.ts";
 
@@ -138,6 +138,8 @@ export interface OrchState {
 	heldQuestion?: { run: ActiveRun; decision: Pick<DecisionRequest, "question" | "options" | "recommended"> };
 	/** 同上，计划、受阻、有步骤没做成这几类：措辞已经定好，追加后原样问 */
 	heldAsk?: HeldAsk;
+	/** 谁的哪个提问还压在摘要里（人\0条目）：转进收件箱时补推一次 */
+	digested?: string[];
 	/** 验证因预算停在半路时已经做完的部分 */
 	verified?: Verified;
 	/** 要求修改时没有勾选的评论 */
@@ -241,6 +243,18 @@ const UNCOUNTED = {
 	AND p.attention_ms >= CASE p.risk WHEN 'R0' THEN 5000 WHEN 'R1' THEN 10000 WHEN 'R2' THEN 40000 ELSE 100000 END);`,
 };
 
+/** 从前接受一次需求，每个子任务各记一次：同一次接受在同一个单元只留最早那条计数（§7.1）。接着撤下证据已经不满 20 次的提议，攒够了会重新提 */
+const ONCE_PER_ACCEPT = {
+	id: "orch-once-per-accept",
+	sql: `UPDATE review_outcomes SET counted=0 WHERE outcome='accepted_as_is' AND counted=1 AND EXISTS (
+	SELECT 1 FROM tna_tasks t JOIN tna_tasks s ON s.tenant_id=t.tenant_id AND s.parent=t.parent
+	JOIN review_outcomes o ON o.tenant_id=s.tenant_id AND o.task_id=s.id AND o.outcome='accepted_as_is' AND o.counted=1
+	WHERE t.tenant_id=review_outcomes.tenant_id AND t.id=review_outcomes.task_id AND o.task_type=review_outcomes.task_type AND o.repo=review_outcomes.repo AND o.seq<review_outcomes.seq);
+UPDATE review_proposals SET status='dismissed', resolved_by='system', resolved_at=created_at, watermark=0 WHERE kind='auto_accept' AND status='open' AND (
+	SELECT COUNT(DISTINCT o.task_id) FROM json_each(review_proposals.evidence) e JOIN review_outcomes o ON o.tenant_id=review_proposals.tenant_id AND o.task_id=e.value
+	AND o.task_type=review_proposals.task_type AND o.repo=review_proposals.repo AND o.outcome='accepted_as_is' AND o.counted=1) < 20;`,
+};
+
 const JOURNAL = `
 CREATE TABLE tna_orch_journal (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL, call_id TEXT NOT NULL, action TEXT NOT NULL, command INTEGER NOT NULL, outside INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (tenant_id, task_id, run_id, call_id)) STRICT;
 `;
@@ -313,6 +327,7 @@ export class Core {
 	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxDraft[]) | undefined;
 	/** 验证阶段各路模型调用见过的最贵一次，预留余额用 */
 	readonly prices: Prices = new Map();
+	readonly #flights = new Flights();
 	/** 由调度器装上 */
 	pump: () => void = () => {};
 	/** 任务上记了一笔花费之后，或要再花一笔之前：在跑的运行超了预算就停下。由门面装上 */
@@ -330,7 +345,7 @@ export class Core {
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME, UNCOUNTED, LEFTOVER_MIGRATION, WATCH_MIGRATION]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME, UNCOUNTED, LEFTOVER_MIGRATION, WATCH_MIGRATION, ONCE_PER_ACCEPT]);
 		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
@@ -588,6 +603,16 @@ export class Core {
 				console.error("[tna] 记录模型用量失败", err);
 			}
 		};
+	}
+
+	/** 这个任务的余额：同一时刻在途的几路调用都从它放行 */
+	purse(tenantId: string, taskId: string): Purse {
+		return new Purse((reserved) => {
+			const task = this.store.find(this.sys(tenantId), taskId);
+			if (!task) return [];
+			const usage = { ...task.usage, costUsd: task.usage.costUsd + reserved.costUsd, activeMs: task.usage.activeMs + reserved.activeMs };
+			return this.tasks.checkBudget({ ...task, usage }).exceeded.filter((d) => d !== "interrupts");
+		}, this.prices, this.#flights, driverKey(tenantId, taskId));
 	}
 
 	/** 模型类调用不许无限等 */

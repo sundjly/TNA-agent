@@ -150,6 +150,11 @@ test("排序、摘要与打断上限", () => {
 	assert.deepEqual(items.map((i) => i.taskId), ["z"], "到了上限只有 R3 还打断");
 	assert.ok(items.every((i) => !i.digestible));
 	assert.deepEqual(digest.map((i) => i.taskId), ["m", "a"], "其余按分数排，卡着别人的在前");
+	// 步骤审批压进摘要就没人看到：过了上限、免打扰里照样打断；风险照命令自己的写，旧记录没写的按最高算
+	const step = (id: string, risk?: "R2") => reviewed(id, (t) => { t.state = "waiting"; t.decisionRequests = [{ ...request(id), kind: "step_approval", ...(risk ? { risk } : {}) } as never]; });
+	const steps = inbox([step("s", "R2"), step("old"), dec], { interruptLimit: 1, interruptsToday: 9, hold: () => true });
+	assert.deepEqual(steps.items.map((i) => [i.taskId, i.risk, i.digestible]).sort(), [["old", "R3", false], ["s", "R2", false]]);
+	assert.deepEqual(steps.digest.map((i) => i.taskId), ["m"]);
 	const tie = inbox([reviewed("b"), reviewed("a")]).items.map((i) => i.taskId);
 	assert.deepEqual(tie, ["a", "b"]);
 });

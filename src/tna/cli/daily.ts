@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { ts } from "../../../web/tna/i18n.js";
 import {
-	addSubtask, AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent,
+	addSubtask, AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent, canFollow, repliedHint,
 	type ContractForm, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, MEMORY_STATUS_LABELS, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
 } from "../../../web/tna/model.js";
 import { parseConstraint } from "../../../web/tna/constraints.js";
@@ -94,7 +94,9 @@ function decisionText(task: Task, request: DecisionRequest): string {
 		`${bold(yellow("?"))} ${bold(text(request.question))}`,
 		...request.options.map((o, i) => `  ${cyan(String(i + 1))}. ${text(o.label)}${i === request.recommended ? dim(ts("（推荐）")) : ""}${o.consequence ? `\n     ${dim(text(o.consequence))}` : ""}`),
 		dim(`  ${decisionTiming(request, Date.now())}`),
+		...(request.replied ? [yellow(`  ${repliedHint(request, "")}`)] : []),
 		dim(`  tna decide ${shortId(task.id)} <1-${request.options.length}>`),
+		...(canFollow(request) ? [dim(`  tna task follow ${shortId(task.id)} ${request.id}`)] : []),
 	].join("\n");
 }
 
@@ -236,11 +238,13 @@ const section = (card: ReviewCard, id: string): string => {
 
 function cardHead(card: ReviewCard): string {
 	const [first = "", ...rest] = card.verdictParts;
+	const stood = card.decisions.filter((d) => d.by.kind === "system");
 	const bad = card.criteria.some((x) => x.status === "fail") || card.constraints.some((x) => x.status === "violated") || card.verifier?.conclusion === "fail";
 	return [
 		`${bold(clean(card.title))}  ${dim(card.taskId)}`,
 		`${stateLabel(card.state)} · ${riskInfo(card.risk).label}`,
 		(bad ? red : bold)(text(first)), ...rest.map(text),
+		...(stood.length ? [yellow(ts("没人答，系统按 agent 的推荐继续；不代表人批准")), ...stood.map((d) => `  ${text(d.question)} → ${text(d.choice)}`)] : []),
 		...(card.paceWarning ? [yellow(text(card.paceWarning))] : []),
 	].join("\n");
 }
@@ -402,7 +406,7 @@ const delegate: Handler = async (c) => {
 };
 
 const inbox: Handler = async (c) => {
-	const out = await c.client.json("GET", "/inbox") as { items: InboxItem[]; digest: InboxItem[] };
+	const out = await c.client.json("GET", "/inbox", { query: { viewing: "1" } }) as { items: InboxItem[]; digest: InboxItem[] };
 	if (raw(c, out)) return;
 	const items = [...out.items, ...out.digest];
 	if (!items.length) return say("没有等你处理的事");

@@ -26,6 +26,9 @@ export interface Actor {
 export const recordedActor = (a: Actor): Actor => (a.via !== undefined ? { kind: "agent", id: a.via, onBehalfOf: a.id }
 	: { kind: a.kind, id: a.id, ...(a.onBehalfOf === undefined ? {} : { onBehalfOf: a.onBehalfOf }) });
 
+/** 超时代选的备注，写进任务记录 */
+export const NOBODY_ANSWERED = "没人答，系统按 agent 的推荐继续；不代表人批准";
+
 /** 每次调用都携带租户。存储层的每条语句都必须带 tenantId 条件，不存在「默认租户」 */
 export interface Ctx {
 	tenantId: string;
@@ -242,7 +245,8 @@ export interface Decision {
 
 /** 方案稿：正文已经取进 blob，之后不再读工作区 */
 export interface OptionPreview { kind: "markdown" | "image" | "html"; blob: string; path?: string }
-export interface DecisionOption { label: string; consequence: string; preview?: OptionPreview }
+/** previewLost：agent 说有样稿，但没取到：人和模型都没看见 */
+export interface DecisionOption { label: string; consequence: string; preview?: OptionPreview; previewLost?: true }
 
 export interface DecisionRequest {
 	id: string;
@@ -255,6 +259,14 @@ export interface DecisionRequest {
 	options: DecisionOption[];
 	recommended: number;
 	timeout: { afterMin: number; defaultOption: number | "keep_waiting" };
+	/** 哪个模型看过之后判定推荐项撤得回。choice 没有它就一直等人（§4.4） */
+	clearedBy?: string;
+	/** 能作答的人第一次看到的时刻：choice 的时限从这里起算 */
+	shownAt?: number;
+	/** 提问之后有人在任务上留了话：不再代选，等他点选项或让 agent 按留言来 */
+	replied?: { by: string; at: number };
+	/** step_approval：这一步命令本身的风险 */
+	risk?: RiskLevel;
 	createdAt: number;
 	status: "open" | "resolved" | "expired" | "withdrawn";
 	resolution?: { option: number; by: Actor; at: number; note?: string };
@@ -564,6 +576,10 @@ export type TaskEventBody =
 	| { type: "checkpoint.saved"; checkpoint: CheckpointRef }
 	| { type: "decision.recorded"; decision: Decision }
 	| { type: "decision.requested"; request: DecisionRequest }
+	/** 规则没命中、模型也判定推荐项撤得回：到点可以按推荐继续 */
+	| { type: "decision.cleared"; requestId: string; model: string }
+	/** 谁看到的：他开着收件箱，或打开了任务 */
+	| { type: "decision.shown"; requestIds: string[]; to: string }
 	| { type: "decision.resolved"; requestId: string; option: number; by: Actor; note?: string; status: "resolved" | "expired" | "withdrawn" }
 	| { type: "waiting.entered"; on: WaitingOn }
 	| { type: "waiting.left"; to: "ready" | "running" | "verifying"; reason: string }

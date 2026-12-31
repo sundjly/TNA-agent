@@ -362,6 +362,8 @@ it("先预算、再问题、最后才代选：预算不因超时替人追加；�
 		h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
 		await h.until(() => h.task(id).decisionRequests.length === 2, "追加后问出来");
 	}
+	await h.until(() => h.openRequest(l2).clearedBy !== undefined, "判过");
+	h.app.observed(alice, l2);
 	assert.deepEqual([l2, lowered].map((id) => h.openRequest(id).timeout.defaultOption), [1, "keep_waiting"]);
 	assert.deepEqual(h.app.tasks.sweepDecisions(h.clock.at), [], "从问出来那一刻起算，不从扣下那一刻");
 	h.clock.at += WEEK;
@@ -369,7 +371,59 @@ it("先预算、再问题、最后才代选：预算不因超时替人追加；�
 	await h.idle();
 	assert.equal(h.task(l2).decisionRequests[1]!.resolution!.option, 1);
 	assert.equal(h.openRequest(lowered).status, "open");
-}, { slots: 2 });
+}, { slots: 2, executorModel: "exec-1", clearDecision: { id: "clear-2", judge: async () => true } });
+
+it("判提问和验证共用一份余额：判的还没结账，验证先等着；结账后没钱了就停下来问，不一起花超", async (h) => {
+	let settle!: () => void;
+	const billed = new Promise<void>((r) => (settle = r));
+	let judging = 0;
+	const calls = await wired(h, (model) => ({
+		verifier: { different: model("v", 3, () => ({ conclusion: "pass", findings: [] })) },
+		irreversible: { id: "clear-2", complete: async ({ system }) => {
+			if (!system.includes("[tna:reversible]")) return { text: '{"findings":[]}', usage: usage(0) };
+			judging++;
+			await billed;
+			return { text: '{"reversible":true,"loosens":false}', usage: usage(4.99) };
+		} },
+	}));
+	h.executor.script = async (run) => {
+		if (!run.spec.prompt.includes("人的决定")) return run.complete(which);
+		run.write("src/a.ts", "export const a = 1;\n");
+		run.hooks.onUsage(usage(0.01));
+		return run.complete({ changeGroups: [{ intent: "实现", summary: "改动", files: ["src/a.ts"] }] });
+	};
+	const id = await h.delegate("修复甲");
+	h.confirm(id, { autonomy: "L3", budget: { timeMin: 60, costUsd: 5, interrupts: 5 } });
+	await h.until(() => judging === 1, "在判");
+	h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+	await h.until(() => h.task(id).state === "verifying", "验证");
+	await new Promise((r) => setTimeout(r, 100));
+	assert.deepEqual([h.task(id).state, calls], ["verifying", []], "判的那次还没结账，不能抢着花");
+	settle();
+	await h.until(() => h.task(id).state === "waiting", "停下来问");
+	assert.deepEqual([kinds(h, id), calls], [["choice", "budget"], []]);
+	assert.equal(h.task(id).decisionRequests[0]!.clearedBy, undefined, "人已经答了");
+}, { executorModel: "exec-1" });
+
+it("判提问之前余额已经不够：不调用模型，问题一直等人", async (h) => {
+	let judged = 0;
+	await wired(h, () => ({ irreversible: { id: "clear-2", complete: async () => (judged++, { text: '{"reversible":true,"loosens":false}', usage: usage(0) }) } }));
+	h.executor.script = async (run) => run.complete(which);
+	const id = await h.delegate("修复甲");
+	h.confirm(id, { autonomy: "L2" });
+	// 另一路先花着，还没结账：判的要等它；等到的时候已经没钱了
+	const { core } = h.app;
+	const settle = (await core.purse("t1", id).admit("没见过价钱的", new AbortController().signal)())!;
+	await h.until(() => h.task(id).state === "waiting", "提问");
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal(judged, 0, "在等结账");
+	core.meter("t1", id)(usage(6));
+	settle();
+	await h.idle();
+	h.clock.at += WEEK;
+	assert.deepEqual(h.app.tasks.sweepDecisions(h.clock.at), []);
+	assert.deepEqual([judged, h.openRequest(id).clearedBy, h.openRequest(id).kind], [0, undefined, "choice"]);
+}, { executorModel: "exec-1" });
 
 it("L0 只给建议：打断额度是 0 也照样给，想问的写进建议，不问预算也不代选；花费用完才停下问", async (h) => {
 	h.executor.script = async (run) => run.complete(which);

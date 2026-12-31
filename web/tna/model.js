@@ -107,11 +107,22 @@ export function createLatest() {
 /** 版本只进不退：旧版本的响应不得盖掉新版本 */
 export const isStale = (current, next) => current !== undefined && next !== undefined && next < current;
 
+/** 提问之后有人留了话，却没点选项 */
+export function repliedHint(request, me) {
+	return request.replied.by === me ? tr`你留了话，请点一个选项，或让它按你的话重新来。` : tr`有人留了话。请点一个选项，或让它按留言重新来。`;
+}
+/** 只有 agent 自己提的问题能按留言重新来；受阻、有步骤没做成的要点选项收尾 */
+export const canFollow = (request) => request.replied !== undefined && request.id.startsWith("decision");
+
 export function decisionTiming(request, now) {
 	const d = request.timeout.defaultOption;
+	if (request.replied && request.kind === "choice") return tr`有人留了话，不会自动处理，等人来定。`;
 	if (d === "keep_waiting") return tr`不会自动处理，一直等你。`;
 	const name = ts(request.options[d]?.label) ?? tr`第 ${d + 1} 项`;
-	const left = request.createdAt + request.timeout.afterMin * 60_000 - now;
+	const { afterMin } = request.timeout;
+	// 时限从本人第一次看到起算；老服务端没有这个字段的，也按还没起算说
+	if (request.shownAt === undefined) return tr`你看到之后 ${formatDuration(afterMin * 60_000)}内不回应，按「${name}」处理。`;
+	const left = request.shownAt + afterMin * 60_000 - now;
 	return left > 0 ? tr`${formatDuration(left)}内不回应，按「${name}」处理。` : tr`已超时，即将按「${name}」处理。`;
 }
 
@@ -452,7 +463,9 @@ const EVENTS = {
 	"checkpoint.saved": (b) => tr`保存进度：${b.checkpoint.summary}`,
 	"decision.recorded": (b) => tr`记录取舍：${b.decision.question} → ${b.decision.choice}`,
 	"decision.requested": (b) => tr`请求决定：${b.request.question}`,
-	"decision.resolved": (b) => (b.status === "expired" ? tr`决定超时，按默认项处理` : b.status === "withdrawn" ? tr`决定请求已撤回` : tr`已决定：第 ${b.option + 1} 项${b.note ? tr`（${b.note}）` : ""}`),
+	"decision.resolved": (b) => (b.status === "expired" ? tr`决定超时，没人答，系统选了第 ${b.option + 1} 项` : b.status === "withdrawn" ? tr`决定请求已撤回` : tr`已决定：第 ${b.option + 1} 项${b.note ? tr`（${b.note}）` : ""}`),
+	"decision.cleared": (b) => tr`复核模型（${b.model}）认为推荐项撤得回：没人答时可以按推荐继续`,
+	"decision.shown": (b) => tr`提问送到了 ${b.to} 面前，从这里起算超时`,
 	"waiting.entered": (b) => tr`进入等待：${b.on.reason}`,
 	"waiting.left": (b) => tr`结束等待：${b.reason}`,
 	"usage.recorded": (b) => tr`记录用量 ${formatUsd(b.usage.costUsd)}`,
@@ -528,6 +541,7 @@ const QUIET = labels({
 	"evidence.attached": ["收集证据", "条"], "criteria.evaluated": ["检查标准", "次"], "verifier.reported": ["独立验证", "次"], "risk.assessed": ["评估风险", "次"],
 	"effect.intended": ["外部操作", "次"], "effect.settled": ["", ""],
 	"waiting.entered": ["", ""], "waiting.left": ["", ""], "utterance.attached": ["补充消息", "条"],
+	"decision.cleared": ["", ""], "decision.shown": ["", ""],
 	"relation.added": ["关联任务", "个"], "pull_request.updated": ["PR 有更新", "次"],
 });
 /** 每次模型调用、每次看卡都会记一条；合计在「用量与预算」里，不进过程 */

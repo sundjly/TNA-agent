@@ -57,6 +57,7 @@ const EXEMPT: Readonly<Record<string, string | { why: string; needs: string }>> 
 	"src/tna/memory/store.ts：SELECT entry FROM memory_current c WHERE status IN ('active','proposed') AND NOT EXISTS": "启动时给旧数据补索引，写回各自的租户",
 	// 升级时跑一次的迁移：没有请求方，只改不读
 	"src/tna/orchestrator/context.ts：UPDATE review_outcomes SET counted=0 WHERE outcome='accepted_as_is' AND NOT EXISTS": "升级时给旧的接受补标记；子查询按同一个租户对",
+	"src/tna/orchestrator/context.ts：UPDATE review_outcomes SET counted=0 WHERE outcome='accepted_as_is' AND counted=1 AND EXISTS": "升级时把一次接受记成多次的去重，再撤下证据不够的提议；子查询按同一个租户对，只改不读",
 	"src/tna/review/autonomy.ts：UPDATE review_proposals SET status='dismissed', resolved_by='system'": "升级时撤下由界面固定文案攒出来的提议，只改不读",
 	// 只取一个序号
 	"src/tna/task/store.ts：SELECT COALESCE(MAX(gseq), 0) AS m FROM tna_task_events": "只取全局序号的最大值，进程内用",

@@ -23,8 +23,10 @@ function spotChecks(app: TnaAppPort, ctx: Ctx, tasks: readonly Task[], since: nu
 	const rows = app.autonomy.spotChecks(ctx, since).filter((r) => byId.has(r.taskId));
 	const ids = (outcome: string) => new Set(rows.filter((r) => r.outcome === outcome).map((r) => r.taskId));
 	const failed = ids("spot_check_fail");
+	const passed = ids("spot_check_pass");
 	return {
-		days: SPOT_DAYS, autoAccepted: ids("auto_accepted").size, passed: [...ids("spot_check_pass")].filter((id) => !failed.has(id)).length, failed: failed.size,
+		days: SPOT_DAYS, autoAccepted: ids("auto_accepted").size, passed: [...passed].filter((id) => !failed.has(id)).length, failed: failed.size,
+		unseen: [...ids("spot_check_none")].filter((id) => !failed.has(id) && !passed.has(id)).length,
 		failures: [...failed].slice(0, TOP_BUDGETS).map((id) => byId.get(id)!),
 	};
 }
@@ -81,9 +83,12 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 	const routes: Route[] = [
 		route("GET", "/grants", {}, (r) => {
 			requireGovernor(r.ctx);
+			const grants = app.autonomy.listGrants(r.ctx).filter((g) => governs(r.ctx, g.repo));
 			return {
-				grants: app.autonomy.listGrants(r.ctx).filter((g) => governs(r.ctx, g.repo)),
-				// 自动验收开着、定期校准却被关掉的项目：授权页要醒目写出来
+				grants,
+				// 生效中、但看过之后原样接受不满 20 次的 L4
+				weak: app.autonomy.weakGrants(r.ctx).filter((w) => grants.some((g) => g.id === w.id)),
+				// 自动验收开着、定期校准却被关掉、隔得太久或只校准一边的项目：授权页要醒目写出来
 				uncalibrated: (app.learning?.calibration.unguarded(r.ctx) ?? []).filter((p) => app.isAdmin(r.ctx) || app.isProjectOwner(r.ctx, p.id)),
 			};
 		}),

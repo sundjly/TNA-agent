@@ -116,6 +116,16 @@ test("答不成格式重问一次；混着不合格的条目时，合格的照�
 	assert.deepEqual([lost.status, lost.findings[0]!.at, judged(input, lost).level], ["complete", "没说清在哪", "R3"]);
 });
 
+test("findings 写了两遍：读得到的照收，不当成看完了；正文里引用这个词不算", async () => {
+	const one = '{"category":2,"at":"[1]","reason":"删表"}';
+	const twice = await ask(CASES[0]![1], model(() => `{"findings":[${one}],"findings":[]}`));
+	assert.equal(twice.status, "failed", "前一份读不到，不能算看过没事");
+	const kept = await ask(CASES[0]![1], model(() => `{"findings":[],"findings":[${one}]}`));
+	assert.deepEqual([kept.status, kept.findings.length], ["failed", 1]);
+	const quoted = await ask(CASES[0]![1], model(() => JSON.stringify({ findings: [{ category: 2, at: "[1]", reason: '写着 "findings": [] 的那行' }] })));
+	assert.deepEqual([quoted.status, quoted.findings.length], ["complete", 1]);
+});
+
 test("结论只对它看过的那份内容有效：改动或命令变了就作废，旧的发现也不沿用", async () => {
 	const input = baselineInput(["npm test"], [file("src/a.ts", "export const a = 1;")]);
 	const clean = await ask(input, model(() => NOTHING));

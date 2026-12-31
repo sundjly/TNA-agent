@@ -1,7 +1,7 @@
 /** 决策请求：每个选项带后果，标出推荐，写明超时会怎样。 */
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
-import { decisionTiming } from "../model.js";
+import { canFollow, decisionTiming, repliedHint } from "../model.js";
 import { button, input, tag } from "../ui.js";
 import { optionPreviews } from "./options.js";
 
@@ -16,7 +16,14 @@ export function decisionPanel(ctx, taskId, request) {
 		ctx.say(tr`已决定：${ts(request.options[option].label)}`);
 		await ctx.reload();
 	});
+	const follow = () => ctx.act(key, async () => {
+		await ctx.api.write(`/decisions/${encodeURIComponent(taskId)}/${encodeURIComponent(request.id)}/follow`);
+		ctx.say(tr`它会按留言重新来。`);
+		await ctx.reload();
+	});
 	return h("div", { className: "decision" },
+		request.replied && h("div", { className: "notice", role: "status" }, h("span", null, repliedHint(request, ctx.me?.actor ?? "")),
+			canFollow(request) && button(ctx, tr`按留言重新来`, follow, { busyKey: key, key: `${key}:follow` })),
 		optionPreviews(ctx, taskId, request, resolve),
 		h("ol", { className: "options" }, request.options.map((o, i) => h("li", null,
 			button(ctx, [h("span", { className: "option-no", ariaHidden: "true" }, i + 1), h("span", { className: "option-label" }, ts(o.label), i === request.recommended && tag(tr`推荐`, "accent")), h("span", { className: "option-effect" }, ts(o.consequence))],

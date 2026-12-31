@@ -11,6 +11,7 @@ import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { ContractTemplate } from "./drafter.ts";
 import type { Deliverer, Executor } from "./ports.ts";
 import type { ReadRepo } from "./repo-scan.ts";
+import type { DecisionQuestion } from "./reversibility-prompt.ts";
 import type { BatchVerdict } from "./verifier.ts";
 import type { ReviewedBatch } from "./irreversible.ts";
 import type { Admit } from "./purse.ts";
@@ -68,6 +69,8 @@ export interface VerifyRequest {
 }
 export type VerifyFn = (request: VerifyRequest, meter: Meter) => Promise<VerifierReport>;
 
+/** 看过问题、全部选项和样稿之后，说推荐项撤不撤得回（§4.4）；id 是哪个模型 */
+export interface DecisionClearer { id: string; judge(question: DecisionQuestion, meter: Meter): Promise<boolean> }
 /** 不可逆复核（技术方案 §6.4.2）：自己不抛错，没看成也给出写明原因的结论 */
 export type ReviewIrreversibleFn = (request: { diffs: { repo: string; text: string; truncated: boolean }[]; commands: string[]; executorModel: string; goal: string; signal: AbortSignal; admit?: Admit; reviewed?: Record<string, ReviewedBatch> }, meter: Meter) => Promise<IrreversibleReview>;
 
@@ -114,6 +117,8 @@ export interface TnaAppOptions {
 	verify: VerifyFn;
 	/** 不给就只靠规则认不可逆动作，审阅卡上标明 */
 	reviewIrreversible?: ReviewIrreversibleFn;
+	/** 不给就从不替人选：agent 的提问一直等人 */
+	clearDecision?: DecisionClearer;
 	/** 独立与同模型两档验证器都配了：同模型那档另行校准 */
 	calibrateSameModel?: boolean;
 	policy: CommandPolicy;
@@ -152,7 +157,7 @@ export interface TnaAppOptions {
 	practice?: boolean;
 }
 
-type Optional = "agents" | "evidence" | "judge" | "sameTheme" | "sample" | "triage" | "reviewIrreversible" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
+type Optional = "agents" | "evidence" | "judge" | "sameTheme" | "sample" | "triage" | "reviewIrreversible" | "clearDecision" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

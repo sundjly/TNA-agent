@@ -108,6 +108,9 @@ const ctx = {
 	get route() { return route; },
 	get data() { return data; },
 	get notice() { return notice; },
+	/** 读任务用：页面不在眼前时自己重读的，告诉服务端不算人打开过 */
+	watched: (path) => (viewing() ? path : `${path}${path.includes("?") ? "&" : "?"}background=1`),
+	viewing: () => viewing(),
 	project: (id) => projects.find((p) => p.id === id),
 	/** 侧栏读到过的任务才知道标题；更早结束的退回编号 */
 	titleOf: (id) => side.titleOf(id) ?? id,
@@ -209,6 +212,10 @@ const ctx = {
 	},
 };
 
+/** 人真的在看这一页 */
+const viewing = () => document.visibilityState === "visible" && document.hasFocus();
+let readInView = true;
+
 async function reload() {
 	if (!me) return;
 	const current = latest("view");
@@ -216,9 +223,11 @@ async function reload() {
 	const view = VIEWS[forRoute.view];
 	// 本人的操作还在途时发起的重读，带回来的变化是自己造成的
 	const own = busy.size > 0;
+	const looking = viewing();
 	try {
 		const next = await view.load(ctx, forRoute);
 		if (!current()) return;
+		readInView = looking;
 		if (isStale(data?.version, next?.version)) return;
 		const changed = JSON.stringify(next) !== JSON.stringify(data) || loadError !== "";
 		if (data !== undefined && changed) view.changed?.(ctx, data, next, own);
@@ -652,7 +661,11 @@ for (const type of ["pointerup", "pointercancel", "blur"]) {
 	});
 }
 
-const syncActive = () => attention.setActive(document.visibilityState === "visible" && document.hasFocus());
+const syncActive = () => {
+	attention.setActive(viewing());
+	// 不在眼前时读到的内容，现在人看到了：再读一次，服务端才知道
+	if (viewing() && !readInView && data !== undefined) void reload();
+};
 document.addEventListener("visibilitychange", () => {
 	syncActive();
 	if (document.visibilityState !== "visible") return;

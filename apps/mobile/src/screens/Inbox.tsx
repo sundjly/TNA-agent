@@ -1,5 +1,6 @@
+import { useIsFocused } from "@react-navigation/native";
 import { useEffect, useState } from "react";
-import { RefreshControl, SectionList, View } from "react-native";
+import { AppState, RefreshControl, SectionList, View } from "react-native";
 import { categoryLabel, formatDuration, formatTime } from "../../../../web/tna/model.js";
 import { tr, ts } from "../../../../web/tna/i18n.js";
 import type { Snapshot } from "../core/connection.ts";
@@ -16,6 +17,20 @@ export function useMinute(): void {
 		const timer = setInterval(() => tick((n) => n + 1), 60_000);
 		return () => clearInterval(timer);
 	}, []);
+}
+
+/** 这一屏在眼前时告诉服务端：人看到这些提问了。后台刷新和角标不算 */
+export function useViewing(): void {
+	const focused = useIsFocused();
+	const { servers } = useApp();
+	const asked = servers.flatMap((s) => (s.inbox?.items ?? []).flatMap((i) => (i.decision ? [`${i.id}:${i.decision.clearedBy ?? ""}:${s.status}`] : []))).join();
+	useEffect(() => {
+		if (!focused || !asked) return;
+		const tell = () => { if (AppState.currentState === "active") for (const c of store.connections()) void c.viewing(); };
+		tell();
+		const sub = AppState.addEventListener("change", tell);
+		return () => sub.remove();
+	}, [focused, asked]);
 }
 
 export function ItemRow({ snapshot, item, last }: { snapshot: Snapshot; item: InboxItem; last: boolean }) {
@@ -52,6 +67,7 @@ export function StatusLine({ snapshot }: { snapshot: Snapshot }) {
 
 export function InboxScreen() {
 	useMinute();
+	useViewing();
 	const theme = useTheme();
 	const { servers } = useApp();
 	const [pulling, setPulling] = useState(false);

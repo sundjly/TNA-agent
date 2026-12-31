@@ -32,12 +32,26 @@ CREATE TABLE review_credited (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, unti
 		}, {
 			id: "review-pace-2",
 			sql: "ALTER TABLE review_pace ADD COLUMN task_type TEXT NOT NULL DEFAULT '';",
+		}, {
+			id: "review-viewed-1",
+			sql: "CREATE TABLE review_viewed (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, task_id TEXT NOT NULL, submission INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, task_id, submission, actor)) STRICT;",
 		}]);
 	}
 
 	/** 服务端看到这个人打开了任务；重复打开不往后挪起点 */
 	opened(ctx: Ctx, taskId: string): void {
 		this.#db.tx(() => this.#db.run("INSERT OR IGNORE INTO review_opened (tenant_id,actor,task_id,at) VALUES (?,?,?,?)", ctx.tenantId, ctx.actor.id, taskId, this.#db.clock.now()));
+	}
+
+	/** 送审之后有人打开过第几次提交的结果；只记第一次 */
+	viewed(ctx: Ctx, taskId: string, submission: number): void {
+		this.#db.tx(() => this.#db.run("INSERT OR IGNORE INTO review_viewed (tenant_id,actor,task_id,submission,at) VALUES (?,?,?,?,?)", ctx.tenantId, ctx.actor.id, taskId, submission, this.#db.clock.now()));
+	}
+
+	/** 从打开这一次提交到现在多久；没打开过是 undefined。actor 不给就看有没有任何人打开过 */
+	viewedMs(tenantId: string, taskId: string, submission: number, actor?: string): number | undefined {
+		const row = this.#db.get<{ at: number | null }>("SELECT MIN(at) AS at FROM review_viewed WHERE tenant_id=? AND task_id=? AND submission=? AND (? IS NULL OR actor=?)", tenantId, taskId, submission, actor ?? null, actor ?? null);
+		return row?.at == null ? undefined : this.#db.clock.now() - row.at;
 	}
 
 	/**

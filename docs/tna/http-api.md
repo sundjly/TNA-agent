@@ -77,7 +77,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
 | `GET /tasks?project=&state=a,b&parent=&kind=&limit=&before=` | — | `{ tasks: TaskSummary[], next?: string }` |
-| `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, draftHash?: string, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[], unreleased?: { repo, why }[] }`（`unreleased`：已验收、还没见到上线时，还差哪个仓库；`why` 是 `pending` 代码没合到位、`closed` PR 关掉了没合并、`releasing` 发布没走完、`abandoned` 交付或发布被放弃、`unset` 没配发布也没写明合并即上线；`rollup`：有子任务时，父子合计；`draftHash`：当前契约草案的标识） |
+| `GET /tasks/:id` | `background=1`（可选）：页面不在前台时自己刷新的，不算人打开过 | `{ task: Task, summary: TaskSummary, draftHash?: string, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[], unreleased?: { repo, why }[] }`（`unreleased`：已验收、还没见到上线时，还差哪个仓库；`why` 是 `pending` 代码没合到位、`closed` PR 关掉了没合并、`releasing` 发布没走完、`abandoned` 交付或发布被放弃、`unset` 没配发布也没写明合并即上线；`rollup`：有子任务时，父子合计；`draftHash`：当前契约草案的标识） |
 | `GET /tasks/:id?at=` | 事件序号，或带时区的 ISO 时间 | `{ task, history: { seq, time, version, readOnly: true } }`：按事件重放出当时的任务；只读，权限同现查；那时任务还不存在返回 404。命令行 `tna show <id> --at <…>` |
 | `GET /tasks/:id/events?from=` | — | `{ events: TaskEvent[] }` |
 | `GET /tasks/:id/brief` | — | `{ brief: TaskBrief, markdown: string }`：`nextStep` 写明谁做什么；含不确定、取舍、按意图的改动、验证与风险、成果位置、返工原因；`context` 是最近一次运行装了全文、只列标题、agent 自己读的条数；`markdown` 约一页 |
@@ -123,9 +123,10 @@ ConfirmRequest = {
 
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
-| `GET /inbox` | — | `{ items: InboxItem[], digest: InboxItem[], groups: { taskType, project, taskIds }[], interruptsToday: number, interruptLimit: number, quietUntil?, nextDigestAt?, budget?: { month, ratio, total, limit, currency } }`（`interruptLimit` 已按个人设置取小；`budget` 只给管理员） |
-| `POST /decisions/:taskId/:requestId/resolve` | `{ option: number, note? }` | `{ task }` |
-| `GET /tasks/:id/card` | — | `{ card: ReviewCard, version: number }` |
+| `GET /inbox` | `viewing=1`（可选）：人正开着列表看，`items` 里的提问算本人看到了；角标、后台刷新不要带 | `{ items: InboxItem[], digest: InboxItem[], groups: { taskType, project, taskIds }[], interruptsToday: number, interruptLimit: number, quietUntil?, nextDigestAt?, budget?: { month, ratio, total, limit, currency } }`（`interruptLimit` 已按个人设置取小；`budget` 只给管理员） |
+| `POST /decisions/:taskId/:requestId/resolve` | `{ option: number, note? }` | `{ task }`；`task.decisionRequests[]` 的 `timeout.defaultOption` 是 `keep_waiting` 就一直等，是数字则从 `shownAt`（能作答的本人第一次看到）起算 `afterMin` 分钟；没有 `shownAt` 就是还没起算。`replied: { by, at }`：提问之后有人留过话，不再自动处理。步骤审批带 `risk`（这条命令自己的风险） |
+| `POST /decisions/:taskId/:requestId/follow` | — | `{ task }`；不点选项，撤下提问，让 agent 按提问之后的留言重新来。没人留过话、或不是 agent 自己提的问题，返回 `invalid_transition` |
+| `GET /tasks/:id/card` | `background=1`（可选，同 `GET /tasks/:id`） | `{ card: ReviewCard, version: number }` |
 | `POST /tasks/:id/accept` | `{ expectedVersion, inspected: string[], attentionMs? }` | `{ task, confirmed: number, required: number }` |
 | `POST /tasks/:id/request-changes` | `{ expectedVersion, summary, commentIds?: string[], cause?, theme?, attentionMs? }` | `{ task }` |
 | `POST /tasks/:id/reject` | `{ expectedVersion, reason, attentionMs? }` | `{ task }` |
@@ -220,12 +221,12 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
-| `GET /grants` | — | `{ grants: AutonomyGrant[], uncalibrated: { id, name }[] }`；`uncalibrated` 是自动验收开着、定期校准却被关掉的项目 |
+| `GET /grants` | — | `{ grants: AutonomyGrant[], uncalibrated: { id, name, gaps, everyDays }[], weak: { id, accepted, needed }[] }`；`uncalibrated` 是自动验收开着、定期校准却有缺口的项目，`gaps` 取 `off`（关掉了）、`rare`（隔 90 天以上）、`no_humans`、`no_verifier`；`weak` 是生效中、但看过之后原样接受不满 `needed` 次的 L4，`id` 对应 `grants` |
 | `POST /grants` | `{ taskType, repo, level, sampleRate }`；`level: "L4"` 时 `sampleRate` 不低于 0.05，否则 `invalid_input` | `{ grant }` |
 | `POST /grants/rollback` | `{ by: "unit", taskType, repo, reason }` · `{ by: "confirmer", confirmer, reason }` · `{ by: "all", reason }` | `{ grants }` |
 | `GET /proposals` | — | `{ proposals: PolicyProposal[] }` |
 | `POST /proposals/:id/confirm` · `/dismiss` | `{ content? }`（只对 `confirm` 的记忆提议有意义：确认前改过措辞） | `{ proposal }` |
-| `POST /spot-checks/:taskId` | `{ pass: boolean, note? }` | `{ task }` |
+| `POST /spot-checks/:taskId` | `{ pass: boolean, note? }`；`pass: true` 要求本人在最近这次提交之后打开过、并看够最短时长，否则 `forbidden` | `{ task }` |
 | `GET /cockpit?project=` | — | `Cockpit` |
 | `GET /metrics?project=&from=&to=` | — | `Metrics` |
 | `GET /metrics/trend?project=&weeks=` | `weeks` 2–26，缺省 12 | `{ from, to, series: { id, label, unit, target?, goal?, points: { from, to, value, numerator, denominator }[] }[] }` |
@@ -239,8 +240,8 @@ Cockpit = {
   requirements: { task: TaskSummary, progress: AggregateProgress }[],
   blocked: { task: TaskSummary, reason: string }[],
   spend: { todayUsd: number, totalUsd: number },
-  // 近 days 天，按任务计；抽检失败过的只算 failed
-  spotChecks: { days: number, autoAccepted: number, passed: number, failed: number, failures: TaskSummary[] },
+  // 近 days 天，按任务计；抽检失败过的只算 failed；unseen 是抽中了但没人真的看成的，不算通过
+  spotChecks: { days: number, autoAccepted: number, passed: number, failed: number, unseen: number, failures: TaskSummary[] },
   // 进行中的任务用掉额度的几成（时间、费用取高的），最多 8 件；分解过的需求列子任务
   budget: { usedUsd: number, limitUsd: number, tasks: { task: TaskSummary, share: number, by: "cost" | "time" }[] },
 }
@@ -428,7 +429,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `GET /calibration` | — | 本人的校准记录，任何人都只能看自己的 |
 | `GET /projects/:id/calibration` | — | `{ settings, verifier }`；不含任何人的个人结果 |
 | `POST /projects/:id/calibration` | `{ everyDays, verifier, humans }`，`everyDays: 0` = 不定期投放。没人设过时 `settings.byDefault: true`：项目里有生效的 L4 授权就按每 30 天，没有就不投放 | `{ settings }` |
-| `POST /projects/:id/calibration/start` | `{ verifier, humans }` | `{ started }` |
+| `POST /projects/:id/calibration/start` | `{ verifier, humans }`；两次手动投放之间至少隔 1 小时，否则 `conflict` | `{ started }` |
 
 - `/import/` 下的请求体上限 2 MB；历史需求只提炼常见验收标准与术语，原文不入库。
 - `change` 只写要改的参数：`tokenBudget`、`minScore`、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`（只对没有 `indexBudget` 的旧版策略）、`indexBudget`、`weights`。比现行参数让标注样本装进更多不该装的记忆的，不能切换。

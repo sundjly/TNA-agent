@@ -306,7 +306,7 @@ function askDock(ctx, task) {
 
 export const taskView = {
 	async load(ctx, route) {
-		const [detail, events] = await Promise.all([ctx.api.get(path(route.id)), ctx.api.get(path(route.id, "events"))]);
+		const [detail, events] = await Promise.all([ctx.api.get(ctx.watched(path(route.id))), ctx.api.get(path(route.id, "events"))]);
 		let spans = [];
 		if (LIVE.includes(detail.task.state) && !holding(ctx, detail.task)) {
 			// 链路只是诊断数据，读不到就退回转圈

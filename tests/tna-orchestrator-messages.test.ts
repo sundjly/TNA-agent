@@ -242,7 +242,7 @@ it("逃逸缺陷只记在已验收任务上", async (h) => {
 	assert.throws(() => h.app.reportDefect(alice, id, "x"), code("invalid_transition"));
 	h.accept(id);
 	h.app.reportDefect(alice, id, "线上报错");
-	assert.ok(h.db.get("SELECT 1 AS ok FROM tna_orch_outcomes WHERE task_id=? AND outcome='escaped'", id));
+	assert.ok(h.db.get("SELECT 1 AS ok FROM review_outcomes WHERE task_id=? AND outcome='escaped'", id));
 });
 
 const asking = (h: Harness) => {

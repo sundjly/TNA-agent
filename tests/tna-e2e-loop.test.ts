@@ -103,7 +103,7 @@ describe("PRD §9 闭环（真实全链路）", { concurrency: false, timeout: 6
 		assert.equal(request.options.length, 2);
 		assert.equal(request.recommended, 0);
 		assert.equal(request.timeout.afterMin, 30);
-		assert.equal(request.timeout.defaultOption, 0, "L3 且无不可逆副作用：超时按推荐执行");
+		assert.equal(request.timeout.defaultOption, "keep_waiting", "没有独立的复核模型看过，就一直等人");
 		await api("POST", `/decisions/${id}/${request.id}/resolve`, { option: 0 });
 		assert.ok(item);
 	});

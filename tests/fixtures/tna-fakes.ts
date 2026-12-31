@@ -381,6 +381,10 @@ export function harness(options: HarnessOptions = {}) {
 			h.clock.at += 60_000;
 			return h.app.accept(as(actor), id, { expectedVersion: version, inspected: card.mustInspect, attentionMs: 60_000 });
 		},
+		/** 造出这个单元看过之后原样接受的历史；不触发提议 */
+		accepted(repo: string, n: number, taskType = "bug-fix"): void {
+			for (let i = 0; i < n; i++) h.app.autonomy.recordOutcome(probe, { taskType, repo, taskId: `old${i}`, outcome: "accepted_as_is", by: "alice", counted: true, hold: true });
+		},
 		openRequest(id: string) {
 			const request = h.task(id).decisionRequests.find((r) => r.status === "open");
 			assert.ok(request, `没有待决策项：${h.task(id).state} ${h.task(id).failure?.reason ?? ""}`);

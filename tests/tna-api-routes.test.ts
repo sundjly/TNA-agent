@@ -91,6 +91,7 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /tasks/:id/findings/dismiss": { path: `${t}/findings/dismiss`, body: { expectedVersion: 1, evidenceId: "ev1", reason: "r" } },
 		"GET /inbox": {},
 		"POST /decisions/:taskId/:requestId/resolve": { path: `/decisions/${w.secret}/dec1/resolve`, body: { option: 0 } },
+		"POST /decisions/:taskId/:requestId/follow": { path: `/decisions/${w.secret}/dec1/follow` },
 		"GET /tasks/:id/card": { path: `${t}/card` },
 		"POST /tasks/:id/accept": { path: `${t}/accept`, body: { expectedVersion: 1, inspected: [] } },
 		"POST /tasks/:id/request-changes": { path: `${t}/request-changes`, body: { expectedVersion: 1, summary: "s" } },
@@ -648,8 +649,8 @@ describe("写接口的 Idempotency-Key", () => {
 });
 
 describe("接真实编排器", () => {
-	async function real() {
-		const h = realHarness();
+	async function real(options: Parameters<typeof realHarness>[0] = {}) {
+		const h = realHarness(options);
 		await h.app.start();
 		const server = createTnaServer({ app: h.app, db: h.db, auth: { mode: "demo", token: "tok", tenantId: "t1" }, tenants: realTenants, webRoot: "." });
 		await server.listen();
@@ -692,6 +693,36 @@ describe("接真实编排器", () => {
 		}
 	});
 
+	test("提问的时限从人开着看才起算：角标和后台刷新读收件箱、读任务都不算", async () => {
+		const w = await real({ executorModel: "exec-1", clearDecision: { id: "clear-2", judge: async () => true } });
+		try {
+			const { h, call } = w;
+			h.executor.script = async (run) => run.complete({ status: "decision", decision: { question: "放哪", options: [{ label: "甲", consequence: "一" }, { label: "乙", consequence: "二" }], recommended: 0 } });
+			const ask = async (text: string) => {
+				const id = await h.run(text);
+				assert.equal(h.openRequest(id).clearedBy, "clear-2");
+				return id;
+			};
+			const id = await ask("修复甲");
+			for (const path of ["/inbox", `/tasks/${id}?background=1`, `/tasks/${id}/events`]) assert.equal((await call("alice", "GET", path)).status, 200, path);
+			await call("olivia", "GET", "/inbox?viewing=1");
+			assert.equal(h.openRequest(id).shownAt, undefined);
+			assert.equal((await call("alice", "GET", "/inbox?viewing=yes")).status, 400);
+			assert.equal((await call("alice", "GET", "/inbox?viewing=1")).status, 200);
+			assert.equal(h.openRequest(id).shownAt, h.clock.at, "人开着列表看");
+			const other = await ask("修复乙");
+			await call("alice", "GET", `/tasks/${other}`);
+			assert.equal(h.openRequest(other).shownAt, h.clock.at, "人打开了任务");
+
+			await call("alice", "POST", `/tasks/${other}/comments`, { text: "放乙那里" });
+			const followed = await call("alice", "POST", `/decisions/${other}/${h.openRequest(other).id}/follow`, {});
+			assert.equal(followed.status, 200, JSON.stringify(followed.body));
+			assert.equal(followed.body.task.decisionRequests[0].status, "withdrawn");
+		} finally {
+			await w.close();
+		}
+	});
+
 	test("驾驶舱有抽检结果和预算占比；授权页说出谁关了校准；对外只写「校准后降级」", async () => {
 		const w = await real();
 		try {
@@ -704,24 +735,30 @@ describe("接真实编排器", () => {
 			const two = await h.run("修复乙");
 			h.accept(one);
 			const system = { tenantId: "t1", actor: { kind: "system" as const, id: "test" } };
-			const out = (taskId: string, outcome: "auto_accepted" | "spot_check_pass" | "spot_check_fail") => h.app.autonomy.recordOutcome(system, { ...unit, taskId, outcome, by: "alice" });
+			const out = (taskId: string, outcome: "auto_accepted" | "spot_check_pass" | "spot_check_fail" | "spot_check_none") => h.app.autonomy.recordOutcome(system, { ...unit, taskId, outcome, by: "alice" });
 			out(one, "auto_accepted");
 			out(one, "spot_check_pass");
 			out(two, "auto_accepted");
 			out(two, "spot_check_fail");
 			out("task_elsewhere", "spot_check_fail");
+			out(two, "spot_check_none");
+			const three = await h.run("修复丙");
+			out(three, "spot_check_none");
 			const { spotChecks, budget } = (await call("alice", "GET", "/cockpit")).body;
-			assert.deepEqual({ ...spotChecks, failures: spotChecks.failures.map((t: { id: string }) => t.id) }, { days: 30, autoAccepted: 2, passed: 1, failed: 1, failures: [two] }, "看不见的任务不计入");
+			assert.deepEqual({ ...spotChecks, failures: spotChecks.failures.map((t: { id: string }) => t.id) }, { days: 30, autoAccepted: 2, passed: 1, failed: 1, unseen: 1, failures: [two] }, "看不见的任务不计入");
 			// 费用 0.1/5 比时长 1s/60min 用得多；已经验收的不在里面
-			assert.deepEqual(budget.tasks.map((b: { task: { id: string }; share: number; by: string }) => [b.task.id, Math.round(b.share * 1000) / 1000, b.by]), [[two, 0.02, "cost"]]);
-			assert.deepEqual([budget.usedUsd, budget.limitUsd], [0.1, 5]);
+			assert.deepEqual(budget.tasks.map((b: { task: { id: string }; share: number; by: string }) => [b.task.id, Math.round(b.share * 1000) / 1000, b.by]), [[two, 0.02, "cost"], [three, 0.02, "cost"]]);
+			assert.deepEqual([budget.usedUsd, budget.limitUsd], [0.2, 10]);
 			const outsider = (await call("mallory", "GET", "/cockpit")).body;
 			assert.deepEqual([outsider.spotChecks.autoAccepted, outsider.spotChecks.failures, outsider.budget.tasks], [0, [], []]);
 
 			assert.equal((await call("olivia", "POST", "/grants", { ...unit, level: "L4", sampleRate: 0.05 })).status, 200);
-			assert.deepEqual((await call("olivia", "GET", "/grants")).body.uncalibrated, []);
+			const { uncalibrated, weak, grants } = (await call("olivia", "GET", "/grants")).body;
+			assert.deepEqual([uncalibrated, weak], [[], [{ id: grants[0].id, accepted: 1, needed: 20 }]], "手工给的 L4 没有 20 次撑着：写明依据不足");
+			h.accepted("site", 19);
+			assert.deepEqual((await call("olivia", "GET", "/grants")).body.weak, []);
 			h.app.learning.calibration.configure(as("olivia"), "web", { everyDays: 0, verifier: true, humans: true });
-			assert.deepEqual((await call("olivia", "GET", "/grants")).body.uncalibrated, [{ id: "web", name: "web" }]);
+			assert.deepEqual((await call("olivia", "GET", "/grants")).body.uncalibrated, [{ id: "web", name: "web", gaps: ["off"], everyDays: 0 }]);
 
 			// 升级前写下的原因带着缺陷类别
 			h.app.autonomy.downgrade(system, unit, "校准未检出：边界差一");

@@ -368,6 +368,7 @@ describe("GitHub 交付与发布", () => {
 		const id = await accepted();
 		assert.deepEqual([rel(id).status, rel(id).checks], ["ready", [{ command: "test -f README", ok: true }]]);
 		assert.match(h.app.inbox(alice).items[0]!.ask, /等你批准/);
+		assert.equal(h.app.inbox(alice).items[0]!.risk, "R3", "发布撤不回：不看任务本身评成什么；R3 到了每日上限也不进摘要");
 		assert.throws(() => confirm(id, "wendy"), /只有委派人/);
 		assert.throws(() => confirm(id, "alice", { attempt: 9 }), /已经变了/);
 		const key = { ...alice, idempotencyKey: "k1" };

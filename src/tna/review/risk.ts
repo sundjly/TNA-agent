@@ -13,8 +13,12 @@ import { counterGaps, type CounterInfo, isCode, unproven, vouches } from "../evi
 import { type DiffFile, parseDiff } from "./diff.ts";
 import { applyReview, reviewedCommands } from "./irreversible.ts";
 
-export const ENGINE_VERSION = "risk-3";
+export const ENGINE_VERSION = "risk-4";
 export const RISK_ORDER: Readonly<Record<RiskLevel, number>> = { R0: 0, R1: 1, R2: 2, R3: 3 };
+
+/** 没人答、由系统按推荐代选的决定：没有人批准过，一直是未验证项，直到有人验收 */
+export const stoodIn = (task: Pick<Task, "decisionRequests">): string[] => [...new Set((task.decisionRequests ?? []).filter((r) => r.kind === "choice" && r.status === "expired" && r.resolution)
+	.map((r) => `超时由系统代选：${r.question} → ${r.options[r.resolution!.option]?.label ?? ""}`))];
 
 export interface RiskThresholds {
 	/** 单元历史接受少于此数视为新颖 */
@@ -34,7 +38,7 @@ export interface RiskInput {
 	verifier?: VerifierReport;
 	/** 模型的不可逆复核（§6.4.2）：只会抬高，内容对不上就当没看过 */
 	irreversible?: IrreversibleReview;
-	/** recent：最近 20 次有结论的里接受了几次，这段时间里有没有逃逸缺陷或抽检失败；没给就按累计数算 */
+	/** accepted 只数看过之后原样接受的。recent：最近 20 次由人下的结论里原样接受了几次，近期有没有逃逸缺陷或抽检失败（§7.1）；没给就按累计数算 */
 	history: { accepted: number; rejected: number; escaped: number; recent?: { concluded: number; accepted: number; bad: number } };
 	knownExtensions: string[];
 	/** 命令要跑的仓库内脚本、Makefile 与 package.json：读得到才说得清跑了什么 */
@@ -398,10 +402,12 @@ function analyze(input: RiskInput): RiskAssessment {
 		if (blocker) raise("独立验证发现阻断问题");
 	}
 
-	if (input.history.accepted < limits.minAccepted) novelty.push(`同类任务历史接受仅 ${input.history.accepted} 次`);
+	for (const u of stoodIn(task)) out.unverified.add(u);
+
+	if (input.history.accepted < limits.minAccepted) novelty.push(`同类任务看过之后原样接受的只有 ${input.history.accepted} 次`);
 	const { accepted, rejected, escaped } = input.history;
 	const recent = input.history.recent ?? { concluded: accepted + rejected, accepted, bad: escaped };
-	if (recent.accepted < 0.9 * recent.concluded) novelty.push(`同类任务最近 ${recent.concluded} 次只接受了 ${recent.accepted} 次`);
+	if (recent.accepted < 0.9 * recent.concluded) novelty.push(`同类任务最近 ${recent.concluded} 次人工审阅只有 ${recent.accepted} 次原样接受`);
 	if (recent.bad > 0) novelty.push("同类任务最近出过逃逸缺陷或抽检失败");
 	if (fileCount > limits.maxFiles) novelty.push(`改动 ${fileCount} 个文件，超过 ${limits.maxFiles}`);
 	if (changedLines > limits.maxChangedLines) novelty.push(`改动 ${changedLines} 行，超过 ${limits.maxChangedLines}`);

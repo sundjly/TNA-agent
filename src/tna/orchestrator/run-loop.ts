@@ -1,7 +1,7 @@
 /** 一次 agent 运行的生命周期（技术方案 §6.1、§6.2、§6.5）。 */
 import { TnaError } from "../db.ts";
 import type { BudgetDimension } from "../task/service.ts";
-import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
+import { type ChangeGroup, type DecisionRequest, type RiskLevel, type Task, type TaskEventBody } from "../types.ts";
 import { type ActiveRun, ADVICE_WAIT, approversOf, clip, type Core, type Driver, driverKey, errorText, type HeldAsk, type OrchState, unpriced, writableRepos } from "./context.ts";
 import { allowed, askingFor, commandAsked, followStep, recordCommand, released } from "./command-log.ts";
 import { anchorText, captureOptions } from "./evidence.ts";
@@ -10,6 +10,8 @@ import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
 import { buildAdvicePrompt, buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport, type ReportResult } from "./report.ts";
+import { analyzeCommand } from "../review/commands.ts";
+import { clearLater } from "./reversibility.ts";
 import { RunTrace } from "./run-trace.ts";
 import { grantStep, stepFilter } from "./triage.ts";
 import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
@@ -119,7 +121,7 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 		...(answers.length ? {
 			decisionAnswer: answers.map((a) => ({
 				question: a.question, choice: a.options[a.resolution!.option]!.label,
-				...(a.resolution!.note ? { note: a.resolution!.note } : {}),
+				...(a.status === "expired" ? { unanswered: true as const } : a.resolution!.note ? { note: a.resolution!.note } : {}),
 			})),
 		} : {}),
 		...(base || state.moved ? { base: { ...(base ? { title: base.task.title } : {}), moved: state.moved === true } } : {}),
@@ -410,6 +412,12 @@ function openOperations(core: Core, task: Task): { skipped: string[]; unsure: st
 export const skippedNote = (operation: string): string => `审批超时无人批复，这一步没有执行：${operation}`;
 export const unsureNote = (operation: string): string => `放行没有确认送达，或者没等批准就动手了，说不清这一步执行了没有：${operation}`;
 
+/** 这一步命令自己的风险：认出不可逆的、分析不了的、连命令都没给的按最高算；其余既然被拦下来问人，不低于 R2 */
+function stepRisk({ command, path }: ApprovalRequest): RiskLevel {
+	if (command === undefined) return path === undefined ? "R3" : "R2";
+	return analyzeCommand(command).length > 0 ? "R3" : "R2";
+}
+
 function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest): void {
 	const { db } = core.settings;
 	const { tenantId, taskId, runId } = driver;
@@ -444,6 +452,7 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 					...(approval.grantKey ? [{ label: "允许，这个任务里不再问", consequence: "只对一模一样的这一步有效，24 小时后或契约变了就重新问" }] : [])],
 				recommended: 1,
 				timeout: { afterMin: Math.max(1, Math.ceil((approval.expiresAt - core.now()) / 60_000)), defaultOption: 1 },
+				risk: stepRisk(approval),
 				createdAt: core.now(), status: "open",
 			},
 		});
@@ -674,18 +683,17 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 	}
 }
 
-/** 所有要打断人的提问都从这里出去：额度用完就先扣着，问要不要追加 */
-function ask(core: Core, task: Task, run: Pick<ActiveRun, "runId">, request: HeldAsk["request"], prefix: string): void {
+/** 所有要打断人的提问都从这里出去：额度用完就先扣着，问要不要追加。返回真正问出去的那一条 */
+function ask(core: Core, task: Task, run: Pick<ActiveRun, "runId">, request: HeldAsk["request"], prefix: string): DecisionRequest | undefined {
 	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
 	if (exceeded.length > 0) {
 		core.update(task.tenantId, task.id, (s) => { s.heldAsk = { runId: run.runId, prefix, request }; });
 		core.tasks.enterBudgetWait(core.sys(task.tenantId), task.id, exceeded, `追加后接着问你：${clip(request.question, 300)}`);
-		return;
+		return undefined;
 	}
-	core.append(task.tenantId, core.agent(task).actor, task.id, {
-		type: "decision.requested",
-		request: { ...request, id: core.newId(prefix), taskId: task.id, runId: run.runId, createdAt: core.now(), status: "open" },
-	});
+	const full: DecisionRequest = { ...request, id: core.newId(prefix), taskId: task.id, runId: run.runId, createdAt: core.now(), status: "open" };
+	core.append(task.tenantId, core.agent(task).actor, task.id, { type: "decision.requested", request: full });
+	return full;
 }
 
 /** 追加预算之后：把扣着的问题原样问出去 */
@@ -706,22 +714,6 @@ function askUnknown(core: Core, task: Task, runId: string, commands: string[]): 
 	}, "unsettled");
 }
 
-/** 说到这些就按撤不回算：认错了只是多等一会儿人，认漏了就替人做了撤不回的事 */
-const DATA_ZH = /(?:数据|资料|记录|用户|账号|账户|客户|订单|备份|快照|日志|密钥|证书|域名|邮件|消息|表|库|列|字段|索引|桶|卷|镜像|集群|实例|环境|分支|标签|仓库|版本)/.source;
-const DATA_EN = /(?:data|records?|rows?|tables?|columns?|index(?:es)?|database|db|schema|users?|accounts?|customers?|orders?|backups?|snapshots?|logs?|keys?|certificates?|buckets?|volumes?|images?|clusters?|instances?|environments?|branch(?:es)?|tags?|repo(?:s|sitory|sitories)?|releases?|emails?|messages?)/.source;
-/** 删一段代码撤得回，删数据、账号、分支这类撤不回 */
-const IRREVERSIBLE_WORDS = [
-	/删(?:库|表|号)|清空|清库|销毁|擦除|抹掉|作废|吊销|注销|付款|支付|扣款|退款|转账|打款|发布|上线|部署|生产环境|线上|群发|发(?:送|出)?(?:邮件|短信|通知|消息)|不可逆|撤不回|(?:无法|不能|不可)(?:恢复|撤销|撤回|回滚|还原)/u,
-	new RegExp([/(?:删(?:除|掉|了)?|清理|去掉)[^，。；、\n]{0,12}/.source, DATA_ZH, "|", DATA_ZH, /[^，。；、\n]{0,8}(?:删|清理)/.source].join(""), "u"),
-	/\b(?:truncat(?:e|es|ing)|wip(?:e|es|ing)|eras(?:e|es|ing)|purg(?:e|es|ing)|destroy(?:s|ing)?|revok(?:e|es|ing)|pay(?:s|ing|ments?)?|refund(?:s|ing)?|charg(?:e|es|ing)|publish(?:es|ing)?|releas(?:e|es|ing)|deploy(?:s|ing|ment)?|production|send(?:s|ing)? (?:an? |the )?(?:e-?mails?|sms|messages?|notifications?)|irreversible|(?:can ?not|can't) be (?:undone|reverted|restored))\b/iu,
-	new RegExp(`\\b(?:delet(?:e|es|ing)|drop(?:s|ping)?|remov(?:e|es|ing))\\b[^,.;\\n]{0,40}\\b${DATA_EN}\\b`, "iu"),
-];
-
-function touchesIrreversible(task: Task, decision: Pick<DecisionRequest, "question" | "options">): boolean {
-	return (task.scope?.effects.some((e) => IRREVERSIBLE_EFFECTS.has(e)) ?? false) || (task.risk?.irreversible.length ?? 0) > 0
-		|| [decision.question, ...decision.options.flatMap((o) => [o.label, o.consequence])].some((t) => IRREVERSIBLE_WORDS.some((re) => re.test(t)));
-}
-
 export function askDecision(core: Core, task: Task, run: ActiveRun, decision: Pick<DecisionRequest, "question" | "options" | "recommended">): void {
 	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
 	// 打断额度用完：不再拿 agent 的问题打扰人，先问要不要追加
@@ -731,12 +723,12 @@ export function askDecision(core: Core, task: Task, run: ActiveRun, decision: Pi
 		core.tasks.enterBudgetWait(core.sys(task.tenantId), task.id, exceeded);
 		return;
 	}
-	// L2 及以上、撤得回的才替人选；L0、L1 和撤不回的一直等
-	const waits = task.contract!.autonomy === "L0" || task.contract!.autonomy === "L1" || touchesIrreversible(task, decision);
-	ask(core, task, run, {
+	const asked = ask(core, task, run, {
 		kind: "choice", question: decision.question, options: decision.options, recommended: decision.recommended,
-		timeout: { afterMin: AGENT_DECISION_TIMEOUT_MIN, defaultOption: waits ? "keep_waiting" : decision.recommended },
+		timeout: { afterMin: AGENT_DECISION_TIMEOUT_MIN, defaultOption: "keep_waiting" },
 	}, "decision");
+	// 缺省一直等人；规则和复核模型都说推荐项撤得回，才放开时限。扣着的不判：真正问出去时才走到这里，按那时的任务判
+	if (asked) clearLater(core, core.store.get(core.sys(task.tenantId), task.id), asked, run.executor);
 }
 
 /** 接受不了的等待照旧问人 */

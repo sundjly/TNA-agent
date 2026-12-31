@@ -108,7 +108,7 @@ async function loadBatch(ctx, key, group) {
 	batches.set(key, { loading: true });
 	ctx.render();
 	try {
-		const cards = await Promise.all(group.taskIds.map((id) => ctx.api.get(`/tasks/${encodeURIComponent(id)}/card`)));
+		const cards = await Promise.all(group.taskIds.map((id) => ctx.api.get(ctx.watched(`/tasks/${encodeURIComponent(id)}/card`))));
 		batches.set(key, { cards });
 	} catch (err) {
 		batches.delete(key);
@@ -184,7 +184,7 @@ const practiceNote = (ctx) => {
 
 export const inboxView = {
 	async load(ctx) {
-		const data = await ctx.api.get("/inbox");
+		const data = await ctx.api.get(ctx.viewing() ? "/inbox?viewing=1" : "/inbox");
 		if (ctx.route.view === "inbox") {
 			ctx.shareInbox(data.items, data.digest);
 			// 地址里的类别只在刚进来时用一次，之后以人点的为准

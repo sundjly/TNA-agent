@@ -3,7 +3,7 @@ import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { decisionTiming, inboxRoute } from "../../../../web/tna/model.js";
+import { canFollow, decisionTiming, inboxRoute, repliedHint } from "../../../../web/tna/model.js";
 import { labels, tr, ts } from "../../../../web/tna/i18n.js";
 import { findItem } from "../core/store.ts";
 import type { InboxItem } from "../core/types.ts";
@@ -11,12 +11,13 @@ import { hashOf, type Screens } from "../nav";
 import { store, useServer } from "../store";
 import { Button, Card, Field, Notice, Risk, T } from "../ui/kit";
 import { useTheme } from "../ui/theme";
-import { useMinute } from "./Inbox";
+import { useMinute, useViewing } from "./Inbox";
 
 const DELIVERY = labels({ conflict: "远端内容有冲突", failed: "分支还没推上去", manual: "无法确认有没有推上去，请到远端看一下" });
 
 export function ItemScreen({ route, navigation }: NativeStackScreenProps<Screens, "Item">) {
 	useMinute();
+	useViewing();
 	const theme = useTheme();
 	const insets = useSafeAreaInsets();
 	const { server, item: id } = route.params;
@@ -88,6 +89,8 @@ export function ItemScreen({ route, navigation }: NativeStackScreenProps<Screens
 									{error ? <Notice>{error}</Notice> : null}
 									<Button testID="decide" kind="primary" busy={busy} disabled={picked === undefined} title={picked === undefined ? tr`先选一项` : tr`就这么定：${ts(decision.options[picked]!.label)}`}
 										onPress={() => void act(async () => { await connection.decide(item, picked!, note); return tr`已决定：${ts(decision.options[picked!]!.label)}`; })} />
+									{decision.replied ? <Notice tone="muted">{repliedHint(decision, snapshot.me?.actor ?? "")}</Notice> : null}
+									{canFollow(decision) && <Button testID="follow" busy={busy} title={tr`按留言重新来`} onPress={() => void act(async () => { await connection.follow(item); return tr`它会按留言重新来。`; })} />}
 									<T size="meta" tone="muted">{decisionTiming(decision, Date.now())}</T>
 								</>
 							)}

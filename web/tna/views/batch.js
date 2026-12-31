@@ -57,7 +57,7 @@ function taskSection(ctx, { card }, files, why, result) {
 export const batchView = {
 	async load(ctx, route) {
 		const ids = [...new Set(route.id.split(",").filter(Boolean))].slice(0, 50);
-		const cards = await Promise.all(ids.map((id) => ctx.api.get(`/tasks/${encodeURIComponent(id)}/card`).catch((err) => {
+		const cards = await Promise.all(ids.map((id) => ctx.api.get(ctx.watched(`/tasks/${encodeURIComponent(id)}/card`)).catch((err) => {
 			// 一件看不了不该挡住其余的
 			if (err.status === 404) return undefined;
 			throw err;

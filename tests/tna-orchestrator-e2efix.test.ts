@@ -217,7 +217,7 @@ it("记忆纠正引起的重跑单独记录，不是原样接受", async (h) => 
 	}
 	h.accept(parent);
 	await h.idle();
-	const outcomes = h.db.all<{ outcome: string }>("SELECT DISTINCT outcome FROM tna_orch_outcomes");
+	const outcomes = h.db.all<{ outcome: string }>("SELECT DISTINCT outcome FROM review_outcomes");
 	assert.deepEqual(outcomes.map((o) => o.outcome), ["accepted_after_changes"]);
 });
 

@@ -120,7 +120,7 @@ function whySection(ctx, manifest, memories) {
 export const contextView = {
 	async load(ctx, route) {
 		const [{ manifest, removed, citedBy }, { memories }] = await Promise.all([ctx.api.get(`/manifests/${mem(route.id)}`), ctx.api.get("/memories")]);
-		const { task } = await ctx.api.get(`/tasks/${mem(manifest.taskId)}`);
+		const { task } = await ctx.api.get(`/tasks/${mem(manifest.taskId)}?background=1`);
 		return { manifest, removed, citedBy, memories, task };
 	},
 	render(ctx, { manifest, removed, citedBy, memories, task }) {

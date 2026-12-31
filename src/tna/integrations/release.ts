@@ -300,8 +300,9 @@ export function abandonRelease(d: DeliveryDeps, ctx: Ctx, taskId: string, repo: 
 /** 一个任务上等人处理的发布与 PR 事项 */
 function itemsOf(t: Task): InboxDraft[] {
 	const out: InboxDraft[] = [];
+	// 等批准的发布撤不回：不管任务本身评成什么
 	const push = (id: string, category: InboxItem["category"], ask: string, since: number, release?: InboxItem["release"]) =>
-		out.push({ id, category, taskId: t.id, title: t.title, project: t.project, blocking: 0, ask, since, digestible: false, ...(t.risk ? { risk: t.risk.level } : {}), ...(release ? { release } : {}) });
+		out.push({ id, category, taskId: t.id, title: t.title, project: t.project, blocking: 0, ask, since, digestible: false, ...(release?.status === "ready" ? { risk: "R3" as const } : t.risk ? { risk: t.risk.level } : {}), ...(release ? { release } : {}) });
 	for (const r of t.releases ?? []) {
 		const ask = r.status === "ready" ? (r.confirmations.length ? `发布「${r.label}」还差一次确认` : `发布「${r.label}」：检查已通过，等你批准`)
 			: r.status === "blocked" ? `发布「${r.label}」前的检查没有通过`

@@ -2,7 +2,7 @@
 import { parseConstraint } from "../../../web/tna/constraints.js";
 import { TnaError } from "../db.ts";
 import type { CardChangeGroup, CardOrigin, CommonGroup, ConstraintResult, Criterion, EvidenceRef, ReviewAction, ReviewCard, RiskAssessment, Task, TaskState, VerifierReport } from "../types.ts";
-import { aggregateRisk, ENGINE_VERSION, RISK_ORDER } from "./risk.ts";
+import { aggregateRisk, ENGINE_VERSION, RISK_ORDER, stoodIn } from "./risk.ts";
 
 export const BLOCKS = ["criteria", "unverified", "risk", "notes", "changes", "verifier"] as const;
 export type BlockId = (typeof BLOCKS)[number];
@@ -187,9 +187,16 @@ function mergeReasons(entries: { text: string; repo: string | undefined }[]): st
 	});
 }
 
+/** 超时代选的决定没人批准过。旧规则评过的风险里没写，出卡时补上 */
+function owning(task: Task): Task {
+	const missing = task.risk ? stoodIn(task).filter((u) => !task.risk!.unverified.includes(u)) : [];
+	if (missing.length === 0) return task;
+	return { ...task, risk: { ...task.risk!, level: task.risk!.level === "R0" ? "R1" : task.risk!.level, unverified: [...task.risk!.unverified, ...missing] } };
+}
+
 export function buildCard(input: CardInput): ReviewCard {
-	const { task } = input;
-	const children = input.children ?? [];
+	const task = owning(input.task);
+	const children = (input.children ?? []).map(owning);
 	const all = [task, ...children];
 	let risk = task.risk ?? unassessed;
 	if (children.length > 0) {

@@ -1,6 +1,6 @@
 /** 需求分解与聚合（技术方案 §6.6）。父任务自己不执行。 */
 import { TnaError } from "../db.ts";
-import { aggregateRisk, RISK_ORDER } from "../review/risk.ts";
+import { aggregateRisk, ENGINE_VERSION, RISK_ORDER, stoodIn } from "../review/risk.ts";
 import type { Actor, Contract, Criterion, EvidenceRef, Scope, SubtaskPlan, Task, TaskEventBody } from "../types.ts";
 import { autoDecide, childrenOf } from "./acceptance.ts";
 import { clip, type Core, humanExecuted, writableRepos } from "./context.ts";
@@ -156,6 +156,9 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 		});
 		let risk = aggregateRisk(live.map((c) => c.risk!));
 		const cancelled = children.filter((c) => c.state === "cancelled").map((c) => `子任务已取消，这部分没有完成：${c.title}`);
+		// 需求自己在分解之前问过的，和升级之前按旧规则评过的
+		const doubts = [...stoodIn(parent), ...(live.some((c) => c.risk!.engineVersion !== ENGINE_VERSION) ? ["有子任务的风险是按旧规则评的"] : [])];
+		if (doubts.length > 0) risk = { ...risk, level: risk.level === "R0" ? "R1" : risk.level, unverified: [...risk.unverified, ...doubts] };
 		if (cancelled.length > 0) risk = { ...risk, level: RISK_ORDER[risk.level] < RISK_ORDER.R2 ? "R2" : risk.level, unverified: [...risk.unverified, ...cancelled] };
 		core.append(tenantId, ctx.actor, parentId,
 			...evidence.map((e): TaskEventBody => ({ type: "evidence.attached", evidence: e })),

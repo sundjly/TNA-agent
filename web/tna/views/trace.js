@@ -184,7 +184,7 @@ function waterfall(ctx, data, filter) {
 export const traceView = {
 	async load(ctx, route) {
 		const id = encodeURIComponent(route.id);
-		const [detail, trace] = await Promise.all([ctx.api.get(`/tasks/${id}`), ctx.api.get(`/tasks/${id}/trace`)]);
+		const [detail, trace] = await Promise.all([ctx.api.get(`/tasks/${id}?background=1`), ctx.api.get(`/tasks/${id}/trace`)]);
 		return { task: detail.task, ...trace };
 	},
 	/** 有步骤在跑时自己刷新；等人的时候不用 */

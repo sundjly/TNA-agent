@@ -31,7 +31,8 @@ export interface RunPromptInput {
 	memoryTools?: boolean;
 }
 
-interface Answer { question: string; choice: string; note?: string }
+/** unanswered：没人答，系统按推荐继续的 */
+interface Answer { question: string; choice: string; note?: string; unanswered?: true }
 
 /** 网关单条提示词上限 64 KiB，执行端还要追加运行标记 */
 export const PROMPT_MAX_BYTES = 60 * 1024;
@@ -112,10 +113,16 @@ function contractBlock(task: RunPromptInput["task"], background: string): string
  * 只压背景、此前进度和参考资料；仍放不下就明确失败。
  */
 export function buildRunPrompt(input: RunPromptInput, max = PROMPT_MAX_BYTES): string {
-	const answers = input.decisionAnswer ? [input.decisionAnswer].flat() : [];
+	const all = input.decisionAnswer ? [input.decisionAnswer].flat() : [];
+	const answers = all.filter((d) => !d.unanswered);
+	const unanswered = all.filter((d) => d.unanswered);
 	const kept = [`本轮原因：${REASONS[input.reason]}`];
 	if (answers.length) {
 		kept.push(block("人的决定", answers.map((d) => `问题：${user(d.question)}\n选择：${user(d.choice)}${d.note ? `\n备注：${user(d.note)}` : ""}`).join("\n\n")));
+	}
+	if (unanswered.length) {
+		kept.push(block("没人回答的提问", ["你问了，没有人答。系统按你自己的推荐让你继续，这不代表人批准：只做到撤得回的程度，不要把它写成人的决定，报告的 uncertainties 里写明这一点。",
+			...unanswered.map((d) => `问题：${user(d.question)}\n照推荐继续：${user(d.choice)}`)].join("\n\n")));
 	}
 	if (input.base) {
 		kept.push(block("起点", [
@@ -159,6 +166,8 @@ export function buildPlanPrompt(input: Omit<RunPromptInput, "reason">): string {
 /** 等级调高之后：同一件事，这回可以动手 */
 export const adviceFeedback = (advice: string): string => `之前只让你给建议，现在可以动手了。你当时的建议：\n${advice}`;
 
+/** 人没点选项，用留言回答了 agent 的提问 */
+export const followFeedback = (question: string): string => `你问过「${question}」。人没有点选项，而是留了话，照下面的留言做；留言没说清的再问。`;
 export const handBackFeedback = (by: string, note: string, brief: string): string => [
 	`${by} 接管过这个任务，现在交还给你接着做。工作区还是原来那个，里面有人的改动：先看 git status 和 git diff，在它上面接着做，不要重做或回退人改过的地方；觉得有问题就写进报告的 uncertainties。`,
 	...(note ? [`交还时说：${note}`] : []),

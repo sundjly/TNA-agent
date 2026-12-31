@@ -1,9 +1,11 @@
 import { hashOf, TnaDb, TnaError } from "../db.ts";
 import type {
+	DecisionRequest,
 	ArtifactRef, BallHolder, Budget, Criterion, Ctx, Decision, FailureReport, Leftover, RiskLevel, Task, TaskEventBody, TaskState, VerifierReport,
 } from "../types.ts";
-import { recordedActor } from "../types.ts";
+import { NOBODY_ANSWERED, recordedActor } from "../types.ts";
 import { EffectLedger } from "./effects.ts";
+import { standsIn } from "./machine.ts";
 import type { TaskStore } from "./store.ts";
 
 /** 任务命令层：把「人 / 调度器想做什么」翻译成一批原子事件，规则本身在 machine.ts */
@@ -220,20 +222,41 @@ export class TaskService {
 		});
 	}
 
-	/** 按默认项结算超时决策（§4.4）；返回发生变化的任务 */
-	sweepDecisions(now: number): Task[] {
+	/** 人用留言回答了 agent 的提问：撤下它，让 agent 带着留言接着跑 */
+	followReply(ctx: Ctx, taskId: string, requestId: string): Task {
+		if (ctx.actor.kind !== "human") throw new TnaError("forbidden", "只有人能批复决策");
+		const requestHash = hashOf({ command: "followReply", actor: ctx.actor, requestId });
+		return this.#db.tx(() => {
+			const replayed = this.store.replay(ctx, taskId, requestHash);
+			if (replayed) return replayed;
+			const task = this.store.get(ctx, taskId);
+			const request = task.decisionRequests.find((r) => r.id === requestId);
+			if (!request) throw new TnaError("not_found", "没有这个决策请求");
+			if (request.status !== "open") throw new TnaError("conflict", "决策请求已经结束");
+			if (request.kind !== "choice" || !request.replied) throw new TnaError("invalid_transition", "先在任务上留言，才能让它按留言来");
+			const bodies: TaskEventBody[] = [{ type: "decision.resolved", requestId, option: request.recommended, by: recordedActor(ctx.actor), status: "withdrawn", note: "没有点选项，让 agent 按留言重新来" }];
+			if (!task.decisionRequests.some((r) => r.status === "open" && r.id !== requestId)) bodies.push(leaveWaiting(task, "按留言重新来"));
+			return this.store.append(ctx, taskId, bodies, { requestHash });
+		});
+	}
+
+	/** 按默认项结算超时决策（§4.4）；返回发生变化的任务。allowed：此刻的单元授权还许不许替这个任务选 */
+	sweepDecisions(now: number, allowed: (task: Task, request: DecisionRequest) => boolean = () => true): Task[] {
 		const changed: Task[] = [];
 		for (const tenantId of this.store.tenants()) {
 			const ctx: Ctx = { tenantId, actor: { kind: "system", id: "decision-sweeper" } };
 			for (const task of this.store.list(ctx, { states: ["waiting"] })) {
 				const open = task.decisionRequests.filter((r) => r.status === "open");
 				const bodies: TaskEventBody[] = [];
+				// 要不要追加在前：钱或时间用完了就不替人选
+				const stands = standsIn(task) && !this.checkBudget(task).exceeded.some((d) => d !== "interrupts");
 				for (const r of open) {
 					const option = r.timeout.defaultOption;
-					// 问的时候可以替人选，之后授权降了：等人答
-					if (r.kind === "choice" && !["L2", "L3", "L4"].includes(task.contract?.autonomy ?? "L0")) continue;
-					if (option === "keep_waiting" || now < r.createdAt + r.timeout.afterMin * 60_000) continue;
-					bodies.push({ type: "decision.resolved", requestId: r.id, option, by: ctx.actor, status: "expired", note: "超时，按默认项处理" });
+					// 替人选要判过可逆、真的送到过人面前，而且此刻的授权还允许；步骤审批到点是拒绝，从提出时算
+					const asked = r.kind === "choice";
+					const from = !asked ? r.createdAt : r.clearedBy !== undefined && r.replied === undefined && stands && allowed(task, r) ? r.shownAt : undefined;
+					if (option === "keep_waiting" || from === undefined || now < from + r.timeout.afterMin * 60_000) continue;
+					bodies.push({ type: "decision.resolved", requestId: r.id, option, by: ctx.actor, status: "expired", note: asked ? NOBODY_ANSWERED : "超时，按默认项处理" });
 				}
 				if (bodies.length === 0) continue;
 				if (bodies.length === open.length) bodies.push(leaveWaiting(task, "决策超时"));

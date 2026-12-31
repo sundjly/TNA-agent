@@ -215,6 +215,17 @@ export class Connection {
 
 	// ── 做事 ──
 
+	/** 人正看着收件箱：提问的时限从这时起算。没连上就算了，下次打开再说 */
+	async viewing(): Promise<void> {
+		if (this.#state.status === "live") await this.api.get("/inbox?viewing=1").catch(() => {});
+	}
+
+	/** 提问之后留过话：不点选项，让 agent 按留言来 */
+	async follow(item: InboxItem): Promise<void> {
+		await this.api.write(`/decisions/${encodeURIComponent(item.taskId)}/${encodeURIComponent(item.decision!.id)}/follow`);
+		await this.refresh();
+	}
+
 	async decide(item: InboxItem, option: number, note: string): Promise<void> {
 		await this.api.write(`/decisions/${encodeURIComponent(item.taskId)}/${encodeURIComponent(item.decision!.id)}/resolve`, { option, ...(note.trim() ? { note: note.trim() } : {}) });
 		await this.refresh();

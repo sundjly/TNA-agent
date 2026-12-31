@@ -1,6 +1,9 @@
 /** 证据包与审阅体验的英文，并入 locale-en.js；写法见那里的说明。 */
 
 export const UI_REVIEW_EN = {
+	"按留言重新来": "Follow my message", "它会按留言重新来。": "It will start again from your message.",
+	"你留了话，请点一个选项，或让它按你的话重新来。": "You left a message. Pick an option, or have it start again from what you said.",
+	"有人留了话。请点一个选项，或让它按留言重新来。": "Someone left a message. Pick an option, or have it start again from that message.", "有人留了话，不会自动处理，等人来定。": "Someone left a message, so nothing happens automatically. Waiting for a person.",
 	"没打扰你就放行的": "Let through without asking you", "{0} 步": "{0} {0|step|steps}", "过滤 agent 已关": "filter agent off",
 	"程序一眼看不出做什么，但没有停下来问你的步骤。不可逆的不在这里：那些每次都会问你。": "Steps the rules couldn't read at a glance, that ran without stopping to ask you. Irreversible ones are never here: you're asked about those every time.",
 	"{0} 关掉了这个项目的过滤 agent：现在程序看不出的每一步都会问人。": "{0} turned off the filter agent for this project: every step the rules can't read now asks a person.",
@@ -125,13 +128,21 @@ export const UI_REVIEW_EN = {
 	"费用用掉 {0}%": "{0}% of cost used",
 	"时间用掉 {0}%": "{0}% of time used",
 	"快到上限": "Near the limit",
-	"{0} 开着自动验收，但定期校准被关掉了：验证器和人漏看了什么，没有人会知道。": "{0}: auto-accept is on, but regular calibration was turned off. If the verifier or a reviewer misses something, nobody will know.",
-	"去打开 {0} 的校准": "Turn on calibration for {0}",
+	"{0} 开着自动验收，但{1}：漏看了什么，没有人会知道。": "{0}: auto-accept is on, but {1}. If something gets missed, nobody will know.",
+	"定期校准被关掉了": "regular calibration was turned off", "定期校准 {0} 天才一次": "regular calibration runs only every {0} days", "定期校准不包括审阅的人": "regular calibration leaves out reviewers", "定期校准不包括验证器": "regular calibration leaves out the verifier",
+	"去调整 {0} 的校准": "Change calibration for {0}",
+	"依据不足": "Thin evidence", "看过之后原样接受的只有 {0} 次，不到 {1} 次。没有自动收回，由你决定要不要回滚。": "Only {0} reviewed, unchanged {0|acceptance|acceptances}, short of {1}. It wasn't taken back automatically; rolling back is up to you.",
+	"另有 {0} 件抽中了但没人真的看成：没看够就接受、被接管或取消了，不算通过。": "{0} more {0|was|were} picked but never really looked at: accepted too quickly, taken over or cancelled. They don't count as passed.",
+	"没人答，系统按 agent 的推荐继续；不代表人批准": "Nobody answered, so the system went ahead with the agent's recommendation. This is not a person's approval",
+	"{0} → {1}": "{0} → {1}", "系统代选的决定": "Decisions the system made", "R3：{0}": "R3: {0}",
+	"你看到之后 {0}内不回应，按「{1}」处理。": "If you don't answer within {0} of seeing this, “{1}” will be used.",
+	"决定超时，没人答，系统选了第 {0} 项": "Nobody answered in time, so the system used option {0}",
+	"复核模型（{0}）认为推荐项撤得回：没人答时可以按推荐继续": "The review model ({0}) says the recommended option can be undone, so it may be used if nobody answers",
+	"提问送到了 {0} 面前，从这里起算超时": "The question reached {0}; the time limit starts here",
 	"没有急着要你处理的事，下面几件有空再看。": "Nothing urgent. The items below can wait until you have time.",
 	"有 {0} 件在等你": "{0} {0|item|items} waiting for you",
 	"其中 {0} 件有别的任务在等": "{0} blocking other tasks",
 	"项目里开着自动验收，没人设过，按缺省 {0} 天一次。填 0 并保存就关掉，授权页上会一直写着没有定期校准": "This project auto-accepts and nobody has set a schedule, so it runs every {0} days. Save 0 to turn it off; the grants section will keep saying there's no regular calibration",
-	"{0} → {1}（超时没人答，系统选了推荐的那项）": "{0} → {1} (no answer in time, so the recommended option was used)",
 };
 
 export const SERVER_REVIEW_EN = {
@@ -349,5 +360,18 @@ export const SERVER_REVIEW_EN = {
 	"提议默认验收标准": "propose a default criterion",
 	"最近 {0} 次 {1} 类审阅几乎全部接受且用时很短，本次请展开查看改动与验收标准": "You accepted nearly all of your last {0} {1} reviews, and quickly. Please open the changes and the acceptance criteria this time",
 	"同类任务最近 {0} 次只接受了 {1} 次": "Only {1} of the last {0} similar tasks were accepted",
+	"同类任务最近 {0} 次人工审阅只有 {1} 次原样接受": "Only {1} of the last {0} human reviews of similar tasks were accepted unchanged",
+	"同类任务看过之后原样接受的只有 {0} 次": "Only {0} similar {0|task was|tasks were} reviewed and accepted unchanged",
+	"超时由系统代选：{0} → {1}": "Chosen by the system after a timeout: {0} → {1}",
+	"有子任务的风险是按旧规则评的": "A subtask's risk was assessed under older rules",
+	"能不能代选、有没有送到，不能由提问的一方说": "Whoever asks can't say whether the question may be decided for them or whether it was shown",
+	"没有可以判定的提问": "There is no open question to judge", "需要写明是哪个模型判的": "Say which model judged it", "等级不够、牵着撤不回的事、还在等预算，或者有人留过话的，不替人选": "Nothing is decided for people when the autonomy level is too low, something can't be undone, a budget request is open, or someone left a message",
+	"验证途中和只读建议里的提问不替人选": "Questions raised during verification or read-only advice are never decided for people",
+	"先在任务上留言，才能让它按留言来": "Leave a message on the task first, then have it follow that", "这个问题要点一个选项": "This question needs you to pick an option",
+	"没有点选项，让 agent 按留言重新来": "No option picked; the agent was told to follow the message",
+	"需要写明送到了谁面前、哪些提问": "Say who was shown which questions", "没有在等送达的提问": "No question is waiting to be shown", "这个提问要等人回答": "This question waits for a person",
+	"先打开这次提交看够时间，才能记抽检通过": "Open this submission and spend enough time on it before recording a passed spot check",
+	"刚手动投放过，{0} 分钟后才能再投": "A calibration was just started by hand. You can start another in {0} {0|minute|minutes}",
+	"没人答，系统按 agent 的推荐继续；不代表人批准": "Nobody answered, so the system went ahead with the agent's recommendation. This is not a person's approval",
 	"同类任务最近出过逃逸缺陷或抽检失败": "Similar tasks recently had an escaped defect or a failed spot check",
 };

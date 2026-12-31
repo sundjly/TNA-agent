@@ -150,7 +150,7 @@ function seed(now) {
 				{ label: "升级依赖", consequence: "一并升级到 React 18，需要回归整站，多花约 2 小时" },
 				{ label: "加兼容层", consequence: "只改登录页，改动小；兼容层以后要拆" },
 			],
-			recommended: 1, timeout: { afterMin: 90, defaultOption: 1 }, createdAt: now - 38 * MIN, status: "open",
+			recommended: 1, timeout: { afterMin: 90, defaultOption: 1 }, createdAt: now - 38 * MIN, clearedBy: "reviewer", shownAt: now - 38 * MIN, status: "open",
 		}],
 		manifests: ["m-auth"],
 	}));
@@ -179,7 +179,7 @@ function seed(now) {
 			{ id: "cm-a", at: now - 90 * MIN, by: "lin", text: "指纹长度也要校验", status: "open", anchor: { artifactId: "a-auth-old", path: "src/auth/session.ts", line: 3 } },
 			{ id: "cm-b", at: now - 80 * MIN, by: "zhao", text: "日志先不用加", status: "withdrawn" },
 		],
-		decisions: [{ id: "dec-1", at: now - 3 * HOUR, by: { kind: "human", id: "lin" }, question: "指纹缺失时怎么办", choice: "拒绝登录", rationale: "安全优先", alternatives: ["放行并记录"] }],
+		decisions: [{ id: "dec-1", at: now - 3 * HOUR, by: { kind: "human", id: "lin" }, question: "指纹缺失时怎么办", choice: "拒绝登录", rationale: "安全优先", alternatives: ["放行并记录"] }, { id: "dec-2", at: now - 2 * HOUR, by: { kind: "system", id: "system" }, question: "失败提示放在哪", choice: "放在按钮下面", rationale: "没人答，系统按 agent 的推荐继续；不代表人批准", alternatives: ["弹窗"] }],
 	}));
 
 	tasks.push(task("t-purge", {
@@ -334,7 +334,8 @@ function seed(now) {
 			{ tenantId: "demo", id: "g-1", taskType: "doc-fix", repo: "web-help", level: "L4", confirmedBy: "lin", confirmedAt: now - 200 * HOUR, status: "active", sampleRate: 0.1 },
 			{ tenantId: "demo", id: "g-2", taskType: "bug-fix", repo: "web-shop", level: "L3", confirmedBy: "zhao", confirmedAt: now - 90 * HOUR, status: "downgraded", statusReason: "抽检发现缺陷", sampleRate: 0.2 },
 		],
-		uncalibrated: [{ id: "account", name: "账户体系" }],
+		uncalibrated: [{ id: "account", name: "账户体系", gaps: ["off"], everyDays: 0 }, { id: "open", name: "开放平台", gaps: ["rare", "no_humans"], everyDays: 120 }],
+		weak: [{ id: "g-1", accepted: 7, needed: 20 }],
 		proposals: [
 			{ tenantId: "demo", id: "pr-1", kind: "default_criterion", taskType: "migration", repo: "web-shop", evidenceTaskIds: ["t-auth", "t-decide"], summary: "连续 3 次被要求补灰度开关，建议作为默认验收标准", payload: { text: "改动带灰度开关且默认关闭", check: "machine", command: "npm run test:flags -- --strict" }, status: "open", createdAt: now - 10 * HOUR },
 			{ tenantId: "demo", id: "pr-2", kind: "auto_accept", taskType: "bug-fix", repo: "web-help", evidenceTaskIds: ["t-auto"], summary: "连续 20 次原样接受，建议升为自动验收", payload: { level: "L4", sampleRate: 0.2 }, status: "open", createdAt: now - 30 * HOUR },
@@ -686,6 +687,15 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		hooks.sessionNotes = hooks.sessionNotes.filter((n) => n.session.id !== id);
 		return { ok: true };
 	});
+	route("POST", "/decisions/:taskId/:requestId/follow", ({ params: [id, requestId], actor }) => {
+		const t = get(id);
+		const r = t.decisionRequests.find((x) => x.id === requestId) ?? (() => { throw missing(); })();
+		if (r.status !== "open" || !r.replied) throw conflict("先在任务上留言，才能让它按留言来");
+		r.status = "withdrawn";
+		r.resolution = { option: r.recommended, by: { kind: "human", id: actor }, at: Date.now() };
+		move(t, "running");
+		return { task: t };
+	});
 	route("POST", "/decisions/:taskId/:requestId/resolve", ({ params: [id, requestId], body, actor }) => {
 		const t = get(id);
 		const r = t.decisionRequests.find((x) => x.id === requestId) ?? (() => { throw missing(); })();
@@ -887,7 +897,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	const governed = () => {
 		if (!governor) throw new Fail(403, "forbidden", "只有项目负责人或管理员可以管理授权");
 	};
-	route("GET", "/grants", () => (governed(), { grants: db.grants, uncalibrated: db.uncalibrated }));
+	route("GET", "/grants", () => (governed(), { grants: db.grants, uncalibrated: db.uncalibrated, weak: db.weak }));
 	route("POST", "/grants/rollback", ({ body }) => {
 		text(body.reason, "原因");
 		const hit = db.grants.filter((g) => g.status === "active" && (body.by === "all" || (body.by === "confirmer" ? g.confirmedBy === body.confirmer : g.taskType === body.taskType && g.repo === body.repo)));
@@ -926,7 +936,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 			requirements: tasks.filter((t) => t.kind === "requirement" && childrenOf(t.id).length).map((t) => ({ task: summary(t), progress: progress(t.id) })),
 			blocked: tasks.filter((t) => !TERMINAL.has(t.state) && (t.waitingOn || t.failure)).map((t) => ({ task: summary(t), reason: t.waitingOn?.reason ?? t.failure.reason })),
 			spend: { todayUsd: 4.18, totalUsd: 63.5 },
-			spotChecks: { days: 30, autoAccepted: 6, passed: 1, failed: 1, failures: [summary(get("t-auto"))] },
+			spotChecks: { days: 30, autoAccepted: 6, passed: 1, failed: 1, unseen: 2, failures: [summary(get("t-auto"))] },
 			budget: budgetUse(tasks.filter((t) => !TERMINAL.has(t.state) && t.contract && childrenOf(t.id).length === 0)),
 		};
 	});

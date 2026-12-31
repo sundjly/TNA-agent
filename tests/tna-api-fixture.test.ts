@@ -136,6 +136,7 @@ export function makeApp(db: TnaDb) {
 			}));
 			return { items, digest: [], groups: [{ taskType: "bug-fix", project: "alpha", taskIds: items.map((i) => i.taskId) }], interruptsToday: 0, interruptLimit: 5 };
 		},
+		followReply: (ctx, id, requestId) => onTask("followReply")(ctx, id, requestId),
 		resolveDecision: (ctx, id, requestId, option, note) => onTask("resolveDecision")(ctx, id, requestId, option, note),
 		card: (ctx, id) => {
 			const task = readableTask(ctx, id);
