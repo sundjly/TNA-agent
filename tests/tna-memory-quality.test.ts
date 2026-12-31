@@ -205,3 +205,23 @@ test("修改意见不论归因都提议记成约定：带说话人和原话，�
 		assert.equal(open().length, 0);
 	});
 });
+
+test("升级前留下的「记成约定」提议：只有项目负责人能确认，按改过的措辞生效；没改就用原话", async () => {
+	await withApp(async (h) => {
+		const propose = (quote: string) => h.app.autonomy.propose({ tenantId: "t1", actor: { kind: "system", id: "orchestrator" } }, {
+			kind: "memory", taskType: "bug-fix", repo: "site", evidenceTaskIds: [], summary: `建议记成项目约定：${quote}`, payload: { content: quote, author: "alice", quote, ref: "review:task_old#3" },
+		}).id;
+		const live = () => h.app.memory.list(olivia, { namespace: "project:web", status: "active" }).map((m) => [m.content, m.source.author, m.source.quote, m.confirmedBy]);
+		const open = () => h.app.autonomy.listProposals(olivia, "open").map((p) => p.id);
+		const utc = propose("我们的时间一律存 UTC，展示时再转时区");
+		const trace = propose("接口报错一律带上请求编号");
+		assert.throws(() => h.app.resolveProposal(alice, utc, true), code("forbidden"));
+		assert.throws(() => h.app.resolveProposal(root, utc, true), code("forbidden"), "管理员不是项目负责人，不能替他确认项目记忆");
+		assert.deepEqual([live(), h.app.memory.list(olivia, { namespace: "project:web" }), open().sort()], [[], [], [utc, trace].sort()], "被拒的那次什么都没留下，提议还在");
+		h.app.resolveProposal(olivia, utc, true, "时间一律以 UTC 存储，只在展示时转时区");
+		assert.deepEqual(live(), [["时间一律以 UTC 存储，只在展示时转时区", "alice", "我们的时间一律存 UTC，展示时再转时区", "olivia"]]);
+		assert.deepEqual(open(), [trace]);
+		h.app.resolveProposal(olivia, trace, true);
+		assert.ok(live().some(([content]) => content === "接口报错一律带上请求编号"));
+	});
+});

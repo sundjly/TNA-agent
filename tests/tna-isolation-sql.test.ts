@@ -33,8 +33,9 @@ const GLOBAL_UNIQUE: Readonly<Record<string, string>> = {
 /**
  * 「文件：语句开头」→ 为什么不带租户条件也安全。
  * 条件是拼出来的语句给一段 needs：那段源码必须原样在同一个文件里，租户条件被删掉就红。
+ * 条件由调用方传进来的给 helper：它的每一处调用都要带租户，除非写进 background（「所在函数：条件」，一条只抵一处）。
  */
-const EXEMPT: Readonly<Record<string, string | { why: string; needs: string }>> = {
+const EXEMPT: Readonly<Record<string, string | { why: string; needs: string } | { why: string; helper: string; background: readonly string[] }>> = {
 	// 凭证：先凭随机编号找到行，再比对散列；租户从行里来，不从请求里来
 	"src/tna/devices/store.ts：SELECT * FROM tna_devices WHERE id=?": "验设备凭证，编号随机且全局唯一，比对散列之后才认租户",
 	"src/tna/enterprise/tokens.ts：SELECT * FROM tna_access_tokens WHERE id=?": "验访问令牌，编号随机且全局唯一，比对散列之后才认租户",
@@ -71,7 +72,7 @@ const EXEMPT: Readonly<Record<string, string | { why: string; needs: string }>> 
 	"src/tna/orchestrator/acceptance.ts：SELECT attempts FROM tna_orch_delivery ${match}": { why: "match 里带租户", needs: 'const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";' },
 	"src/tna/orchestrator/acceptance.ts：UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=?, escalated=MAX(escalated, ?) ${match}": { why: "match 里带租户", needs: 'const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";' },
 	"src/tna/orchestrator/acceptance.ts：UPDATE tna_orch_delivery SET stage='publish' ${match}": { why: "match 里带租户", needs: 'const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";' },
-	"src/tna/orchestrator/messages.ts：SELECT tenant_id, actor, id, at, data FROM tna_orch_messages WHERE action='ask'": { why: "两处调用：给人看的那处带租户和本人；另一处是后台处理超时，每行用自己的租户", needs: 'pendingRows(core, "tenant_id=? AND actor=?", ctx.tenantId, ctx.actor.id)' },
+	"src/tna/orchestrator/messages.ts：SELECT tenant_id, actor, id, at, data FROM tna_orch_messages WHERE action='ask'": { why: "条件由调用方给：每处都带租户；只有后台处理超时那处不带，每行用自己的租户", helper: "pendingRows", background: ["expireAsks：at<=?"] },
 	// 有意跨租户：只删不读
 	"src/tna/push/service.ts：DELETE FROM tna_push_subscriptions WHERE tenant_id<>? AND endpoint=?": "同一个浏览器换了团队登录，旧团队的订阅要一起撤掉；只删不读，地址是浏览器自己才有的",
 	"src/tna/devices/store.ts：UPDATE tna_devices SET push_token=NULL WHERE push_token=? AND id<>?": "同一台手机换了团队配对，旧团队的推送要一起撤掉；只清不读，地址是手机自己才有的",
@@ -103,6 +104,36 @@ export function literals(file: string, source: string): Found[] {
 		if (text === undefined || ts.isTemplateExpression(node)) ts.forEachChild(node, visit);
 	};
 	visit(tree);
+	return out;
+}
+
+/**
+ * helper(core, 条件, ...参数) 的每一处调用：条件要是写死的字符串，拼进整条语句后按租户限定，对上 tenant_id 的那个参数取自 tenantId。
+ * 返回不合格的，写成「所在函数：条件」。把它当值传走、改名导入导出的，看不见后面怎么调，也算不合格。
+ */
+export function looseCalls(source: string, helper: string): string[] {
+	const tree = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
+	const out: string[] = [];
+	const visit = (node: ts.Node, inside: string): void => {
+		if (ts.isFunctionDeclaration(node) && node.name) {
+			if (node.name.text === helper && node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) out.push(`${helper}：导出了`);
+			inside = node.name.text;
+		}
+		if (ts.isIdentifier(node) && node.text === helper && !(ts.isFunctionDeclaration(node.parent) && node.parent.name === node)) {
+			const call = node.parent;
+			if (!ts.isCallExpression(call) || call.expression !== node) out.push(`${inside}：没有直接调用`);
+			else {
+				const [, where, ...args] = call.arguments;
+				const text = where && ts.isStringLiteralLike(where) ? where.text : undefined;
+				const at = text?.search(/\btenant_id ?= ?\?/) ?? -1;
+				const given = at < 0 ? undefined : args.slice(0, text!.slice(0, at).split("?").length);
+				const bound = given && !given.some(ts.isSpreadElement) && /(^|\.)tenantId$/.test(given.at(-1)?.getText(tree) ?? "") && given.length === text!.slice(0, at).split("?").length;
+				if (!bound || verdict(`SELECT * FROM t WHERE x=1 AND ${text}`, new Set(["t"])).problem) out.push(`${inside}：${text ?? where?.getText(tree) ?? ""}`);
+			}
+		}
+		ts.forEachChild(node, (child) => visit(child, inside));
+	};
+	visit(tree, "");
 	return out;
 }
 
@@ -182,7 +213,12 @@ const exemptionOf = (s: Found): string | undefined => {
 	const text = `${s.file}：${squash(s.sql)}`;
 	return Object.keys(EXEMPT).find((key) => {
 		const reason = EXEMPT[key]!;
-		return text.startsWith(key) && (typeof reason === "string" || readFileSync(join(REPO, s.file), "utf8").includes(reason.needs));
+		if (!text.startsWith(key)) return false;
+		if (typeof reason === "string") return true;
+		const source = readFileSync(join(REPO, s.file), "utf8");
+		if ("needs" in reason) return source.includes(reason.needs);
+		// 一条只抵一处：多出来的、没了的都不放过
+		return JSON.stringify(looseCalls(source, reason.helper).sort()) === JSON.stringify([...reason.background].sort());
 	});
 };
 
@@ -216,6 +252,15 @@ describe("存储层按租户隔离", () => {
 		const used = new Set(statements.filter((s) => s.problem).map(exemptionOf));
 		assert.deepEqual(Object.keys(EXEMPT).filter((key) => !used.has(key)), []);
 	});
+});
+
+test("条件由调用方给的：不带租户、拼出来的、租户给错的、绕着调的都认得出", () => {
+	const calls = (body: string) => looseCalls(`function rows(core, where, ...args) {} function f() { ${body} }`, "rows");
+	for (const ok of ['rows(core, "tenant_id=? AND actor=?", ctx.tenantId, id)', 'rows(core, "at<=? AND tenant_id=?", now, tenantId)', 'rows(core, "tenant_id=? AND (a=? OR b=?)", ctx.tenantId, 1, 2)']) assert.deepEqual(calls(ok), [], ok);
+	assert.deepEqual(calls('rows(core, "at<=?", now); rows(core, "at<=?", now)'), ["f：at<=?", "f：at<=?"], "同样的写法多一处也数得出");
+	for (const bad of ['rows(core, "actor=?", id)', "rows(core, where, ctx.tenantId)", "rows(core, `tenant_id=? AND ${more}`, ctx.tenantId)", 'rows(core, "tenant_id=? OR actor=?", ctx.tenantId, id)', 'rows(core, "tenant_id=?", input.tenant)',
+		'rows(core, "at<=? AND tenant_id=?", ctx.tenantId, now)', 'rows(core, "tenant_id=?")', 'rows(core, "tenant_id=?", ...args)', "const g = rows; g(core, \"at<=?\")"]) assert.equal(calls(bad).length, 1, bad);
+	assert.deepEqual(looseCalls("export function rows() {}", "rows"), ["rows：导出了"]);
 });
 
 test("改坏了会被抓到", () => {

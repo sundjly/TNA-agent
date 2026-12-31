@@ -83,6 +83,17 @@ test("放不下：规则与命中的装全文，其余每条一行目录，内�
 	assert.match(manifest.excludedSample.find((e) => e.cause === "budget")!.detail, /memory_search/);
 });
 
+test("上一版放不下时先装分数高的：对得上的条目编号排在最后，也装全文；没有工具能展开时同样", () => {
+	// 门槛调成 0：每一条都过线，名额只能按分数给
+	const entries = [...filler(80), entry("zz", "登录相关改动必须带灰度开关。其余细节见发布手册")];
+	for (const canExpand of [true, false]) {
+		const { manifest } = compileContext(input(entries, "改一下登录页的按钮文案", { canExpand, policy: { ...ROUTE_2, version: "自定义", minScore: 0, tokenBudget: 200, indexBudget: 200 } }));
+		const full = manifest.items.filter((i) => i.form === "full");
+		assert.ok(full.length > 0 && full.length < 20, `前提：装不下全部，装了 ${full.length} 条`);
+		assert.ok(full.some((i) => i.memoryId === "zz"), `能展开=${canExpand}`);
+	}
+});
+
 test("没有记忆工具的运行也给标题，不叫它去展开；标题说不全的先装全文；旧版策略照旧", () => {
 	const entries = [...filler(200), entry("zz", "登录相关改动必须带灰度开关")];
 	const noTools = compileContext(input(entries, "改一下登录页", { canExpand: false }));
@@ -242,11 +253,17 @@ const frozen = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures/tna-r
 	fillerRules: string[];
 };
 
+/** full、visible 是下限（必要的 31 条里）；whole 是平均装全文条数的上限：按任务挑，装得多了就是没在挑 */
+type Lines = Record<number, { full: number; visible: number; whole?: number }>;
+const SELECTIVE: Lines = { 30: { full: 9, visible: 31, whole: 3.5 }, 180: { full: 9, visible: 31, whole: 6 }, 500: { full: 9, visible: 31, whole: 10 }, 1000: { full: 9, visible: 31, whole: 15 } };
+/** 上一版：放得下就全装，放不下先装分数高的。旧清单重放和自定义过参数的项目还在用 */
+const FIT_ALL: Lines = { 30: { full: 31, visible: 31 }, 180: { full: 31, visible: 31 }, 500: { full: 17, visible: 31 }, 1000: { full: 15, visible: 31 } };
+
 /** 目录行只算 agent 看得见，不算用上了；真模型选得对不对见技术设计 §5 */
-test("冻结评测集：30/180/500/1000 条时该看见的各在全文、目录还是看不见", (t) => {
+for (const [policy, lines] of [[DEFAULT_POLICY, SELECTIVE], [ROUTE_2, FIT_ALL]] as const) test(`冻结评测集（${policy.version}）：30/180/500/1000 条时该看见的各在全文、目录还是看不见`, (t) => {
 	const needed = frozen.tasks.reduce((n, [, wanted]) => n + wanted.length, 0);
 	assert.deepEqual([frozen.memories.length, frozen.tasks.length, needed], [30, 20, 31]);
-	const measured: Record<number, { full: number; index: number; missing: number }> = {};
+	const measured: Record<number, { full: number; index: number; missing: number; whole: number }> = {};
 	for (const size of [30, 180, 500, 1000]) {
 		const entries = [
 			...frozen.memories.map(([key, content, namespace]) => entry(key, content, namespace ? { namespace } : {})),
@@ -259,25 +276,24 @@ test("冻结评测集：30/180/500/1000 条时该看见的各在全文、目录�
 		let ms = 0;
 		for (const [goal, wanted] of frozen.tasks) {
 			const start = performance.now();
-			const { manifest } = compileContext(input(entries, goal, { canExpand: true }));
+			const { manifest } = compileContext(input(entries, goal, { canExpand: true, policy }));
 			ms += performance.now() - start;
 			tokens += manifest.tokensUsed;
 			whole += manifest.items.filter((i) => i.form !== "index").length;
 			rows += manifest.items.filter((i) => i.form === "index").length;
-			assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget + DEFAULT_POLICY.indexBudget!);
+			assert.ok(manifest.tokensUsed <= policy.tokenBudget + policy.indexBudget!);
 			for (const key of wanted) {
 				const form = manifest.items.find((i) => i.memoryId === key)?.form;
 				sum[form === undefined ? "missing" : form === "index" ? "index" : "full"]++;
 			}
 		}
-		measured[size] = sum;
+		measured[size] = { ...sum, whole: whole / frozen.tasks.length };
 		t.diagnostic(`${size} 条：全文 ${sum.full}/31，只在目录 ${sum.index}/31，看不见 ${sum.missing}/31；平均装全文 ${(whole / 20).toFixed(1)} 条，使用率代理值 ${(100 * sum.full / whole).toFixed(1)}%；平均 ${Math.round(tokens / 20)} token，目录 ${Math.round(rows / 20)} 行，编译 ${(ms / 20).toFixed(0)}ms`);
 	}
 	// 回归线：实现完成时量到的数，不是目标
-	for (const [size, floor] of Object.entries(FLOOR)) {
+	for (const [size, line] of Object.entries(lines)) {
 		const m = measured[Number(size)]!;
-		assert.ok(m.full >= floor.full && m.full + m.index >= floor.visible, `${size}: ${JSON.stringify(m)}`);
+		assert.ok(m.full >= line.full && m.full + m.index >= line.visible, `${size}: ${JSON.stringify(m)}`);
+		assert.ok(m.whole <= (line.whole ?? Infinity), `${size} 条的库平均装了 ${m.whole} 条全文，最多 ${line.whole}`);
 	}
 });
-
-const FLOOR: Record<number, { full: number; visible: number }> = { 30: { full: 9, visible: 31 }, 180: { full: 9, visible: 31 }, 500: { full: 9, visible: 31 }, 1000: { full: 9, visible: 31 } };

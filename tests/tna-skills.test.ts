@@ -207,6 +207,22 @@ test("和技能说法矛盾：让技能退下、改它的适用范围都要去�
 	});
 });
 
+test("负责人删掉自己的全部记忆，他改写并发布的那一版也没了：技能显示成停用，不再说已发布", async () => {
+	await withApp(async (h) => {
+		await done(h, 5);
+		const { skills } = h.app.learning;
+		const { id } = only(h);
+		skills.revise(olivia, id, "修复接口：先写失败用例，再改条件，最后跑全量回归");
+		skills.evaluate(olivia, id);
+		const live = skills.publish(olivia, id).skill.versions.at(-1)!;
+		assert.deepEqual([only(h).status, live.state, h.app.memory.get(olivia, live.memoryId).status], ["published", "published", "active"]);
+		h.app.eraseMyMemories(olivia, "olivia");
+		assert.throws(() => h.app.memory.get(olivia, live.memoryId), code("not_found"));
+		assert.equal(only(h).status, "retired");
+		assert.equal(only(h).versions.at(-1)!.content, undefined);
+	});
+});
+
 test("改写成新版、回滚到旧版、停用；历史不改写", async () => {
 	await withApp(async (h) => {
 		await done(h, 5);

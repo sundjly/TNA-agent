@@ -125,6 +125,15 @@ it("起草前预算已经用完：不再调用模型，草案里写明花了多�
 	assert.equal(h.executor.starts.length, 0);
 });
 
+it("消息并进已有任务：判断归属花的钱记到那个任务上", async (h) => {
+	const first = await h.delegate("修复结算页报错");
+	const calls = await wired(h, (model) => ({ attribution: model("attr", 0.5, () => ({ action: "attach", taskId: first })) }));
+	const before = h.task(first).usage.costUsd;
+	const more = await h.app.postMessage(alice, { text: "结算页那个报错还有", project: "web" });
+	assert.deepEqual([more.action, more.taskId, calls], ["attached", first, ["attr"]], more.reason);
+	assert.equal(h.task(first).usage.costUsd, before + 0.5);
+});
+
 it("反问归属花的钱，答完之后记到最后归到的任务上", async (h) => {
 	const first = await h.delegate("修复结算页报错");
 	const calls = await wired(h, (model) => ({ attribution: model("attr", 0.5, () => ({ action: "ask", taskIds: [first] })) }));

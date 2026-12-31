@@ -233,6 +233,28 @@ test("抽样确定且比例大致正确", () => {
 	assert.equal(ids.every((id) => isSampled("s1", id, 1)), true);
 });
 
+test("不注入抽签时用真的那一份：授权 100% 必抽中，别的比例大致对得上，种子取库里那个", () => {
+	const db = new TnaDb(":memory:");
+	const svc = new AutonomyService(db);
+	const { task, card } = ready();
+	svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 1 });
+	assert.deepEqual(svc.decideAutoAccept(system, task, card), { accept: false, sampled: true, reason: "抽中人工复核" });
+	// 种子固定下来，结果就不碰运气；服务启动时读它
+	db.run("UPDATE review_sampling SET seed='s1'");
+	const seeded = new AutonomyService(db);
+	for (const rate of [0.05, 0.3]) {
+		seeded.grant(ctx(), { ...unit, level: "L4", sampleRate: rate });
+		const ids = Array.from({ length: 2000 }, (_, i) => `task_${i}`);
+		const hit = ids.filter((id) => {
+			const d = seeded.decideAutoAccept(system, { ...task, id }, { ...card, taskId: id });
+			assert.equal(d.accept, !d.sampled, "没抽中的才自动接受");
+			return d.sampled;
+		});
+		assert.ok(Math.abs(hit.length / ids.length - rate) < 0.03, `授权抽 ${rate}，实际抽了 ${hit.length / ids.length}`);
+		assert.deepEqual(hit, ids.filter((id) => isSampled("s1", id, rate)));
+	}
+});
+
 test("同类修改连续三次提议默认判据，确认后生效", () => {
 	const { svc } = setup();
 	const say = (taskId: string, text: string) => svc.recordChangeTheme(system, { ...unit, taskId, text });
