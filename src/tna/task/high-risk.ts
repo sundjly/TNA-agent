@@ -41,8 +41,73 @@ const STORED = [
 	new RegExp(`\\b${GONE_EN}\\b[^,.;!?\\n]{0,40}\\b${PEOPLE_EN}\\b`, "gi"),
 ];
 
+/**
+ * 发布、部署这些词只是在给文档、分支、版本号、配置起名（「发布说明」「release branch」）：说的是写东西，没有东西上线。
+ * 拿不准就当动作：后面往外发、照着做一遍、或者词在动词的位置上，都不算起名。
+ */
+const NAME_ZH = /(?:发布|上线|下线|部署|迁移)(?:的|流程|步骤|操作|相关|注意|变更|回滚|(?:前的?)?检查(?=[清单表])){0,3}(说明|日志|手册|指南|清单|检查[单表]|记录|历史|注意事项|步骤|计划|版本号|时间|日期|按钮|文档|配置|分支|模板|文案)/g;
+/** 只是一项数据或一个控件，前面有什么词都不会变成动作 */
+const FIELD_ZH = /^(?:历史|版本号|时间|日期|按钮)$/;
+/** 单独一句「部署配置」「发布文档」多半是动宾 */
+const EITHER_ZH = /^(?:文档|配置|分支|模板|文案)$/;
+const AS_VERB_ZH = /(?:(?<!合)并|并且|再|然后|接着|最后|直接|立即|立刻|马上|自动|重新|同时|开始|就|先|去|后|(?<!需)要|负责|帮我|请|统一|批量)\s*$/;
+const OBJECT_ZH = /^\s*(?:站|网站|中心|服务|系统|平台|库|到|至|给|上去|出去|了|完(?![善整])|好(?!像))/;
+const FOLLOWED_ZH = /(?:按照?|照着?|依照|跟着|遵照|执行|运行|跑|走|过一遍)(?:了|完|一遍|一下|一次|这份|那份|最新的?|新的?|现有的?|\s)*$/;
+const SENT_ZH = /(?:推送?|触发|(?<!一)下发)(?:了|完|一下|一次|\s)*$/;
+/** 「点击发布按钮没反应」是在讲界面，「点一下发布按钮」才是叫人去点 */
+const PRESSED_ZH = /(?:点|按)(?:一下|下|了)\s*$/;
+const OUT_ZH = /(?<![开研])发(?:给|到|往|出去|送给|送到)|推送?(?:给|到)|公布|对外|群发|生效|(?<!一)下发(?!布)|寄给|上传|(?:挂|放|贴|传|更新|同步)[到至给][^，。；！？\n]{0,6}(?:官网|网站|首页|公告|群|商店|客户|用户)/;
+
+const NAME_EN = /\b(release|deploy(?:ment)?|publish(?:ing)?|migration)(?:['’]s)?[-_ ]+(?:(?:process|workflow|pipeline|branch|v?\d[\w.]*)[- ]+)?(notes?|docs?|documentation|guides?|handbook|manual|runbook|playbook|checklists?|instructions|calendar|history|plans?|logs?|branch(?:es)?|version numbers?|versions?|configs?|configuration|settings|dates?|times?|button)\b/gi;
+/** 「deploy docs」「release version 2」可以是动宾；「release notes」「deploy guide」不会 */
+const EITHER_EN = /^(?:docs?|documentation|logs?|versions?|configs?|configuration|settings)$/i;
+const AS_VERB_EN = /(?:^|\b(?:and|then|to|please|also|now|just|we|i|you|will|should|must|can|finally|next|let'?s|or))\s*$/i;
+const FOLLOWED_EN = /\b(?:run(?:ning)?|execut(?:e|ing)|follow(?:ing)?|perform(?:ing)?|carry(?:ing)? out|appl(?:y|ying)|(?:go|walk|work)(?:ing)?|click|press|tap|hit|trigger(?:ing)?|push(?:ing)?)(?:\s+(?:through|the|our|your|this|that|its|all|every|steps|in|of|on|new|latest|updated))*\s+$/i;
+const OUT_EN = /\b(?:(?:send|post|(?:e-?)?mail)(?:ing)?|shar(?:e|ing)|ship(?:ping)?|announc(?:e|ing)|upload(?:ing)?|broadcast(?:ing)?|publishing|releasing|deploying|appl(?:y|ying))\s+(?:it|them|the|our|this|these|that|out|to|release)\b|\b(?:roll(?:ing)? (?:it |them )?out|go(?:ing)? live)\b/i;
+const DOC_FILE = /\.(?:md|mdx|rst|txt|adoc)$/i;
+const RELEASE_BRANCH = /^release\/v?\d[\w.-]*$/i;
+
+/** 去掉只是在起名的那些词，剩下的才拿去认高风险 */
+export function withoutNames(text: string): string {
+	if (OUT_ZH.test(text) || OUT_EN.test(text)) return text;
+	/** 同一小句里它前面的话。动词离得不远，只看近处 */
+	const before = (at: number): string => text.slice(Math.max(0, at - 60), at).split(/[，。；：！？、,.;:!?\n]/).at(-1)!.trimStart();
+	const blank = (s: string): string => " ".repeat(s.length);
+	const spans: [number, number][] = [];
+	for (const m of text.matchAll(NAME_ZH)) {
+		const [said, noun = ""] = m;
+		const [ahead, rest] = [before(m.index), text.slice(m.index + said.length)];
+		const field = FIELD_ZH.test(noun);
+		if (/^按钮$/.test(noun) ? PRESSED_ZH.test(ahead) : !field && SENT_ZH.test(ahead)) continue;
+		if (!field && (FOLLOWED_ZH.test(ahead) || AS_VERB_ZH.test(ahead) || OBJECT_ZH.test(rest))) continue;
+		if (EITHER_ZH.test(noun) && ahead === "" && /^\s*(?:$|[，。；！？,.;!?\n]|[并之以]?后|并)/.test(rest)) continue;
+		spans.push([m.index, said.length]);
+	}
+	for (const m of text.matchAll(NAME_EN)) {
+		const [said, word = "", noun = ""] = m;
+		const [ahead, rest] = [before(m.index), text.slice(m.index + said.length)];
+		const bare = /^(?:release|deploy|publish)$/i.test(word) && AS_VERB_EN.test(ahead);
+		if (FOLLOWED_EN.test(ahead) || (bare && (EITHER_EN.test(noun) || !/^release$/i.test(word) && /^(?:notes?|branch(?:es)?)$/i.test(noun) || /^\s+to\b/i.test(rest)))) continue;
+		spans.push([m.index, said.length]);
+	}
+	for (const m of text.matchAll(/[\w/-]+(?:\.[\w/-]+)*/g)) {
+		const [name] = m;
+		if (!DOC_FILE.test(name) && !RELEASE_BRANCH.test(name)) continue;
+		const ahead = before(m.index);
+		if (FOLLOWED_EN.test(ahead) || FOLLOWED_ZH.test(ahead) || SENT_ZH.test(ahead)) continue;
+		// 只去掉发布类的词：「credentials.txt」里的凭据照认
+		for (const w of name.matchAll(/release|deploy\w*|publish|migrat\w*/gi)) spans.push([m.index + w.index, w[0].length]);
+	}
+	let out = text;
+	for (const [at, length] of spans) out = out.slice(0, at) + blank(text.slice(at, at + length)) + out.slice(at + length);
+	return out;
+}
+
 /** 话里让它算高风险的那几处原文；一处没有就不算 */
-export const riskTerms = (text: string): string[] => [...new Set([...ALWAYS, ...STORED].flatMap((re) => [...text.matchAll(re)].map((m) => m[0].toLowerCase())))];
+export const riskTerms = (text: string): string[] => {
+	const said = withoutNames(text);
+	return [...new Set([...ALWAYS, ...STORED].flatMap((re) => [...said.matchAll(re)].map((m) => m[0].toLowerCase())))];
+};
 
 export const isHighRiskGoal = (text: string): boolean => riskTerms(text).length > 0;
 

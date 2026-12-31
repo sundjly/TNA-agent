@@ -83,9 +83,9 @@ test("--history：用库里人确认过的契约给草案打分，缺省不打�
 
 const sample = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
 
-test("搬走、替换、清空存着的东西，转账、群发、改网络入口、直接写了危险命令的，都算高风险；改代码结构和界面的不算", () => {
+test("搬走、替换、清空存着的东西，转账、群发、改网络入口、直接写了危险命令的，都算高风险；改代码结构和界面的、写发布说明部署文档的不算", () => {
 	const words = JSON.parse(sample("tna-high-risk-words.json")) as WordSample;
-	assert.ok(words.risky.length >= 30 && words.plain.length >= 14);
+	assert.ok(words.risky.length >= 79 && words.plain.length >= 67);
 	assert.deepEqual(scoreWords(words), { missed: [], falseAlarm: [] });
 });
 

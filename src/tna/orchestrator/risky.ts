@@ -1,6 +1,6 @@
 /** 目标算不算高风险（技术方案 §6.1）：词表之外，话里直接写了命令的，用风险规则认命令的那一套再看一遍；配了模型的再问一句，只能抬高。任务层不能引用审阅层，所以放在这里组合。 */
 import { analyzeCommand } from "../review/commands.ts";
-import { isHighRiskGoal, plainText, riskTerms } from "../task/high-risk.ts";
+import { isHighRiskGoal, plainText, riskTerms, withoutNames } from "../task/high-risk.ts";
 import { parseJsonObject } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import { neutralizeUserText } from "./prompt.ts";
@@ -25,13 +25,17 @@ export async function askRisk(model: ModelClient, about: { title: string; goal: 
 	return parseRisk(parseJsonObject(text));
 }
 
+/** 「At checkout, …」「Batch the requests」「Make the publish button …」：英语句子的头一个词恰好也是命令名，后面却不是那个命令的写法 */
+const PROSE = /^\s*(?:at\s+(?!-|now\b|noon\b|midnight\b|teatime\b|today\b|tomorrow\b|\d)|batch\s+(?![<-])|mail\s+(?!-|[^\n]*[@<])|make\s+(?:the|an?|this|that|these|it|our|sure|all|every|each)\b)/i;
+
 /** 分析不了的不算：一段普通的话本来就不是命令 */
-const commands = (text: string): string[] => text.split("\n").filter((line) => analyzeCommand(line).some((hit) => hit.effect !== undefined));
+const commands = (text: string): string[] => text.split("\n").filter((line) => !PROSE.test(line) && analyzeCommand(line).some((hit) => hit.effect !== undefined));
 
 export const isRisky = (text: string): boolean => isHighRiskGoal(text) || commands(text).length > 0;
 
 /** 这句话说到的高风险的事，原来的任务里没有 */
 export function newRisk(said: string, known: string): boolean {
-	const have = plainText(known);
+	// 原来只提过「发布说明」的，后来说要发布，仍是新的事
+	const have = plainText(withoutNames(known));
 	return [...riskTerms(said), ...commands(said)].some((term) => !have.includes(plainText(term)));
 }

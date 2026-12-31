@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { draftContract, type ProjectInfo } from "../src/tna/orchestrator/drafter.ts";
-import { goalCriterion, isFiller, isHighRiskGoal, missingCriterion } from "../src/tna/task/high-risk.ts";
+import { isRisky, newRisk } from "../src/tna/orchestrator/risky.ts";
+import { goalCriterion, isFiller, isHighRiskGoal, missingCriterion, riskTerms } from "../src/tna/task/high-risk.ts";
 import type { ContractDraft, Criterion, Scope } from "../src/tna/types.ts";
 import { as, harness, type Harness } from "./fixtures/tna-fakes.ts";
 
@@ -102,12 +103,37 @@ describe("高风险任务只有系统补的标准时不能开工", () => {
 		}
 	});
 
+	test("发布这类词只是文档、分支、版本号的名字时不算；后面真有动作的、往外发的仍算，说得出是哪几个词", () => {
+		assert.deepEqual(riskTerms("Write the release notes NOTES.md"), []);
+		assert.deepEqual(riskTerms("写发布说明并发布"), ["发布"]);
+		assert.deepEqual(riskTerms("Update the deploy guide, then deploy"), ["deploy"]);
+		assert.deepEqual(riskTerms("Publish the release notes"), ["publish"], "对外发送收不回来");
+		assert.deepEqual(riskTerms("更新部署文档里的密码"), ["密码"], "同一句里别的词照认");
+		assert.deepEqual(riskTerms("Write the release notes\nthen send them to customers"), ["release"], "动作在另一行也算");
+		// 任务里只提过发布说明，后来说要发布：是新的事，不能不声不响并进去
+		assert.equal(newRisk("release it", "Write the release notes"), true);
+		assert.equal(newRisk("顺便发布", "写发布说明"), true);
+		assert.equal(newRisk("release it", "Release version 2"), false);
+		assert.equal(newRisk("发布说明里加一句", "写发布说明"), false);
+	});
+
+	test("英语句子的头一个词恰好是命令名：不当命令；真是那个命令的写法照认", () => {
+		for (const said of ["At checkout, show the total", "Batch the requests", "Mail icon is missing", "Make the publish button blue"]) assert.equal(isRisky(said), false, said);
+		for (const said of ["at 02:00 -f job.sh", "at now + 1 hour", "batch < job.sh", "mail -s hi a@example.com", "mail a@example.com", "make publish"]) assert.equal(isRisky(said), true, said);
+	});
+
+	test("很长的背景也很快判完", () => {
+		const start = performance.now();
+		for (const piece of ["release notes ", "发布说明", "release ", "a.", "....", "deploy-", "run the the the ", "发布的的的"]) riskTerms(piece.repeat(20_000 / piece.length));
+		assert.ok(performance.now() - start < 2_000);
+	});
+
 	test("普通任务照旧：只有系统补的标准也能开工", async () => {
 		const h = harness();
 		await h.app.start();
 		try {
 			onlyFiller(h);
-			assert.equal(h.task(await h.run("改首页的文案")).state, "in_review");
+			for (const goal of ["改首页的文案", "Write the release notes NOTES.md"]) assert.equal(h.task(await h.run(goal)).state, "in_review", goal);
 		} finally {
 			await h.close();
 		}
