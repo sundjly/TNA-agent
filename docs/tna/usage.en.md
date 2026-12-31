@@ -198,7 +198,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/TNA-agent@v1.0.0-rc.2
+      - uses: sundjly/TNA-agent@v1.0.0-rc.3
 ```
 
 Results are marked on the changed lines and written to the job summary. When tests were bent, by default it only marks them and does not fail the job. When the tests could not be run and the change alone shows no problem, or time ran out before any new code was tried (exit code 2), the step still fails.
@@ -294,7 +294,7 @@ Agents found: Claude Code
 Added repository: myapp
 Automated checks: npm test
 
-  TNA 1.0.0-rc.2
+  TNA 1.0.0-rc.3
   http://127.0.0.1:8788/#login=…&actor=you
 ```
 

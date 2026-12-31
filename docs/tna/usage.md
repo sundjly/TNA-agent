@@ -198,7 +198,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/TNA-agent@v1.0.0-rc.2
+      - uses: sundjly/TNA-agent@v1.0.0-rc.3
 ```
 
 结果标在改动的那几行上，也写进任务摘要。测试被动了手脚时缺省只标出来，不让流水线失败；测试没能跑起来、单看改动也没看出问题，或时间用完、新代码一处都没试（退出码 2）时这一步仍然失败。
@@ -294,7 +294,7 @@ tna
 已登记仓库：myapp
 自动验收命令：npm test
 
-  TNA 1.0.0-rc.2
+  TNA 1.0.0-rc.3
   http://127.0.0.1:8788/#login=…&actor=you
 ```
 

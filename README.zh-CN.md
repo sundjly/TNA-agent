@@ -184,7 +184,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/TNA-agent@v1.0.0-rc.2
+      - uses: sundjly/TNA-agent@v1.0.0-rc.3
 ```
 
 结果标在改动的那几行上，也写进任务摘要。想在测试被动了手脚时让流水线失败，加 `with: { fail: true }`。
