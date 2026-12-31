@@ -1,12 +1,13 @@
 /** 需求分解与聚合（技术方案 §6.6）。父任务自己不执行。 */
 import { TnaError } from "../db.ts";
 import { aggregateRisk, ENGINE_VERSION, RISK_ORDER, stoodIn } from "../review/risk.ts";
-import type { Actor, Contract, Criterion, Ctx, EvidenceRef, Scope, SubtaskPlan, Task, TaskEventBody } from "../types.ts";
+import type { Actor, Contract, Criterion, Ctx, EvidenceRef, ExecutorChoice, Scope, SubtaskPlan, Task, TaskEventBody } from "../types.ts";
 import { autoDecide, childrenOf } from "./acceptance.ts";
 import { clip, type Core, humanExecuted, writableRepos } from "./context.ts";
 import { holdForDependencies } from "./dependencies.ts";
 import { chainSameRepo } from "./drafter.ts";
 import { compileManifest, repoOf } from "./run-loop.ts";
+import { labelOf } from "./rivals.ts";
 import { isRisky, newRisk } from "./risky.ts";
 import { restack } from "./stack.ts";
 import { goalCriterion, isFiller, isHighRiskGoal, missingCriterion } from "../task/high-risk.ts";
@@ -74,7 +75,9 @@ export function createChildren(core: Core, by: Ctx, parent: Task, plans: Subtask
 	// 起草和归属已经花掉的，从能分的里面扣
 	const share = (total: number, spent: number) => Math.max(0, total - spent) / plans.length;
 	const ids = new Map<string, string>();
+	const label = (executor?: ExecutorChoice) => labelOf(core, parent, contract, executor);
 	for (const plan of plans) {
+		const executor = plan.executor ?? contract.executor;
 		const child = core.store.create(ctx, {
 			kind: "task", taskType: parent.taskType, project: parent.project, title: clip(plan.goal, 80), parent: parent.id,
 			intent: { ...parent.intent, goal: plan.goal },
@@ -111,7 +114,9 @@ export function createChildren(core: Core, by: Ctx, parent: Task, plans: Subtask
 					interrupts: contract.budget.interrupts,
 				},
 				autonomy: contract.autonomy,
-				...((plan.executor ?? contract.executor) ? { executor: plan.executor ?? contract.executor } : {}),
+				...(executor ? { executor } : {}),
+				// 这一步本来就交给备选做的：没有别的可换
+				...(contract.fallback && label(executor) !== label(contract.fallback) ? { fallback: contract.fallback } : {}),
 			},
 			scope: {
 				...scope,

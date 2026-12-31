@@ -232,10 +232,20 @@ export function parseExecutor(value) {
 
 export const executorValue = (choice) => (choice ? [choice.agent, choice.model].filter(Boolean).join("/") : "");
 
+/** 不选时由谁做：项目指定的在前，再是部署默认的 */
+const mainAgent = (agents, form, project) => form.executor || executorValue(project?.executor) || agents.find((a) => a.default)?.id;
+
 /** 还能再找谁各做一份：去掉已经选来做的那个。拆开的、从外面来的、人自己做的都不行（服务端同样拦） */
-export function rivalOptions(agents, task, form) {
-	if (task.origin || form.subtasks.length > 0 || form.autonomy === "L0") return [];
-	const first = form.executor || agents.find((a) => a.default)?.id;
+export function rivalOptions(agents, task, form, project) {
+	if (task.origin || form.subtasks.length > 0 || form.autonomy === "L0" || form.fallback) return [];
+	const first = mainAgent(agents, form, project);
+	return agentOptions(agents).filter(([value]) => value !== first);
+}
+
+/** 自检用尽时可以换谁从头做：去掉来做的那个。和「各做一份」只能选一样（服务端同样拦） */
+export function fallbackOptions(agents, form, project) {
+	if (form.autonomy === "L0" || form.rivals.length > 0) return [];
+	const first = mainAgent(agents, form, project);
 	return agentOptions(agents).filter(([value]) => value !== first);
 }
 
@@ -259,6 +269,7 @@ export function contractForm(task) {
 		budget: { timeMin: String(c.budget.timeMin), costUsd: String(c.budget.costUsd), interrupts: String(c.budget.interrupts) },
 		autonomy: c.autonomy,
 		executor: "",
+		fallback: "",
 		rivals: [],
 		size: "",
 		subtasks: draft.subtasks.map((s) => ({ ...s, executor: executorValue(s.executor) })),
@@ -377,7 +388,7 @@ export function rebaseContract(base, mine, task) {
 		].join("\n");
 	}
 	for (const name of Object.keys(next.budget)) if (mine.budget[name] !== base.budget[name]) next.budget[name] = mine.budget[name];
-	for (const name of ["autonomy", "executor", "size"]) if (mine[name] !== base[name]) next[name] = mine[name];
+	for (const name of ["autonomy", "executor", "fallback", "size"]) if (mine[name] !== base[name]) next[name] = mine[name];
 	next.rivals = mine.rivals;
 
 	const counterpart = (key) => {
@@ -422,6 +433,7 @@ export function confirmRequest(task, form, tookMs) {
 	if (differs(budget, task.draft.contract.budget)) request.budget = budget;
 	if (form.autonomy !== base.autonomy) request.autonomy = form.autonomy;
 	if (form.executor) request.executor = parseExecutor(form.executor);
+	if (form.fallback) request.fallback = parseExecutor(form.fallback);
 	if (form.rivals.length > 0) request.rivals = form.rivals.map(parseExecutor);
 	if (form.size) request.size = form.size;
 	const kept = new Set(form.criteria.map((c) => c.id).filter(Boolean));

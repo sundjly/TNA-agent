@@ -91,6 +91,7 @@ scheduler:
   askLimit: 5              # 归属拿不准时每人每天最多问几次，超出后默认新建任务
   requireTwoPeople: false
   counterMs: 60000         # 每次提交最多花多久故意改坏代码，看检查发现不发现；0 = 不做
+  baseline: true           # 开工前先在起点上把检查跑一遍，本来就不通过的先问人；false = 不做
 
 tenants:
   - id: acme

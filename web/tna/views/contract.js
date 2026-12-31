@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
 import { parseConstraint } from "../constraints.js";
-import { addSubtask, agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, formatTime, orderOptions, rebaseContract, restoreSubtask, riskNotes, rivalOptions, splitTask, stateLabel } from "../model.js";
+import { addSubtask, agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, fallbackOptions, formatTime, orderOptions, rebaseContract, restoreSubtask, riskNotes, rivalOptions, splitTask, stateLabel } from "../model.js";
 import { button, empty, field, heading, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
@@ -117,8 +117,10 @@ function renderForm(ctx, task) {
 	const gone = droppedRepos(draft, form);
 	const resources = draft.scope.resources.filter((r) => !(r.kind === "repo" && r.access === "write" && gone.has(r.id)));
 	const busyKey = `confirm:${task.id}`;
-	const others = rivalOptions(ctx.me.agents ?? [], task, form);
+	const others = rivalOptions(ctx.me.agents ?? [], task, form, project);
 	form.rivals = form.rivals.filter((v) => others.some(([value]) => value === v));
+	const backups = fallbackOptions(ctx.me.agents ?? [], form, project);
+	if (!backups.some(([value]) => value === form.fallback)) form.fallback = "";
 	const confirm = () => {
 		const problem = contractProblem(task, form);
 		if (problem) {
@@ -230,7 +232,17 @@ function renderForm(ctx, task) {
 							ctx.render();
 						},
 					},
-				}, [["", tr`默认`], ...agentOptions(ctx.me.agents)].map(([v, t]) => h("option", { value: v }, t))))),
+				}, [["", tr`默认`], ...agentOptions(ctx.me.agents)].map(([v, t]) => h("option", { value: v }, t)))),
+				backups.length > 0 && field(tr`做不成时换谁`, h("select", {
+					value: form.fallback, data: { key: "fallback" },
+					on: {
+						change: (e) => {
+							form.fallback = e.target.value;
+							ctx.render();
+						},
+					},
+				}, [["", tr`不换，直接找我`], ...backups].map(([v, t]) => h("option", { value: v }, t))))),
+			form.fallback && h("p", { className: "hint" }, tr`自检退回几次仍不通过时，换它在新的工作区里从头做一遍，用同一份预算。它也不行才找你。`),
 			others.length > 0 && h("fieldset", { className: "rivals-pick" },
 				h("legend", null, tr`再找几个各做一份（可选）`),
 				others.map(([value, name]) => h("label", { className: "check" },

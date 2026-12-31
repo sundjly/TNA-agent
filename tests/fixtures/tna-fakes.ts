@@ -87,6 +87,8 @@ export class FakeExecutor implements Executor {
 	conflicts: string[] = [];
 	/** 给了才做反证 */
 	fork?: Executor["fork"];
+	/** 和 fork 一起给了才在开工前先跑一遍判据 */
+	prepare?: Executor["prepare"];
 	/** 审批在网关侧已经过期 */
 	approvalsGone = false;
 	active = 0;

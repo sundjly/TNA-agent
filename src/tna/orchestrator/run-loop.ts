@@ -8,7 +8,7 @@ import { anchorText, captureOptions } from "./evidence.ts";
 import { declareWait } from "./wait.ts";
 import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./journal.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
-import { buildAdvicePrompt, buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
+import { baselineNotes, buildAdvicePrompt, buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport, type ReportResult } from "./report.ts";
 import { analyzeCommand } from "../review/commands.ts";
 import { clearLater } from "./reversibility.ts";
@@ -115,6 +115,7 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 	const feedback = [
 		...(state.retracted ?? []).map((text) => `下面这段话当初归错了任务，已经撤销。把工作区和计划里只因它而做的改动拿掉；任务目标、验收标准和其他补充说明要求的保持不变：${text}`),
 		...correctionNotes(core, task, state.corrections ?? []),
+		...baselineNotes(state.baseline),
 		state.feedback,
 		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${anchorText(c.anchor)}`),
 		...attachedMessages(core, task).map((m) => m.ofParent
@@ -698,7 +699,7 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 }
 
 /** 所有要打断人的提问都从这里出去：额度用完就先扣着，问要不要追加。返回真正问出去的那一条 */
-function ask(core: Core, task: Task, run: Pick<ActiveRun, "runId">, request: HeldAsk["request"], prefix: string): DecisionRequest | undefined {
+export function ask(core: Core, task: Task, run: Pick<ActiveRun, "runId">, request: HeldAsk["request"], prefix: string): DecisionRequest | undefined {
 	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
 	if (exceeded.length > 0) {
 		core.update(task.tenantId, task.id, (s) => { s.heldAsk = { runId: run.runId, prefix, request }; });
@@ -877,7 +878,7 @@ function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, dif
 	const artifact = diff && diffArtifact(core, tenantId, run.repo, run.runId, diff);
 	const refs = artifact ? [artifact.artifact.id] : [];
 	const { groups, unverified } = diff
-		? reconcileGroups(report.changeGroups ?? [], diff.files, refs, task.changeGroups)
+		? reconcileGroups(report.changeGroups ?? [], diff.files, refs, core.state(tenantId, id).renewed ? [] : task.changeGroups)
 		: { groups: (report.changeGroups ?? []).map((g) => ({ ...g, artifactRefs: refs })), unverified: [] };
 	unverified.push(...skipped);
 	if (reportMissing) unverified.push("agent 报告缺失或格式错误：没有变更说明与自陈");
@@ -889,6 +890,7 @@ function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, dif
 	core.update(tenantId, id, (s) => {
 		s.seen = run.messageIds;
 		delete s.retracted;
+		delete s.renewed;
 		s.submission = {
 			seq: ++s.seq, runId: run.runId, repo: run.repo, manual: false, unverified, executor: run.executor?.label ?? core.executorOf(task).label,
 			...(diff ? { artifactId: refs[0]!, tree: diff.tree, files: diff.files } : {}),

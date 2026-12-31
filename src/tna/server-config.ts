@@ -87,7 +87,7 @@ export interface ServerConfig {
 	models: { drafter?: ModelSource; attribution?: ModelSource; approvals?: ModelSource; irreversible?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
 	scheduler: {
 		slots?: number; interruptLimit?: number; askLimit?: number; requireTwoPeople?: boolean;
-		checkTimeoutMs?: number; modelTimeoutMs?: number; counterMs?: number; sweepMs?: number;
+		checkTimeoutMs?: number; modelTimeoutMs?: number; counterMs?: number; baseline?: boolean; sweepMs?: number;
 	};
 	tenants: TenantConfig[];
 	/** 仓库 id → 本地 source（全局唯一） */
@@ -725,6 +725,8 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		}
 		const two = s.bool("requireTwoPeople");
 		if (two !== undefined) scheduler.requireTwoPeople = two;
+		const baseline = s.bool("baseline");
+		if (baseline !== undefined) scheduler.baseline = baseline;
 		s.done();
 	}
 

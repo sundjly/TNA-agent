@@ -37,6 +37,7 @@ const CONFIRM = obj({
 	budget: opt(obj({ timeMin: num(0, 1e6), costUsd: num(0, 1e6), interrupts: int(0, 1000) })),
 	autonomy: opt(oneOf(AUTONOMY)),
 	executor: opt(EXECUTOR),
+	fallback: opt(EXECUTOR),
 	rivals: opt(arr(EXECUTOR, 3)),
 	subtasks: opt(arr(obj({ key: ID, goal: TEXT, repo: ID, criteriaIds: arr(ID, 100), dependsOn: arr(ID, 100), executor: opt(EXECUTOR) }), 50)),
 });
@@ -166,7 +167,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			projects: app.projects(r.ctx).map((p) => ({
 				id: p.id, name: p.name, owner: p.owners[0] ?? "",
 				repos: p.repos.map((repo) => ({ id: repo.id, name: repo.name, checks: repo.checks.map((c) => ({ id: c.id, label: c.label })) })),
-				taskTypes: p.taskTypes, defaults: p.defaults, isOwner: app.isProjectOwner(r.ctx, p.id),
+				taskTypes: p.taskTypes, defaults: p.defaults, ...(p.executor ? { executor: p.executor } : {}), isOwner: app.isProjectOwner(r.ctx, p.id),
 			})),
 		})),
 

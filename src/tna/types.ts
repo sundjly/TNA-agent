@@ -82,6 +82,8 @@ export interface Contract {
 	autonomy: AutonomyLevel;
 	/** 由哪个 agent 执行；缺省 = 部署默认 */
 	executor?: ExecutorChoice;
+	/** 执行者自检用尽还不过时，换这个 agent 从头再做一遍；人确认契约时指定 */
+	fallback?: ExecutorChoice;
 	/** L4 凭的是哪几个授权、谁确认的 */
 	grants?: GrantRef[];
 }
@@ -897,6 +899,10 @@ export interface CardRival {
 	failed: number;
 	risk?: RiskLevel;
 	files: number;
+	/** 改坏了没人发现、没跑到、没来得及试的处数；没有 = 反证没跑成，或一处改坏都没被发现，证明不了什么 */
+	unproven?: number;
+	/** 源码改了多少行，测试、文档、依赖不数；没有 = 算不出来 */
+	lines?: number;
 	costUsd: number;
 	activeMs: number;
 }

@@ -4,6 +4,7 @@
  *
  * 用户与记忆提供的文字一律中和围栏记号，不能伪造段落边界或报告块。
  */
+import type { Baseline } from "./baseline.ts";
 import { type CounterInfo, loosened } from "../evidence/counter.ts";
 import { TnaError } from "../db.ts";
 import type { Task } from "../types.ts";
@@ -168,6 +169,12 @@ export const adviceFeedback = (advice: string): string => `之前只让你给建
 
 /** 人没点选项，用留言回答了 agent 的提问 */
 export const followFeedback = (question: string): string => `你问过「${question}」。人没有点选项，而是留了话，照下面的留言做；留言没说清的再问。`;
+/** 开工前就红的检查，每次运行都带：免得它去修不归它管的，或者改松了检查 */
+export const baselineNotes = (baseline: Baseline | undefined): string[] => (baseline?.red ?? []).flatMap((r) => (r.ruling === undefined ? [] : [
+	`开工前就不通过的检查：${r.command}（${r.how}）。${r.ruling.kind === "fix" ? "修好它也算这件事，做完必须通过；不许靠改松检查" : "不要求你修好它，也不要为它改动无关的代码或改松检查；别让它坏得更多"}`,
+]));
+export const fallbackFeedback = (last: string, failed: string): string =>
+	`前一个 agent（${last}）没做成，换你从头做。工作区是全新的，它的改动不在里面。它最后没通过的检查：\n\n${failed}`;
 export const handBackFeedback = (by: string, note: string, brief: string): string => [
 	`${by} 接管过这个任务，现在交还给你接着做。工作区还是原来那个，里面有人的改动：先看 git status 和 git diff，在它上面接着做，不要重做或回退人改过的地方；觉得有问题就写进报告的 uncertainties。`,
 	...(note ? [`交还时说：${note}`] : []),

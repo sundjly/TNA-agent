@@ -3,7 +3,7 @@
 /* ── 几个 agent 各做一份 ── */
 .rivals { margin: 0 0 var(--s4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: var(--s2) var(--s4) var(--s3); font-size: var(--fs-aux); line-height: var(--lh-aux); }
 .rivals ul { list-style: none; margin: 0; padding: 0; }
-.rival { display: grid; grid-template-columns: minmax(120px, 1.1fr) auto minmax(0, 2fr) 76px; gap: var(--s3); align-items: center; min-height: 48px; border-bottom: 1px solid var(--line); }
+.rival { display: grid; grid-template-columns: minmax(120px, 1.1fr) auto minmax(0, 2fr) 76px; gap: var(--s3); align-items: center; min-height: 48px; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
 .rival-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; color: var(--muted); }
 .rivals .hint { margin: var(--s2) 0 0; }
 .rival > .hint { margin: 0; }
@@ -185,8 +185,9 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 @media (max-width: 640px) {
 	.phone-only { display: revert; }
 	.facts-strip { gap: var(--s2); }
-	.rival { grid-template-columns: minmax(0, 1fr) auto; padding: var(--s2) 0; }
-	.rival-facts { grid-column: 1; grid-row: 2; }
+	.rival { grid-template-columns: minmax(0, 1fr) auto; }
+	.rival-facts { grid-column: 1 / -1; grid-row: 2; }
+	.rival > :last-child { grid-column: 2; grid-row: 3; }
 	button.fact { min-height: 44px; }
 	.pair-tools { margin-left: 0; width: 100%; justify-content: space-between; }
 	.seg .btn { min-height: 44px; }

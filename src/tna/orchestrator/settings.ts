@@ -143,6 +143,8 @@ export interface TnaAppOptions {
 	modelTimeoutMs?: number;
 	/** 每次提交花多久故意改坏代码、看有没有检查发现；0 = 不做反证 */
 	counterMs?: number;
+	/** 开工前先在起点上跑一遍判据，本来就不过的先问人 */
+	baseline?: boolean;
 	maxSelfCheckRetries?: number;
 	maxFormatRepairs?: number;
 	sweepMs?: number;
@@ -173,7 +175,7 @@ export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOpti
 
 export function withDefaults(options: TnaAppOptions): Settings {
 	return {
-		slots: 8, interruptLimit: 10, askLimit: 5, requireTwoPeople: false, checkTimeoutMs: 10 * 60_000, modelTimeoutMs: 120_000, counterMs: 60_000,
+		slots: 8, interruptLimit: 10, askLimit: 5, requireTwoPeople: false, checkTimeoutMs: 10 * 60_000, modelTimeoutMs: 120_000, counterMs: 60_000, baseline: true,
 		maxSelfCheckRetries: 2, maxFormatRepairs: 2, sweepMs: 15_000, agentTools: false,
 		readRepo: () => Promise.reject(new TnaError("unavailable", "没有配置仓库来源，无法扫描")),
 		...options,

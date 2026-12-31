@@ -398,6 +398,33 @@ writeFileSync(${JSON.stringify(out)},JSON.stringify({tna,list:await call("tools/
 		for (const id of ["r2", "r3"]) assert.equal((await executor.start(spec(id, [{ say: "x" }]), recorder().hooks).result).kind, "completed");
 		assert.equal(readFileSync(join(fixed.dir, "count"), "utf8"), "x\n");
 	});
+	it("开工前先备好工作区：不启动 agent，准备命令只跑这一次，之后接着用同一个", async () => {
+		const fixed = setup();
+		const executor = fixed.make({ workspaceRoot: join(fixed.dir, "ws2"), repos: { app: { source: fixed.source, setup: `echo x >> ${fixed.dir}/count; echo ready > prepared.txt` } } });
+		const { signal } = new AbortController();
+		const at = { tenantId: "acme", taskId: "t1", repo: "app", sessionRef: "s1" };
+		for (let i = 0; i < 2; i++) assert.equal((await executor.prepare(at, signal)).baseCommit, git(fixed.source, "rev-parse", "HEAD"));
+		assert.equal(existsSync(join(fixed.dir, "agent.log")), false, "没有启动 agent");
+		const fork = await executor.fork("s1", signal);
+		assert.equal((await fork.exec("cat a.txt prepared.txt && echo dirty > left.txt", 5000)).stdout, "one\nready\n");
+		await fork.close();
+		assert.equal((await executor.start(spec("r1", [{ say: "x" }]), recorder().hooks).result).kind, "completed");
+		assert.equal(readFileSync(join(fixed.dir, "count"), "utf8"), "x\n");
+		assert.ok(!(await executor.diff("s1")).files.includes("left.txt"), "检查留下的东西不进改动");
+	});
+	it("准备到一半被叫停：不当作装好了，下次重来", async () => {
+		const fixed = setup();
+		const executor = fixed.make({ workspaceRoot: join(fixed.dir, "ws2"), repos: { app: { source: fixed.source, setup: `echo x >> ${fixed.dir}/count; test -e ${fixed.dir}/quick || sleep 30` } } });
+		const at = { tenantId: "acme", taskId: "t1", repo: "app", sessionRef: "s1" };
+		const stop = new AbortController();
+		const first = executor.prepare(at, stop.signal);
+		await until(() => existsSync(join(fixed.dir, "count")));
+		stop.abort();
+		await assert.rejects(first);
+		writeFileSync(join(fixed.dir, "quick"), "");
+		await executor.prepare(at, new AbortController().signal);
+		assert.equal(readFileSync(join(fixed.dir, "count"), "utf8"), "x\nx\n");
+	});
 	it("判据命令在工作区跑；超时杀净；释放后不可再用", async () => {
 		const { executor, workspace } = setup();
 		await executor.start(spec("r1", [{ say: "x" }]), recorder().hooks).result;

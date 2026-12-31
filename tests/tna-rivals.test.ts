@@ -75,12 +75,20 @@ describe("几个 agent 各做一份", () => {
 		assert.deepEqual(twin.contract.criteria.map((c: any) => c.text), first.contract.criteria.map((c: any) => c.text));
 		assert.equal(twin.ownership.executor, "agent:careful");
 
+		// hello.txt 还没有，检查在起点上本来就不通过：只由先来的那份问一次
+		const asked = await inState(draft.id, "waiting");
+		const [ask] = asked.decisionRequests;
+		assert.match(ask.question, /grep -q hi hello\.txt → exit \d/);
+		assert.equal((await task(twinId)).state, "ready");
+		await api("POST", `/decisions/${draft.id}/${ask.id}/resolve`, { option: 0 });
 		await inState(twinId, "in_review");
 		await inState(draft.id, "in_review");
 		const { card } = await api("GET", `/tasks/${draft.id}/card`);
 		assert.deepEqual(card.rivals.map((r: any) => [r.executor, r.failed]), [["careful", 0], ["sloppy", 1]], "没有硬伤的在前");
 		assert.equal(card.rivals[0].files, 1);
 		assert.equal(card.rivals[0].verifier, "pass");
+		assert.deepEqual(card.rivals.map((r: any) => r.lines), [0, 0], "hello.txt 是文档，不算源码");
+		assert.equal((await task(twinId)).decisionRequests.length, 0);
 
 		const { items } = await api("GET", "/inbox");
 		const seats = items.filter((i: any) => i.category === "review");

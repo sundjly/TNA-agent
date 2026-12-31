@@ -17,6 +17,7 @@ import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { Gathered } from "./evidence.ts";
 import type { RunHandle, WorkBase, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
+import { type Baseline, BASELINE_MIGRATION } from "./baseline.ts";
 import { COMPARE_MIGRATION, dropCorrections } from "./conflicts.ts";
 import { LEFTOVER_MIGRATION } from "./leftovers.ts";
 import { RECALL_MIGRATION } from "./recall.ts";
@@ -93,6 +94,8 @@ export interface Submission {
 	artifactId?: string;
 	tree?: string;
 	files?: string[];
+	/** 源码改了多少行（加的和删的），测试、文档、依赖不数；算不出来就没有 */
+	lines?: number;
 	/** 提交时就已确定的未验证项（报告缺失、声称与实际不符等） */
 	unverified: string[];
 }
@@ -110,6 +113,12 @@ export interface OrchState {
 	repair?: { reason: string; purpose: ActiveRun["purpose"]; messageIds: string[]; answered?: string[] };
 	formatRepairs: number;
 	selfRetries: number;
+	/** 开工前在起点上跑过判据；没有这一项 = 还没跑 */
+	baseline?: Baseline;
+	/** 不再自动换备选 agent：换过一次、送审过，或有人接手过，里面有人的心血 */
+	noFallback?: boolean;
+	/** 工作区是新的：之前几轮的变更说明对不上现在的 diff */
+	renewed?: boolean;
 	/** 反证找出的缺口已经让 agent 自己补过一轮 */
 	hardened?: boolean;
 	lost: number;
@@ -350,7 +359,7 @@ export class Core {
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, COMPARE_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME, UNCOUNTED, LEFTOVER_MIGRATION, WATCH_MIGRATION, ONCE_PER_ACCEPT]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, COMPARE_MIGRATION, TRIAGE_MIGRATION, ...SESSION_NOTE_MIGRATIONS, COMMAND_FATE, COMMAND_OUTCOME, UNCOUNTED, LEFTOVER_MIGRATION, WATCH_MIGRATION, ONCE_PER_ACCEPT, BASELINE_MIGRATION]);
 		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));

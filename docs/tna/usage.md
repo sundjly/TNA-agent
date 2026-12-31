@@ -371,6 +371,9 @@ tna accept 3f9a21c0
 | `--executor '{"agent":"codex"}'` | 由哪个 agent 做 |
 | `--step codex="写后端" --step claude="写前端"` | 拆成几步，后一步接着前一步的代码做 |
 | `--rivals '[{"agent":"codex"}]'` | 让别的 agent 也各做一份，你接受其中一份 |
+| `--fallback '{"agent":"codex"}'` | 检查退回几次仍不通过时，换它从头做；它也不行才找你 |
+
+确认之后，机器检查会先在你仓库现在的内容上跑一遍。本来就不通过的，开工前先问你怎么办，不等 agent 做完才发现。
 
 | 自主程度 | 意思 |
 |---|---|

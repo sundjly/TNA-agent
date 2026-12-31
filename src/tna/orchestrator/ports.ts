@@ -174,6 +174,11 @@ export interface WorkspaceDiff {
 
 export interface Executor {
 	start(run: RunSpec, hooks: RunHooks): RunHandle;
+	/**
+	 * 把工作区建好、准备命令跑完，但不启动 agent；之后同一 sessionRef 的 start 接着用它。
+	 * 返回起点提交（空字符串 = 空仓库）。没有这个方法 = 开工前不先跑判据
+	 */
+	prepare?(spec: Pick<RunSpec, "tenantId" | "taskId" | "repo" | "sessionRef">, signal: AbortSignal): Promise<{ baseCommit: string }>;
 	/** 不经过执行端的策略引擎：命令只能来自人确认过的契约（技术方案 §6.3） */
 	exec(sessionRef: string, command: string, timeoutMs: number): Promise<ExecResult>;
 	diff(sessionRef: string): Promise<WorkspaceDiff>;
