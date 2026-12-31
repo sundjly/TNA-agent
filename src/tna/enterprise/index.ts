@@ -1,4 +1,4 @@
-/** 企业能力的装配：审计、基线、规模复核、令牌、出站 webhook、计费 */
+/** 企业能力的装配：审计、基线、规模复核、系统外时间、令牌、出站 webhook、计费 */
 import type { TnaDb } from "../db.ts";
 import type { TenantConfig } from "../orchestrator/commands.ts";
 import type { TaskStore } from "../task/store.ts";
@@ -6,6 +6,7 @@ import type { Ctx } from "../types.ts";
 import { AdminAudit } from "./audit.ts";
 import { BaselineStore } from "./baseline.ts";
 import { type Bill, type BillingConfig, BudgetAlerts, computeBill, DEFAULT_BILLING } from "./billing.ts";
+import { OutsideTimes } from "./outside-time.ts";
 import { Outbound, type OutboundConfig, type Send } from "./outbound.ts";
 import { monthOf, monthRange, SizeReviews } from "./sizing.ts";
 import { AccessTokens } from "./tokens.ts";
@@ -25,6 +26,7 @@ export class Enterprise {
 	readonly audit: AdminAudit;
 	readonly baselines: BaselineStore;
 	readonly sizes: SizeReviews;
+	readonly outside: OutsideTimes;
 	readonly tokens: AccessTokens;
 	readonly outbound: Outbound;
 	readonly alerts: BudgetAlerts;
@@ -45,6 +47,7 @@ export class Enterprise {
 		this.audit = new AdminAudit(db);
 		this.baselines = new BaselineStore(db, this.audit);
 		this.sizes = new SizeReviews(db, this.audit);
+		this.outside = new OutsideTimes(db, this.audit);
 		this.tokens = new AccessTokens(db, this.audit);
 		this.outbound = new Outbound({ db, audit: this.audit, store, log, ...(options.outbound ? { config: options.outbound } : {}), ...(options.send ? { send: options.send } : {}) });
 		this.alerts = new BudgetAlerts(db);

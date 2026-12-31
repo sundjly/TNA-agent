@@ -55,7 +55,7 @@ describe("企业功能的界面", { skip: chromium ? false : "没有可用的 Pl
 		const { page, problems } = await open("#/metrics");
 		assert.match(await page.locator('.team[data-id="account"]').innerText(), /基线第 1 版[\s\S]*134×[\s\S]*8\.7×/);
 		const pay = await page.locator('.team[data-id="pay"]').innerText();
-		assert.match(pay, /未校准/);
+		assert.match(pay, /未校准[\s\S]*线上时间不含会议/);
 		assert.doesNotMatch(pay, /×/);
 		const card = page.locator('.trend[data-id="first_pass_rate"]');
 		assert.match(await card.innerText(), /72\.0%[\s\S]*未达目标[\s\S]*目标 ≥ 90\.0%/);
@@ -69,6 +69,31 @@ describe("企业功能的界面", { skip: chromium ? false : "没有可用的 Pl
 		await page.getByRole("button", { name: "4 周" }).click();
 		await page.locator('.trend[data-id="voah"] .column:nth-of-type(6)').waitFor({ state: "detached" });
 		assert.equal(await page.locator('.trend[data-id="voah"] .column').count(), 4);
+		assert.deepEqual(problems, []);
+	});
+
+	test("系统外时间：选了项目才能登记；漏填的说清缺什么；作废要写原因，记录还在", async () => {
+		const { fx, page, problems } = await open("#/metrics");
+		const area = page.locator("section", { has: page.getByRole("heading", { name: "系统外时间" }) });
+		assert.match(await area.innerText(), /先在上面选一个项目/);
+		await page.getByLabel("项目", { exact: true }).selectOption("account");
+		await area.locator("summary", { hasText: "登记一笔" }).click();
+		await area.getByLabel("角色").fill("产品");
+		await area.getByRole("button", { name: "登记" }).click();
+		await page.locator("#flash", { hasText: "角色、小时数和第一天都要填" }).waitFor();
+		await area.getByLabel("第一天").fill("2025-01-06");
+		await area.getByLabel("小时数").fill("6.5");
+		await area.getByRole("button", { name: "登记" }).click();
+		const row = area.locator("li", { hasText: "产品 6.5 小时" });
+		await row.waitFor();
+		assert.match(await row.innerText(), /日历[\s\S]*2025-01-06 起两周[\s\S]*lin 登记于/);
+		await area.getByLabel("登记给").selectOption("task");
+		await area.getByLabel("任务编号").waitFor();
+		await row.locator("summary").click();
+		await row.getByLabel("原因").fill("单位填错");
+		await row.getByRole("button", { name: "确定" }).click();
+		await row.getByText("lin 作废了").waitFor();
+		assert.equal(fx.enterprise.ent.outside.list("demo", "account").length, 1);
 		assert.deepEqual(problems, []);
 	});
 
@@ -107,7 +132,8 @@ describe("企业功能的界面", { skip: chromium ? false : "没有可用的 Pl
 		await upload("A,2025-01-01,2025-01-05,S,2,6,0\n");
 		const row = page.locator('[data-id="pay:2"]');
 		await row.waitFor();
-		assert.match(await row.innerText(), /未锁定[\s\S]*1 条样本，不足 200，未达标/);
+		assert.match(await row.innerText(), /未锁定[\s\S]*1 条样本/);
+		assert.doesNotMatch(await row.innerText(), /未校准/, "全部团队合计够 200 条，这一版不再单独算不足");
 		await row.getByRole("button", { name: "锁定" }).click();
 		await row.getByRole("button", { name: "确定" }).click();
 		await row.getByText("现行").waitFor();

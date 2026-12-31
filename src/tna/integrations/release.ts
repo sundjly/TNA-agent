@@ -66,8 +66,8 @@ export function advance(d: DeliveryDeps, tenantId: string, taskId: string): void
 			if (!current) core.append(tenantId, core.sys(tenantId).actor, root.id, { type: "release.proposed", repo, label: cfg.release.label });
 			if (!current || current.status === "proposed") void check(d, cfg as Released, root.id);
 			else if (current.status === "releasing") void execute(d, cfg as Released, root.id);
-		} else if (cfg?.github) {
-			// 没有发布命令：合并即上线。先合并的先记，不等别的子任务
+		} else if (cfg?.github?.mergeIsRelease) {
+			// 配置里写明了合并即上线。没写明的，合并只是合并，上线由人登记。先合并的先记，不等别的子任务
 			for (const t of [root, ...root.relations.children.map((id) => core.store.get(core.sys(tenantId), id))]) {
 				const pull = t.pullRequests?.find((p) => p.repo === repo && p.state === "merged");
 				if (!pull || !landed(core, t, pull) || t.releasedAt !== undefined) continue;

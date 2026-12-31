@@ -1,6 +1,6 @@
 /** 需求来源的统一接口与两家实现。接新的需求工具：实现 RequirementSource，在 createSource 里登记。 */
 import type { RequirementConfig } from "./config.ts";
-import type { IssueSnapshot } from "./events.ts";
+import { createdFrom, type IssueSnapshot } from "./events.ts";
 import { GitHub } from "./github.ts";
 import { Linear } from "./linear.ts";
 import type { SyncStage } from "./pull-request.ts";
@@ -24,7 +24,7 @@ export function readGitHubIssue(repo: string, raw: any, label: string, removed =
 	const names: string[] = (raw.labels ?? []).map((l: any) => (typeof l === "string" ? l : l?.name));
 	return {
 		key: `${repo}#${raw.number}`, ref: String(raw.number), label: `${repo}#${raw.number}`, url: text(raw.html_url, 500), title: text(raw.title, 400), body: text(raw.body, 12_000),
-		closed: removed || raw.state === "closed", tagged: names.includes(label), updatedAt: Date.parse(raw.updated_at) || 0,
+		closed: removed || raw.state === "closed", tagged: names.includes(label), updatedAt: Date.parse(raw.updated_at) || 0, ...createdFrom(raw.created_at),
 	};
 }
 

@@ -932,6 +932,23 @@ export class TnaApp implements TnaCommands {
 		});
 	}
 
+	/** 上线时间决定观察期和交付周期，所以只认具名的委派人或项目负责人本人，审阅人和代人办事的都不行 */
+	recordRelease(ctx: Ctx, taskId: string, input: { note: string; at?: number }): Task {
+		const core = this.#core;
+		return core.once(ctx, "recordRelease", { taskId, ...input }, (plain) => {
+			const task = core.readable(plain, taskId);
+			const { actor } = plain;
+			const owner = core.project(plain.tenantId, task.project)?.owners.includes(actor.id) ?? false;
+			if (actor.via !== undefined || actor.onBehalfOf !== undefined || (task.ownership.delegator !== actor.id && !owner)) throw new TnaError("forbidden", "只有委派人或项目负责人本人可以登记上线");
+			const at = input.at ?? core.now();
+			if (!Number.isSafeInteger(at) || at > core.now()) throw new TnaError("invalid_input", "上线时间不能晚于现在");
+			if (task.releases?.some((r) => r.status !== "abandoned")) throw new TnaError("conflict", "这个任务有发布审批在走，请在发布那里处理");
+			const note = text(input.note, "说明");
+			const repos = task.scope?.resources.filter((r) => r.kind === "repo").map((r) => r.id) ?? [];
+			return core.store.append(plain, taskId, [{ type: "release.recorded", repo: repos.join("、") || task.project, at, ref: "manual", by: actor.id, note }]);
+		});
+	}
+
 	recordAttention(ctx: Ctx, taskId: string, surface: "contract" | "decision" | "review" | "other", ms: number): void {
 		this.#core.once(ctx, "attention", { taskId, surface, ms }, (plain) => {
 			this.#core.readable(plain, taskId);

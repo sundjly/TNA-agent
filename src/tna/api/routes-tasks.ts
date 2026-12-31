@@ -330,6 +330,11 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			return { task: r.view.publicTask(r.view.task(id)), pending };
 		}),
 		command("delivery/abandon", obj({ repo: ID, reason: TEXT }), (r, id) => app.abandonDelivery(r.ctx, id, r.body.repo, r.body.reason)),
+		command("release/record", obj({ note: TEXT, at: opt(str(40)) }), (r, id) => {
+			const at = r.body.at === undefined ? undefined : ISO_TIME.test(r.body.at) ? Date.parse(r.body.at) : Number.NaN;
+			if (Number.isNaN(at)) invalid("at", "要给带时区的 ISO 时间");
+			return app.recordRelease(r.ctx, id, { note: r.body.note, ...(at === undefined ? {} : { at }) });
+		}),
 		route("POST", "/batch/accept", { body: obj({ items: arr(obj({ taskId: ID, expectedVersion: VERSION, inspected: INSPECTED }), 100) }) }, (r) => ({
 			results: r.body.items.map(({ taskId, ...input }) => {
 				try {

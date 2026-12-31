@@ -264,7 +264,7 @@ PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run t
 
 **观测。** 左侧「观测」看一段时间内全局的情况：执行槽、排队、出错、被策略拦下的操作、每类步骤的耗时，以及（管理员）接口耗时。「校验一遍」会重算事件日志的哈希链，指出从哪一条起对不上。
 
-**度量。** 每个团队相对自己基线的倍数、每周走势与目标线、PRD §11 的全部指标。每项都写明口径和分子分母；没有数据写「暂无数据」，没有锁定的基线写「未校准」。
+**度量。** 每个团队相对自己基线的倍数、每周走势与目标线、PRD §11 的全部指标。每项都写明口径和分子分母；没有数据写「暂无数据」。给倍数要三样都齐，缺哪样就写「未校准」和缺什么：各团队锁定的基线合计满 200 条；期满且有查看记录的需求至少 5 个；这个团队登记过系统外时间。会议、线下沟通和盯守的时间界面记不到，在度量页选好项目后登记，或运行 `tna outside-time add`。
 
 **管理。** 令牌、基线与规模复核、账单、出站通知、审计与导出。普通成员只看得到自己的令牌；项目负责人多出成员和基线；其余只给管理员。成员与负责人在配置文件里改，页面只读。
 
@@ -342,7 +342,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 | `projects[].templates[]` | 契约模板，每种任务类型最多一份；写法见示例配置。界面里也能存、改、停用 |
 | `projects[].defaults.budget` / `autonomy` / `maxAutonomy` | 默认预算（分钟、美元、打断次数）与自主程度 |
 | `repos[].id` / `source` / `checks` | 仓库 id 全局唯一；`source` 是本机 git 仓库；`checks[].command` 必须是策略直接放行的命令。没有 `source` 的仓库全局最多一个 |
-| `repos[].github` | 可省，见[代码托管、需求工具与发布](#代码托管需求工具与发布)。`repo`（owner/name）、`tokenEnv`、`base`（缺省为仓库默认分支）、`apiUrl`（企业版） |
+| `repos[].github` | 可省，见[代码托管、需求工具与发布](#代码托管需求工具与发布)。`repo`（owner/name）、`tokenEnv`、`base`（缺省为仓库默认分支）、`apiUrl`（企业版）、`mergeIsRelease`（写 `true` 表示合并到目标分支就是上线；和 `release` 只能写一个） |
 | `repos[].release` 或 `projects[].release` | 可省。`label`、`command`、`checks[]`、`passEnv[]`、`timeoutMin`（缺省 30）；仓库上的优先 |
 | `projects[].requirements[]` | 可省。`id`、`provider: github`（`repo`）或 `linear`（`team`，团队标识如 `ENG`）、`tokenEnv`、`label`（缺省 `tna`）、`pollMinutes`（缺省 5）、`states`（Linear 状态名：`working`、`review`、`accepted`、`cancelled`）、`apiUrl` |
 | `repos[].setup` / `preview` / `perf` | 可省，审阅证据用，写法见示例配置。改动前后各检出一份到临时目录里跑；命令要策略放行，预览只许监听回环。截图用 Playwright 或本机的 Chrome / Chromium / Edge（`TNA_BROWSER` 可指定路径），都没有就记为未验证 |
@@ -370,7 +370,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 
 **PR 与 CI。** 每 1 至 15 分钟查一次（越久没动静越慢）；配了 `kind: github` 的 webhook 会更快。分支上出现审阅之后的新提交会在任务页标出来。
 
-**发布。** 需求下的分支都到位后（有 GitHub 的是 PR 都合并），在要发布的提交的干净检出里跑 `checks`，通过后等人两次确认，再执行 `command`；`scheduler.requireTwoPeople` 打开时必须是两个人。命令跑到一半服务停止、中断或超时，不会重跑，由人看过生产环境后下结论。`command` 与 `checks` 以 TNA 服务的身份直接在本机执行，没有隔离，只应来自可信的配置文件。没有配 `release` 时，PR 合并即记为上线。
+**发布。** 需求下的分支都到位后（有 GitHub 的是 PR 都合并），在要发布的提交的干净检出里跑 `checks`，通过后等人两次确认，再执行 `command`；`scheduler.requireTwoPeople` 打开时必须是两个人。命令跑到一半服务停止、中断或超时，不会重跑，由人看过生产环境后下结论。`command` 与 `checks` 以 TNA 服务的身份直接在本机执行，没有隔离，只应来自可信的配置文件。没有配 `release` 时，合并不算上线：合并就会自动部署的仓库，在 `github` 里写 `mergeIsRelease: true`；其余由委派人或项目负责人在任务页登记，或运行 `tna release record <任务号> <怎么知道上线了>`。没见到上线的需求不计入 VOAH。
 
 **需求工具。** 带标签的 issue 建成需求，等人确认契约才开工。确认之前，issue 的编辑会同步过来，关闭或去掉标签会取消；开工之后只记一条说明，由人决定。任务状态写回同一条评论，GitHub 另加 `tna:<状态>` 标签，Linear 改到对应类型的状态。没有 webhook 时靠轮询，此时去掉标签不会被发现（查询只返回带标签的），关闭可以。
 

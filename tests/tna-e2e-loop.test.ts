@@ -229,7 +229,9 @@ describe("PRD §9 闭环（真实全链路）", { concurrency: false, timeout: 6
 		assert.equal(metric("first_pass_rate").denominator, 7);
 		const outcomes = accepted.filter((a) => !a.task.relations.parent);
 		assert.equal(metric("cost_per_outcome_usd").denominator, outcomes.length);
-		const spent = accepted.reduce((s, a) => s + a.task.usage.costUsd, 0);
+		// 失败和取消的顶层任务连同子任务也摊进来
+		const settled = new Set(all.filter((a) => !a.task.relations.parent && ["accepted", "failed", "cancelled"].includes(a.task.state)).map((a) => a.task.id));
+		const spent = all.filter((a) => settled.has(a.task.relations.parent ?? a.task.id)).reduce((s, a) => s + a.task.usage.costUsd, 0);
 		assert.ok(spent > 0);
 		assert.ok(Math.abs(metric("cost_per_outcome_usd").numerator - spent) < 1e-9);
 		// 费用等于事件里逐次记下的用量之和

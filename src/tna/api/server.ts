@@ -117,7 +117,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2), (r) => (app.isAdmin(r.ctx) ? enterprise.alert(r.ctx.tenantId) : undefined), options.practice),
 		...memoryRoutes(app),
 		...governanceRoutes(app, options.tenants, stream, now, {
-			db, baselines: enterprise.baselines, sizes: enterprise.sizes,
+			db, baselines: enterprise.baselines, sizes: enterprise.sizes, outside: enterprise.outside,
 			...(options.enterprise?.hourlyRateUsd === undefined ? {} : { hourlyRateUsd: options.enterprise.hourlyRateUsd }),
 			memoryQuality: memoryQuality(db),
 		}),

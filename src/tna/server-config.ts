@@ -391,6 +391,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 				const github = n.optNode("github");
 				const release = n.optNode("release");
 				const { source } = repos[repoId]!;
+				if (release && github?.bool("mergeIsRelease")) fail(github.at("mergeIsRelease"), "和 release 只能写一个：有发布命令的，命令成功才算上线");
 				// 推到 GitHub 和发布都要从本机 source 取已交付的提交
 				if ((github || release) && !source) fail(n.at("source"), "缺失：配了 github 或 release 的仓库必须有本机 source");
 				if (source) integrations.repos.push({
@@ -471,7 +472,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 			const release = p.optNode("release");
 			if (release) {
 				const shared = parseRelease(release, env);
-				for (const r of integrations.repos) if (r.tenantId === tenantId && r.project === id) r.release ??= shared;
+				for (const r of integrations.repos) if (r.tenantId === tenantId && r.project === id && !r.github?.mergeIsRelease) r.release ??= shared;
 			}
 			integrations.requirements.push(...p.list("requirements", (r, rat) => {
 				const parsed = parseRequirement(new Node(r, rat), { tenantId, project: id }, secret);

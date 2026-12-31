@@ -1,4 +1,4 @@
-/** 成员、令牌、基线、规模复核、账单、审计、导出、出站 webhook、个人打断设置（docs/tna/http-api.md §12） */
+/** 成员、令牌、基线、规模复核、系统外时间、账单、审计、导出、出站 webhook、个人打断设置（docs/tna/http-api.md §12） */
 import type { ServerResponse } from "node:http";
 import { type TnaDb, TnaError } from "../db.ts";
 import { calibratePoints, parseBaseline } from "../enterprise/baseline.ts";
@@ -6,16 +6,18 @@ import { billCsv } from "../enterprise/billing.ts";
 import { exportTenant } from "../enterprise/export.ts";
 import type { Enterprise } from "../enterprise/index.ts";
 import { OUTBOUND_EVENTS } from "../enterprise/outbound.ts";
+import { MAX_OUTSIDE_HOURS, OUTSIDE_SOURCES } from "../enterprise/outside-time.ts";
 import { monthOf } from "../enterprise/sizing.ts";
 import { type AccessToken, MAX_TOKEN_DAYS, SCOPES } from "../enterprise/tokens.ts";
 import type { ProjectConfig, TenantConfig } from "../orchestrator/commands.ts";
 import type { Ctx, Task } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound, Reply } from "./http.ts";
+import { reworkOf } from "./metrics/signals.ts";
 import { openApi } from "./openapi.ts";
 import { route, type Idempotent, type Route } from "./router.ts";
 import { ID, intText } from "./routes-common.ts";
-import { arr, bool, int, invalid, obj, oneOf, opt, str } from "./schema.ts";
+import { arr, bool, int, invalid, num, obj, oneOf, opt, str } from "./schema.ts";
 import { HIDDEN_ID } from "./views.ts";
 
 const MONTH = str(7, 7);
@@ -128,7 +130,11 @@ export function enterpriseRoutes(app: TnaAppPort, db: TnaDb, ent: Enterprise, te
 		route("POST", "/baselines/:project/:version/lock", {}, (r) => {
 			const version = Number(r.params.version);
 			if (!Number.isSafeInteger(version)) throw notFound();
-			return { baseline: ent.baselines.lock(r.ctx, requireProject(r.ctx, r.params.project!), version) };
+			const project = requireProject(r.ctx, r.params.project!);
+			// 锁定那一刻的上下文返工占比就是起点：以后的升降和它比
+			const tasks = app.store.list(r.ctx, { project });
+			const { context, attributed } = reworkOf(tasks.flatMap((t) => app.store.events(r.ctx, t.id)), new Map(tasks.map((t) => [t.id, t])));
+			return { baseline: ent.baselines.lock(r.ctx, project, version, { context, attributed }) };
 		}),
 		route("GET", "/size-reviews", {}, (r) => ({
 			items: ent.sizes.queue(r.ctx.tenantId, pool(r.ctx), now()).map(({ task, month, review }) => ({ task: r.view.summary(task), month, ...(review ? { review } : {}) })),
@@ -137,6 +143,29 @@ export function enterpriseRoutes(app: TnaAppPort, db: TnaDb, ent: Enterprise, te
 			const item = ent.sizes.queue(r.ctx.tenantId, pool(r.ctx), now()).find((i) => i.task.id === r.params.taskId);
 			if (!item) throw notFound();
 			return { review: ent.sizes.review(r.ctx, item.task, item.month, r.body.size, r.body.note) };
+		}),
+
+		// ───────── 系统外时间 ─────────
+		route("GET", "/outside-time", { query: { project: opt(ID) } }, (r) => {
+			const { project } = r.query;
+			if (project !== undefined && !r.view.projectIds.has(project)) throw notFound();
+			return {
+				items: (project === undefined ? [...r.view.projectIds] : [project]).flatMap((id) => ent.outside.list(r.ctx.tenantId, id))
+					.map((o) => ({ ...o, voidable: o.voidedAt === undefined && (o.by === r.ctx.actor.id || governs(r.ctx, o.project)) })),
+			};
+		}),
+		route("POST", "/outside-time", {
+			body: obj({ project: ID, role: str(40), hours: num(0, MAX_OUTSIDE_HOURS), source: oneOf(OUTSIDE_SOURCES), taskId: opt(ID), from: opt(str(10, 10)), note: opt(str(1000, 0)) }),
+		}, (r) => {
+			if (!r.view.projectIds.has(r.body.project)) throw notFound();
+			if (r.body.taskId !== undefined && r.view.task(r.body.taskId).project !== r.body.project) invalid("taskId", "不是这个项目的任务");
+			return { item: ent.outside.record(r.ctx, r.body) };
+		}),
+		route("POST", "/outside-time/:id/void", { body: obj({ reason: str(1000) }) }, (r) => {
+			const found = ent.outside.get(r.ctx.tenantId, r.params.id!);
+			if (!found || !r.view.projectIds.has(found.project)) throw notFound();
+			if (found.by !== r.ctx.actor.id && !governs(r.ctx, found.project)) throw new TnaError("forbidden", "只有登记的人或项目负责人可以作废");
+			return { item: ent.outside.void(r.ctx, found.id, r.body.reason) };
 		}),
 
 		// ───────── 账单 ─────────
@@ -169,7 +198,7 @@ export function enterpriseRoutes(app: TnaAppPort, db: TnaDb, ent: Enterprise, te
 			const blobs = r.body.blobs ?? false;
 			// 先留痕再开始传：传到一半断开也算导出过
 			ent.audit.record(r.ctx, "tenant.exported", r.ctx.tenantId, { blobs });
-			const lines = exportTenant({ db, tenants, audit: ent.audit, baselines: ent.baselines, sizes: ent.sizes, tokens: ent.tokens, outbound: ent.outbound }, r.ctx.tenantId, { blobs, by: r.ctx.actor });
+			const lines = exportTenant({ db, tenants, audit: ent.audit, baselines: ent.baselines, sizes: ent.sizes, outside: ent.outside, tokens: ent.tokens, outbound: ent.outbound }, r.ctx.tenantId, { blobs, by: r.ctx.actor });
 			return new Reply((res) => {
 				res.writeHead(200, attachment(NDJSON, `tna-export-${r.ctx.tenantId}-${new Date(now()).toISOString().slice(0, 10)}.ndjson`));
 				void pump(res, lines).catch((err: unknown) => {

@@ -738,6 +738,12 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	});
 	route("POST", "/tasks/:id/release/resolve", ({ params: [id], body }) => finish(id, releaseOf(id, body, "unknown"), body.released ? "released" : "failed", text(body.note, "说明")));
 	route("POST", "/tasks/:id/release/abandon", ({ params: [id], body }) => finish(id, releaseOf(id, body, "ready", "blocked", "failed"), "abandoned", text(body.reason, "原因")));
+	route("POST", "/tasks/:id/release/record", ({ params: [id], body, actor }) => {
+		const at = body.at === undefined ? Date.now() : Date.parse(body.at);
+		get(id).releasedAt = at;
+		emit(id, { type: "release.recorded", repo: "account", at, ref: "manual", by: actor, note: text(body.note, "说明") }, actor);
+		return { task: get(id) };
+	});
 	route("GET", "/integrations", () => ({ connections: db.connections }));
 	route("POST", "/integrations/:id/retry", ({ params: [id] }) => {
 		const c = db.connections.find((x) => x.id === decodeURIComponent(id)) ?? (() => { throw missing(); })();

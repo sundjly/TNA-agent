@@ -19,7 +19,7 @@ interface World {
 	secretProposal: string;
 	secretMessage: string;
 	secretArtifact: string;
-	secretToken: string;
+	secretToken: string; secretOutside: string;
 }
 
 async function world(): Promise<World> {
@@ -51,8 +51,9 @@ async function world(): Promise<World> {
 	app.autonomy.grant(HUMAN("carol"), { taskType: "bug-fix", repo: "vault", level: "L2", sampleRate: 0 });
 	toReview(app, secret.id);
 	const secretToken = h.server.enterprise.tokens.create(HUMAN("carol"), { kind: "personal", name: "SECRET", scopes: ["read"], days: 30 }).token.id;
+	const secretOutside = h.server.enterprise.outside.record(HUMAN("carol"), { project: "vaultproj", taskId: secret.id, role: "pm", hours: 1, source: "self", note: "SECRET" }).id;
 	const secretMessage = (await app.postMessage(HUMAN("carol"), { text: "x", taskId: secret.id })).messageId;
-	return { h, task: parent.id, child: child.id, secret: secret.id, mem, secretMem, secretTaskMem, manifest, secretManifest, secretProposal, secretMessage, secretArtifact: "art_secret", secretToken };
+	return { h, task: parent.id, child: child.id, secret: secret.id, mem, secretMem, secretTaskMem, manifest, secretManifest, secretProposal, secretMessage, secretArtifact: "art_secret", secretToken, secretOutside };
 }
 
 /** 每条路由一个合法请求，全部指向另一个项目的对象。新增路由不在这里登记就会测试失败 */
@@ -157,6 +158,10 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"GET /baselines": { path: "/baselines?project=vaultproj" },
 		"POST /baselines": { body: { project: "vaultproj", format: "json", content: "[]" } },
 		"POST /baselines/:project/:version/lock": { path: "/baselines/vaultproj/1/lock" },
+		"GET /outside-time": { path: "/outside-time?project=vaultproj" },
+		"POST /outside-time": { body: { project: "vaultproj", from: "2025-01-06", role: "pm", hours: 1, source: "self" } },
+		"POST /outside-time/:id/void": { path: `/outside-time/${w.secretOutside}/void`, body: { reason: "r" } },
+		"POST /tasks/:id/release/record": { path: `${t}/release/record`, body: { note: "n" } },
 		"GET /size-reviews": {},
 		"POST /size-reviews/:taskId": { path: `/size-reviews/${w.secret}`, body: { size: "S" } },
 		"GET /billing": {},
@@ -286,6 +291,8 @@ describe("各接口的正常路径", () => {
 			["POST", `${t}/comments`, { text: "c", anchor: { artifactId: "art1", path: "a.ts", line: 3 } }],
 			["POST", `${t}/delivery/retry`, { repo: "web" }],
 			["POST", `${t}/delivery/abandon`, { repo: "web", reason: "手工推过了" }],
+			["POST", `${t}/release/record`, { note: "发布单完成了", at: "2026-01-01T10:00:00+08:00" }],
+			["GET", "/outside-time?project=alpha"], ["POST", "/outside-time", { project: "alpha", from: "2025-01-06", role: "pm", hours: 6.5, source: "calendar", note: "周会" }],
 			["POST", "/batch/accept", { items: [{ taskId: w.task, expectedVersion: version(), inspected: [] }] }],
 			["POST", "/attention", { taskId: w.task, surface: "review", ms: 1200 }],
 			["GET", "/memories?layer=project&status=active&q=PNPM"],

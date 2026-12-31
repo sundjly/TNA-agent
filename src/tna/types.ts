@@ -276,6 +276,8 @@ export interface TaskOrigin {
 	/** 给人看的短名，如 acme/web#12 */
 	label: string;
 	url?: string;
+	/** 需求在上游建出来的时间：交付周期从这里算起。取不到就没有 */
+	proposedAt?: number;
 }
 
 /** 交付之后在代码托管上的合并请求。只记事实，由轮询或 webhook 更新 */
@@ -533,8 +535,8 @@ export type TaskEventBody =
 	| { type: "release.checked"; repo: string; ok: boolean; checks: Release["checks"]; commit?: string; command?: string; detail?: string }
 	| { type: "release.confirmed"; repo: string; attempt: number; commit: string }
 	| { type: "release.finished"; repo: string; outcome: "released" | "failed" | "unknown" | "abandoned"; detail?: string; log?: string }
-	/** 已合并 / 已上线：交付周期从这里算到头 */
-	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string }
+	/** 已上线：交付周期从这里算到头。note 只有手工登记的才有，写怎么知道上线了 */
+	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string; note?: string }
 	| { type: "attention.recorded"; actor: string; surface: "contract" | "decision" | "review" | "other"; ms: number }
 	| { type: "defect.escaped"; description: string; reportedBy: string }
 	| { type: "dependency.resubmitted"; taskId: string; title: string };

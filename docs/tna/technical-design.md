@@ -86,10 +86,12 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 
 | 事件 | 投影 | 约束 |
 |---|---|---|
-| `origin.linked`、`origin.noted` | `origin`；说明只留在时间线 | 来源只登记一次 |
+| `origin.linked`、`origin.noted` | `origin`；说明只留在时间线 | 来源只登记一次。`origin.proposedAt` 是需求在上游（GitHub、Linear）建出来的时间；关了又重开的那一次不带，因为说不清该从哪天算 |
 | `pull_request.updated` | `pullRequests[]`（每仓库一条，含 CI 汇总） | 该仓库已有 `delivery` |
 | `release.proposed` → `release.checked` → `release.confirmed` ×2 → `release.finished` | `releases[]`（每仓库一条，挂在顶层任务） | 确认只能由人做，且针对看到的那次检查与提交；重新检查使先前的确认作废；`requireTwoPeople` 时两次必须是不同的人 |
-| `release.recorded { repo, at, ref, by }` | `releasedAt`（最晚的一次） | 有发布命令的以命令成功为准，否则以 PR 合并为准；子任务都上线后父任务才记 |
+| `release.recorded { repo, at, ref, by, note? }` | `releasedAt`（最晚的一次） | 三种来历：发布命令成功；仓库配置里写明 `github.mergeIsRelease: true` 的，PR 合并；具名的人手工登记（带 `note`，说明怎么知道上线了）。都没有就是没见到上线，合并本身不算。子任务都上线后父任务才记 |
+
+手工登记（`POST /tasks/:id/release/record`）只对已验收的顶层任务开放，只有委派人或项目负责人本人能做，时间不早于验收、不晚于现在；有发布审批在走的在那里处理。已经登记过的只能往后改：往前改会让观察期提早结束。
 
 任意时点可重放：`GET /tasks/:id?at=`（序号或带时区的时间）返回当时的任务投影，只读，权限与现查相同。编排状态与记忆不随之回放。
 
@@ -542,7 +544,7 @@ R0 不是「没找到坏模式」，而是每一处改动都有证据：
 - 结论是 `verdictParts`：第一句是决定胜负的那句或改了什么。已由标准、约束、验证结论说清的话，不在风险与未验证项里重复。
 - 约束：`web/tna/constraints.js` 认得出的三类（只改、不改、不新增依赖）在自验时对照 diff 核对，记为 `constraints.checked`。改动没取全或依赖清单格式认不得时记 `unknown`。其余只是给 agent 的提示。
 - 注意力：`card`、任务详情和收件箱里的决策项记「打开」。上报时长以打开（或上次认账）到现在为限，同一人并行的标签页不重复计。认下 0 的人工验收带 `unviewed`。
-- VOAH 与倍数要有锁定基线和至少 5 个期满且有查看记录的需求；打开不到 5 秒的审阅不进审阅时间样本。
+- VOAH 与倍数要有校准过的基线（§8.1）和至少 5 个期满且有查看记录的需求；打开不到 5 秒的审阅不进审阅时间样本。
 - 界面改动且仓库没配 `preview`：记未验证，风险至少 R2。
 
 ### 7.3.1 批量卡
@@ -569,9 +571,9 @@ R0 不是「没找到坏模式」，而是每一处改动都有证据：
 | 记忆 | `GET/POST /memories` · `POST /memories/:id/{confirm,reject,correct,stale}` · `GET /manifests/:id` · `POST /manifests/:id/{remove,pin}` · `GET /manifests/:id/why/:memoryId` · `GET /memories/export` · `DELETE /memories/:id` |
 | 治理 | `GET/POST /grants` · `POST /grants/rollback` · `GET /proposals` · `POST /proposals/:id/{confirm,dismiss}` · `GET /metrics` · `GET /cockpit` |
 | 触发 | `POST /hooks/:source`（自定义签名，或 GitHub、Linear、Alertmanager、Sentry 各自的鉴权；去重） |
-| 集成与发布 | `GET /integrations` · `POST /integrations/:id/retry` · `POST /tasks/:id/release/{check,confirm,resolve,abandon}` |
+| 集成与发布 | `GET /integrations` · `POST /integrations/:id/retry` · `POST /tasks/:id/release/{check,confirm,resolve,abandon,record}` |
 | 审阅辅助 | `GET/POST /tasks/:id/preview` · `GET /tasks/:id/workspace` · 方案稿与 `/push/*`，见契约 §5 |
-| 企业 | `/tokens` · `/baselines` · `/size-reviews` · `/billing` · `/admin/{members,audit,export,webhooks,deliveries}` · `/me/focus` · `POST /mcp` |
+| 企业 | `/tokens` · `/baselines` · `/outside-time` · `/size-reviews` · `/billing` · `/admin/{members,audit,export,webhooks,deliveries}` · `/me/focus` · `POST /mcp` |
 | 订阅 | `GET /stream`（SSE，凭 gseq 续传） |
 
 demo 模式仅限回环地址，用共享 token 加自报 actor；production 模式复用 `JwtAuthenticator`，租户由 IdP 组映射得出，cookie 写操作要求 CSRF 令牌与 Origin 精确匹配。前端沿用现有纪律：零构建、全部走 `textContent`、CSP 同源、无内联脚本。
@@ -579,10 +581,21 @@ demo 模式仅限回环地址，用共享 token 加自报 actor；production 模
 手机推送按 VAPID 与 RFC 8291 用 `node:crypto` 实现。订阅端点是浏览器给的，等于让服务端去访问一个外来地址，所以只放行已知厂商的推送域名，不跟随跳转。推送经过厂商，正文缺省只有类别。
 ### 8.1 度量口径
 
-- **观察期。** 需求上线满 14 天、期内没有逃逸缺陷才计入 VOAH。观察中的点数和注意力都不计，只剔一边会让结果失真。`task.releasedAt` 有则用，没有则用验收时间代替，并在 `note` 里写明有几个。
-- **基线。** 按项目与规模档分别算，不跨项目平均；倍数只跟锁定的版本比，没有就是「未校准」。样本不足 200 仍可锁定，但标明未达标。
-- **隐私。** 个人的埋点检出率只有本人可见，参与者不足 3 位时连合计也不给。
-- **还没有数据来源的。** 成本占人工的比例需要配置时薪并有锁定的基线。
+北极星 VOAH = 需求点 ÷ 注意力小时。下面每一条都只许收紧（AGENTS.md 规则 T16）。
+
+- **分子：要见到上线。** 需求上线满 14 天、期内没有逃逸缺陷才计入。没有 `releasedAt` 的一律不进分子，单列「已验收、未见上线」多少点（`accepted_unreleased`），不拿验收时间代替。观察中的点数和注意力都不计，只剔一边会让结果失真；未见上线的需求花掉的注意力照样进分母，因为时间花了、成果还没有。
+- **分母：线上加线下。** 线上是界面记到的时长。会议、线下沟通、盯守这些记不到，由人登记系统外时间（`tna_outside_time`）：按需求，或按项目的一个两周时段；写明角色、小时数、来源（日历或自报）。团队成员都能登记，登记人和项目负责人可以作废，作废留痕不删除。按时段登记的，按它和统计时段重叠的天数折算；按需求登记的，跟着那个需求进退（观察中就一起不计）。同一个人、同一角色、同一对象、时段重叠的不能登记两遍。
+- **倍数的前提。** 三样都齐才给 VOAH 的倍数，缺哪样就写「未校准」和缺什么：基线已校准；期满且有查看记录的需求不少于 5 个；这个团队在统计时段内有系统外时间的记录（没有就写「未校准：线上时间不含会议」）。按时段登记的时间分不到规模档，所以有这种记录的团队只给合计的倍数，要分档就按需求登记。
+- **基线。** 按项目与规模档分别算，不跨项目平均；倍数只跟锁定的版本比。样本数按租户合计：各项目现行锁定版本加起来不少于 200 条才算校准。不足时仍可锁定，但不给 VOAH、倍数和成本占比，写明现在合计多少条。
+- **交付周期。** 从需求被提出（`origin.proposedAt`，不晚于进入本系统的时间）到上线，只算见到上线的。没有上游时间的以进入本系统的时间代替，标成代理值；一组里只要有一个代理值，就不给周期倍数，因为少算的排队时间会让倍数偏高。
+- **逃逸缺陷率。** 分母是已验收的顶层任务，整棵树里任何一处出过缺陷都算这一个。总数与分组用同一批任务；分规模档的只含带规模的需求。
+- **一次通过率。** 分母是送过审、并且已有结论的任务：验收、被要求修改（含记忆纠正引起的重跑）、送审之后被拒绝或取消的都在内，按第一次有结论的时间归入时段。
+- **单位成果成本。** 分子是期内了结的全部顶层任务连同子任务的模型费用，失败和取消的也摊进来；分母只有验收的。沙箱、CI 这些计算费用没有数据来源，在 `note` 里写明没有计入。成本占人工的比例同样把失败和取消的摊进来，还要配置时薪并有校准过的基线。
+- **R3 漏判。** 分母是实际执行过的不可逆动作：发布账本里登记执行的，加上命令记录里算执行过的不可逆命令（§4.3）。每一次都要能对上一次具名的人事先的批准：审批里答了允许，或选过「这个任务里不再问」的同一步。对不上就是漏判。记录前后矛盾、没有可信编号、升级前没记运行编号、命令超出记录上限这几种，说不清有没有批准过，也按漏判计，并在 `note` 里单列几次。跑脚本的命令看不到脚本内容，藏在脚本里的不可逆动作数不出来。
+- **没占用人的 R0 子任务。** 已验收的子任务里，风险是 R0、没有注意力记录、没有打断过人、过程中也没有人动过手的占比。只读，不影响怎么验收；随父任务一起验收的那一下不算占用。
+- **上下文返工。** 目标是比起点下降 80%，所以锁定基线时把这个项目当时的占比记在那个版本上（`rework`）。之后显示的变化是锁定以后的占比相对它的升降；锁定时还没有归因过的返工，就没有起点可比，写明这一点，重新锁定一版时再记。
+- **留存。** 最近 4 周每周都有人委派需求才算；零散任务、外部触发的都不算。
+- **隐私。** 个人的埋点检出率只有本人可见，参与者不足 3 位时连合计也不给。验证器自己的埋点（`verifier` 与 `verifier:` 开头的）不算人。
 
 ### 8.2 代人办事的边界
 

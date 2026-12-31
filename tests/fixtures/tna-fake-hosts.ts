@@ -107,7 +107,7 @@ export class FakeGitHub extends FakeHost {
 	}
 	addIssue(over: Record<string, unknown> = {}): any {
 		const number = ++this.#ids;
-		const issue = { number, title: `需求 ${number}`, body: "正文", state: "open", labels: [{ name: "tna" }], html_url: `${this.url}/acme/web/issues/${number}`, updated_at: this.stamp(), ...over };
+		const issue = { number, title: `需求 ${number}`, body: "正文", state: "open", labels: [{ name: "tna" }], html_url: `${this.url}/acme/web/issues/${number}`, created_at: "2026-01-01T08:00:00Z", updated_at: this.stamp(), ...over };
 		this.issues.set(number, issue);
 		return issue;
 	}
@@ -214,7 +214,7 @@ export class FakeLinear extends FakeHost {
 
 	add(over: Record<string, unknown> = {}): any {
 		const n = ++this.#ids;
-		const issue = { id: `lin-${n}`, identifier: `ENG-${n}`, title: `Linear 需求 ${n}`, description: "正文", url: `https://linear.test/ENG-${n}`, state: this.states[0], labels: { nodes: [{ name: "tna" }] }, updatedAt: this.stamp(), ...over };
+		const issue = { id: `lin-${n}`, identifier: `ENG-${n}`, title: `Linear 需求 ${n}`, description: "正文", url: `https://linear.test/ENG-${n}`, createdAt: "2026-01-01T09:00:00Z", state: this.states[0], labels: { nodes: [{ name: "tna" }] }, updatedAt: this.stamp(), ...over };
 		this.issues.set(issue.id, issue);
 		return issue;
 	}

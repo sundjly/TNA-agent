@@ -23,10 +23,10 @@ function event(taskId: string, at: number, body: TaskEventBody, kind: "human" | 
 describe("指标（手算对照）", () => {
 	const tasks = [
 		// 已验收需求 M=3 点，带一个子任务
-		task("R1", { kind: "requirement", size: "M", submissions: 1, enteredAt: { accepted: 10_000 }, relations: { children: ["C1"], dependsOn: [], related: [] }, risk: { level: "R2" } as Task["risk"], usage: { costUsd: 1 } as Task["usage"] }),
+		task("R1", { kind: "requirement", size: "M", submissions: 1, enteredAt: { accepted: 10_000 }, releasedAt: 10_000, relations: { children: ["C1"], dependsOn: [], related: [] }, risk: { level: "R2" } as Task["risk"], usage: { costUsd: 1 } as Task["usage"] }),
 		task("C1", { relations: { parent: "R1", children: [], dependsOn: [], related: [] }, submissions: 2, usage: { costUsd: 2 } as Task["usage"], enteredAt: { accepted: 10_000 }, acceptedBy: { actor: { kind: "policy", id: "g" }, policyId: "g", confirmations: [] }, risk: { level: "R1" } as Task["risk"] }),
 		// L=8 点但子任务逃逸了缺陷：不计入 VOAH
-		task("R2", { kind: "requirement", size: "L", submissions: 1, enteredAt: { accepted: 30_000 }, escapedDefects: 1 }),
+		task("R2", { kind: "requirement", size: "L", submissions: 1, enteredAt: { accepted: 30_000 }, releasedAt: 30_000, escapedDefects: 1 }),
 		task("W1", { state: "running", enteredAt: {} }),
 		task("W2", { state: "waiting", enteredAt: {} }),
 		task("W3", { state: "verifying", enteredAt: {}, ownership: { delegator: "b" } as Task["ownership"] }),
@@ -58,7 +58,7 @@ describe("指标（手算对照）", () => {
 	// 观察期满之后再算：VOAH 只计满 14 天无逃逸缺陷的需求
 	const NOW = 30 * 86_400_000;
 	const run = (extra: Partial<Parameters<typeof computeMetrics>[0]> = {}) => {
-		const baselines = new Map([["p", { rows: [] }]]) as unknown as Parameters<typeof computeMetrics>[0]["baselines"];
+		const baselines = new Map([["p", { rows: [], sufficient: true }]]) as unknown as Parameters<typeof computeMetrics>[0]["baselines"];
 		const out = computeMetrics({ tasks, events, manifests, now: NOW, to: 50_000_000, baselines, minMeasured: 1, ...extra });
 		return { generatedAt: out.generatedAt, by: Object.fromEntries(out.items.map((i) => [i.id, i])) as Record<string, MetricItem>, items: out.items };
 	};
@@ -89,14 +89,33 @@ describe("指标（手算对照）", () => {
 		assert.deepEqual(triple(by.context_rework_share!), [1, 2, 0.5]);
 		assert.match(by.context_rework_share!.note!, /1 次未归因/);
 		assert.deepEqual(triple(by.memory_cite_rate!), [2, 4, 0.5]);
-		assert.deepEqual(triple(by.escaped_defect_rate!), [1, 3, 1 / 3]);
+		// 按顶层任务：C1 是 R1 的一部分，不单独占一个分母
+		assert.deepEqual(triple(by.escaped_defect_rate!), [1, 2, 0.5]);
 		assert.deepEqual(triple(by.auto_accept_share!), [1, 3, 1 / 3]);
 		// R1 无人介入；C1 有决策与返工
 		assert.deepEqual(triple(by.unattended_rate!), [1, 2, 0.5]);
 		assert.deepEqual(triple(by.cycle_ms!), [20_000, 2, 20_000]);
 		assert.deepEqual(triple(by.cost_per_outcome_usd!), [3, 2, 1.5]);
 		assert.deepEqual(triple(by.verifier_detection_rate!), [9, 10, 0.9]);
-		for (const id of ["voah", "cycle_ms"]) assert.match(by[id]!.note!, /代理值/);
+		assert.match(by.cycle_ms!.note!, /代理值/);
+	});
+
+	test("一次通过率：被拒的、送审后取消的、退回还没改完的都在分母里；没送过审的不在", () => {
+		const more = [
+			task("X1", { state: "cancelled", enteredAt: { cancelled: 9_000 } }), task("X2", { state: "cancelled", submissions: 0, enteredAt: { cancelled: 9_000 } }),
+			task("X3", { state: "running", enteredAt: {} }), task("X4", { state: "in_review", enteredAt: {} }),
+		];
+		const back = event("X3", 8_500, { type: "changes.requested", summary: "s", commentIds: [] }, "human");
+		assert.deepEqual(triple(run({ tasks: [...tasks, ...more], events: [...events, back] }).by.first_pass_rate!), [2, 5, 0.4]);
+	});
+
+	test("单位成果成本：失败和取消的花费摊给做成的，写明没有计算费用", () => {
+		const lost = [task("F", { state: "failed", enteredAt: { failed: 9_000 }, usage: { costUsd: 4 } as Task["usage"] }), task("G", { state: "cancelled", enteredAt: { cancelled: 9_000 }, usage: { costUsd: 1 } as Task["usage"] })];
+		const { by } = run({ tasks: [...tasks, ...lost] });
+		assert.deepEqual(triple(by.cost_per_outcome_usd!), [8, 2, 4]);
+		assert.match(by.cost_per_outcome_usd!.note!, /计算费用没有数据来源/);
+		// 一个都没做成：没有单位成本可言，不是 0
+		assert.equal(run({ tasks: lost, events: [] }).by.cost_per_outcome_usd!.value, null);
 	});
 
 	test("时间段过滤；分母为零是 null 而不是 0", () => {

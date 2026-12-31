@@ -378,7 +378,14 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		// 说不清有没有上线的，只有人去看过才能下结论
 		need(r.status === "releasing" || (r.status === "unknown" && actor.kind === "human" && b.outcome !== "unknown"), "没有正在执行的发布", "invalid_transition");
 	},
-	"release.recorded": (_t, b) => need(text(b.repo) && text(b.ref) && text(b.by) && amount(b.at), "上线记录缺少字段"),
+	"release.recorded": (t, b, actor) => {
+		need(text(b.repo) && text(b.ref) && text(b.by) && amount(b.at), "上线记录缺少字段");
+		if (actor.kind !== "human") return;
+		need(t.state === "accepted" && !t.relations.parent, "只有已验收的顶层任务能登记上线", "invalid_transition");
+		need(b.by === actor.id && text(b.note), "手工登记上线要写明怎么知道上线了");
+		need(b.at >= t.enteredAt.accepted!, "上线时间不能早于验收");
+		need(t.releasedAt === undefined || b.at > t.releasedAt, "已经登记过上线，只能往后改", "conflict");
+	},
 	"utterance.attached": (_t, b) => need(text(b.utteranceId), "缺少 utteranceId"),
 };
 

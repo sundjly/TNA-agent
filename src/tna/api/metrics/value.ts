@@ -1,21 +1,21 @@
 /** 北极星与它的护栏：14 天观察期、VOAH、交付周期、逃逸缺陷，以及相对基线的倍数。 */
-import type { Baseline, BaselineRow } from "../../enterprise/baseline.ts";
+import { type Baseline, type BaselineRow, MIN_SAMPLES } from "../../enterprise/baseline.ts";
+import { hoursWithin, type OutsideTime } from "../../enterprise/outside-time.ts";
 import { type RequirementSize, SIZE_POINTS, type Task, type TaskEvent } from "../../types.ts";
-import { type GroupRow, type MetricItem, middle, ratio, treeOf } from "./common.ts";
+import { type GroupRow, type MetricItem, middle, ratio, tally, treeOf } from "./common.ts";
 
 export const OBSERVATION_MS = 14 * 86_400_000;
 
 export interface Observed {
 	task: Task;
 	tree: Task[];
-	/** 观察期从这里起算：有上线时间用上线时间，否则用验收时间代替 */
+	/** 上线时间，观察期从这里起算；没见到上线的是验收时间，只用来归入时段 */
 	at: number;
-	released: boolean;
-	state: "observing" | "clean" | "defective";
+	/** unreleased = 已验收、没见到上线：不进 VOAH，也没有周期 */
+	state: "unreleased" | "observing" | "clean" | "defective";
 }
 
-/** 上线时间由集成线写入投影；没有这个字段的旧任务按验收时间算 */
-export const releasedAt = (t: Task): number | undefined => (t as Task & { releasedAt?: number }).releasedAt;
+export const releasedAt = (t: Task): number | undefined => t.releasedAt;
 
 export function observe(task: Task, byId: ReadonlyMap<string, Task>, eventsOf: (taskId: string) => readonly TaskEvent[], now: number): Observed | undefined {
 	const accepted = task.enteredAt.accepted;
@@ -29,15 +29,20 @@ export function observe(task: Task, byId: ReadonlyMap<string, Task>, eventsOf: (
 		return own.length > 0 || t.escapedDefects === 0 ? own : [at];
 	});
 	const end = at + OBSERVATION_MS;
-	return { task, tree, at, released: release !== undefined, state: defects.some((d) => d < end) ? "defective" : now < end ? "observing" : "clean" };
+	return { task, tree, at, state: release === undefined ? "unreleased" : defects.some((d) => d < end) ? "defective" : now < end ? "observing" : "clean" };
 }
 
 export interface ValueInput {
-	tasks: Task[];
+	/** 已验收的顶层任务，含不是需求的；逃逸缺陷率按它们算 */
+	outcomes: readonly Observed[];
 	byId: ReadonlyMap<string, Task>;
 	requirements: Observed[];
 	/** 时间段内每个任务上的注意力毫秒 */
 	attention: ReadonlyMap<string, number>;
+	/** 系统外时间，作废的不在内 */
+	outside: readonly OutsideTime[];
+	from: number;
+	to: number;
 	baselines: ReadonlyMap<string, Baseline>;
 	/** 验收时记到了查看时间的需求；没记到的不是 0 小时，而是不知道 */
 	measured: (r: Observed) => boolean;
@@ -47,41 +52,71 @@ export interface ValueInput {
 
 const HOUR = 3_600_000;
 const pointsOf = (list: readonly Observed[]) => list.reduce((n, r) => n + (r.task.size ? SIZE_POINTS[r.task.size] : 0), 0);
-const cycleOf = (r: Observed) => r.at - r.task.createdAt;
+/** 上游的时钟可能比这边快：不让提出时间晚过进入本系统的时间 */
+const proposedAt = (r: Observed): number | undefined => (r.task.origin?.proposedAt === undefined ? undefined : Math.min(r.task.origin.proposedAt, r.task.createdAt));
+const cycleOf = (r: Observed) => r.at - (proposedAt(r) ?? r.task.createdAt);
+const shipped = (list: readonly Observed[]) => list.filter((r) => r.state !== "unreleased");
+
+/** 时段内的系统外小时，分按需求登记的和按时段登记的；观察中的需求名下的不计，和线上的一样 */
+function outsideHours(input: ValueInput): { project: string; taskId?: string; hours: number }[] {
+	const held = heldTasks(input);
+	return input.outside.flatMap((r) => {
+		if (r.taskId !== undefined && held.has(r.taskId)) return [];
+		const hours = hoursWithin(r, input.from, input.to);
+		return hours === undefined ? [] : [{ project: r.project, ...(r.taskId === undefined ? {} : { taskId: r.taskId }), hours }];
+	});
+}
+const heldTasks = (input: ValueInput) => new Set(input.requirements.filter((r) => r.state === "observing").flatMap((r) => r.tree.map((t) => t.id)));
 
 /** 仍在观察期的需求，点数和花在它身上的注意力都先不算：只剔一边会让结果偏低或偏高 */
 function settledAttention(input: ValueInput): Map<string, number> {
-	const held = new Set(input.requirements.filter((r) => r.state === "observing").flatMap((r) => r.tree.map((t) => t.id)));
+	const held = heldTasks(input);
 	return new Map([...input.attention].filter(([id]) => !held.has(id)));
 }
+
+const uncalibrated = (samples: number): string => `基线样本全租户合计 ${samples} 条，不足 ${MIN_SAMPLES} 条`;
+const NO_BASELINE = "还没有锁定的基线";
 
 export function valueItems(input: ValueInput): MetricItem[] {
 	const { requirements } = input;
 	const clean = requirements.filter((r) => r.state === "clean" && input.measured(r));
 	const observing = requirements.filter((r) => r.state === "observing");
-	const hours = [...settledAttention(input).values()].reduce((a, b) => a + b, 0) / HOUR;
-	const proxies = requirements.filter((r) => !r.released).length;
-	const release = proxies === 0 ? "以上线时间起算" : `代理值：${proxies} 个需求没有上线记录，以验收时间代替`;
+	const unreleased = requirements.filter((r) => r.state === "unreleased");
+	const records = outsideHours(input);
+	const outside = records.reduce((n, r) => n + r.hours, 0);
+	const hours = [...settledAttention(input).values()].reduce((a, b) => a + b, 0) / HOUR + outside;
+	const teams = [...new Set(requirements.map((r) => r.task.project))];
+	const silent = teams.filter((p) => !records.some((r) => r.project === p)).length;
 	const voah = ratio("voah", "每注意力小时已验收需求点（VOAH）", pointsOf(clean), hours, "points_per_hour", {
 		target: "相对基线 100 倍",
-		note: `只计上线满 14 天、期内无逃逸缺陷且记到了查看时间的需求。${release}；注意力只含本系统记录到的时间（含花在未验收任务上的，不含观察中需求的），不含会议等`,
+		note: `只计上线满 14 天、期内无逃逸缺陷且记到了查看时间的需求；没见到上线的不计。注意力含花在未验收和未见上线任务上的，不含观察中需求的；其中系统外登记 ${Math.round(outside * 10) / 10} 小时，${silent} 个团队没有登记，线上时间不含会议`,
 	});
-	const pending = input.baselines.size === 0 ? "还没有锁定的基线" : clean.length < input.minMeasured ? `期满且有查看记录的需求只有 ${clean.length} 个，至少要 ${input.minMeasured} 个` : undefined;
+	const calibrated = [...input.baselines.values()].some((b) => b.sufficient);
+	const pending = input.baselines.size === 0 ? NO_BASELINE : !calibrated ? uncalibrated(Math.max(...[...input.baselines.values()].map((b) => b.tenantSamples)))
+		: clean.length < input.minMeasured ? `期满且有查看记录的需求只有 ${clean.length} 个，至少要 ${input.minMeasured} 个` : undefined;
 	return [
 		pending === undefined ? voah : { ...voah, value: null, pending },
+		tally("accepted_unreleased", "已验收、未见上线的需求点", pointsOf(unreleased), requirements.length, { note: `${unreleased.length} 个需求没有上线记录，不计入 VOAH。没接发布的团队可以在任务页登记上线；分母是已验收的需求数` }),
 		ratio("observing_share", "仍在 14 天观察期的需求占比", observing.length, requirements.length, "ratio", { note: `共 ${pointsOf(observing)} 点，期满且无逃逸缺陷后计入 VOAH` }),
 	];
 }
 
 export function cycleItem(requirements: readonly Observed[]): MetricItem {
-	const samples = requirements.map(cycleOf);
-	const value = middle(samples);
-	const proxies = requirements.filter((r) => !r.released).length;
+	const live = shipped(requirements);
+	const value = middle(live.map(cycleOf));
+	const proxies = live.filter((r) => proposedAt(r) === undefined).length;
+	const missing = requirements.length - live.length;
 	return {
-		id: "cycle_ms", label: "需求交付周期", value, unit: "ms", numerator: value ?? 0, denominator: samples.length, target: "≤ 1 个工作日",
-		note: `中位数；分母是样本数。${proxies === 0 ? "从进入本系统到上线" : `代理值：从进入本系统到上线，其中 ${proxies} 个没有上线记录，以验收时间代替`}，日历时间；不含此前排队`,
+		id: "cycle_ms", label: "需求交付周期", value, unit: "ms", numerator: value ?? 0, denominator: live.length, target: "≤ 1 个工作日",
+		note: proxies === 0 ? `中位数；分母是样本数。从需求被提出到上线，日历时间；另有 ${missing} 个没见到上线，不计入`
+			: `中位数；分母是样本数。代理值：从需求被提出到上线，其中 ${proxies} 个没有上游的提出时间，以进入本系统的时间代替，日历时间；另有 ${missing} 个没见到上线，不计入`,
 	};
 }
+
+/** 逃逸缺陷率按顶层任务算：整棵树里任何一处出过缺陷都算这一个 */
+const escapedIn = (list: readonly Observed[]): number => list.filter((r) => r.tree.some((t) => t.escapedDefects > 0)).length;
+export const escapedItem = (outcomes: readonly Observed[]): MetricItem =>
+	ratio("escaped_defect_rate", "逃逸缺陷率", escapedIn(outcomes), outcomes.length, "ratio", { target: "不高于基线", note: "按已验收的顶层任务算，子任务出的缺陷算在它头上；只含有人在系统里登记过的缺陷" });
 
 const SIZES: readonly (RequirementSize | null)[] = [null, "S", "M", "L"];
 
@@ -89,32 +124,44 @@ export interface Groups { voah: GroupRow[]; cycle_ms: GroupRow[]; escaped_rate: 
 
 export function groupRows(input: ValueInput): Groups {
 	const attention = settledAttention(input);
+	const outside = outsideHours(input);
 	const sizeOf = new Map(input.requirements.flatMap((r) => r.tree.map((t) => [t.id, r.task.size] as const)));
 	const out: Groups = { voah: [], cycle_ms: [], escaped_rate: [] };
-	const projects = [...new Set([...input.requirements.map((r) => r.task.project), ...input.baselines.keys()])].sort();
+	const projects = [...new Set([...input.outcomes.map((r) => r.task.project), ...input.baselines.keys()])].sort();
 	for (const project of projects) for (const size of SIZES) {
 		const baseline = input.baselines.get(project);
 		const base = baseline?.rows.find((r) => r.size === size);
 		const own = input.requirements.filter((r) => r.task.project === project && (size === null || r.task.size === size));
-		if (own.length === 0 && !base?.samples) continue;
-		const row = (numerator: number, denominator: number, value: number | null, pick: (b: BaselineRow) => number | null, multiple: (now: number, then: number) => number | null): GroupRow => {
+		// 合计行和总数用同一批任务，含不是需求的；分档只有带规模的需求
+		const outcomes = size === null ? input.outcomes.filter((r) => r.task.project === project) : own;
+		if (outcomes.length === 0 && !base?.samples) continue;
+		const row = (numerator: number, denominator: number, value: number | null, pick: (b: BaselineRow) => number | null, multiple?: (now: number, then: number) => number | null, missing?: string): GroupRow => {
 			const then = base ? pick(base) : null;
+			const pending = !multiple ? undefined : !baseline ? NO_BASELINE : !baseline.sufficient ? uncalibrated(baseline.tenantSamples) : missing;
 			return {
 				project, size, value, numerator, denominator,
-				baseline: baseline && base ? { version: baseline.version, value: then, samples: base.samples, sufficient: baseline.sufficient } : null,
-				multiple: value === null || then === null ? null : multiple(value, then),
+				baseline: baseline && base ? { version: baseline.version, value: then, samples: base.samples, tenantSamples: baseline.tenantSamples, sufficient: baseline.sufficient } : null,
+				multiple: !multiple || pending !== undefined || value === null || then === null ? null : multiple(value, then),
+				...(pending === undefined ? {} : { pending }),
 			};
 		};
+		const mine = (id: string | undefined): boolean => size === null || (id !== undefined && sizeOf.get(id) === size);
 		// 团队合计含该项目上不属于任何需求的零散任务；分档只含该档需求自己的
-		const ms = [...attention].filter(([id]) => input.byId.get(id)?.project === project && (size === null || sizeOf.get(id) === size)).reduce((n, [, v]) => n + v, 0);
+		const ms = [...attention].filter(([id]) => input.byId.get(id)?.project === project && mine(id)).reduce((n, [, v]) => n + v, 0);
+		const told = outside.filter((r) => r.project === project && mine(r.taskId));
+		const hours = ms / HOUR + told.reduce((n, r) => n + r.hours, 0);
 		const counted = own.filter((r) => r.state === "clean" && input.measured(r));
 		const points = pointsOf(counted);
-		const hours = ms / HOUR;
-		out.voah.push(row(points, hours, hours === 0 || !baseline || counted.length < input.minMeasured ? null : points / hours, (b) => b.voah, (now, then) => (then === 0 ? null : now / then)));
-		const cycle = middle(own.map(cycleOf));
-		out.cycle_ms.push(row(cycle ?? 0, own.length, cycle, (b) => b.cycleMs, (now, then) => (now === 0 ? null : then / now)));
-		const bad = own.filter((r) => r.tree.some((t) => t.escapedDefects > 0)).length;
-		out.escaped_rate.push(row(bad, own.length, own.length === 0 ? null : bad / own.length, (b) => b.escapedRate, () => null));
+		const few = counted.length < input.minMeasured;
+		const missing = few ? `期满且有查看记录的需求只有 ${counted.length} 个，至少要 ${input.minMeasured} 个`
+			: size !== null && outside.some((r) => r.project === project && r.taskId === undefined) ? "按时段登记的系统外时间分不到规模档"
+				: told.length === 0 ? "线上时间不含会议" : undefined;
+		out.voah.push(row(points, hours, hours === 0 || !baseline?.sufficient || few ? null : points / hours, (b) => b.voah, (now, then) => (then === 0 ? null : now / then), missing));
+		const live = shipped(own);
+		const cycle = middle(live.map(cycleOf));
+		const proxies = live.filter((r) => proposedAt(r) === undefined).length;
+		out.cycle_ms.push(row(cycle ?? 0, live.length, cycle, (b) => b.cycleMs, (now, then) => (now === 0 ? null : then / now), proxies === 0 ? undefined : `${proxies} 个需求没有上游的提出时间，周期是代理值`));
+		out.escaped_rate.push(row(escapedIn(outcomes), outcomes.length, outcomes.length === 0 ? null : escapedIn(outcomes) / outcomes.length, (b) => b.escapedRate));
 	}
 	return out;
 }

@@ -146,6 +146,9 @@ describe("TNA 服务端配置", () => {
 			],
 		});
 		assert.ok(!/ghp_|deploy|lin_api/.test(JSON.stringify(config.tenants)), "项目配置会给前端用");
+		// 合并即上线要写明；写明的仓库不套用项目共用的发布命令
+		const merging = load((c) => { full(c); project(c).repos[0].github.mergeIsRelease = true; }, env).integrations.repos[0]!;
+		assert.deepEqual([merging.github!.mergeIsRelease, merging.release], [true, undefined]);
 		assert.deepEqual([config.webhooks.gh!.kind, config.webhooks.plain!.kind], ["github", undefined]);
 
 		const at = "tenants[0].projects[0]";
@@ -153,6 +156,7 @@ describe("TNA 服务端配置", () => {
 		bad(`${at}.repos[0].github.repo`, /owner\/name/, (c) => { project(c).repos[0].github.repo = "../etc"; });
 		bad(`${at}.repos[0].github.apiUrl`, /https/, (c) => { project(c).repos[0].github.apiUrl = "http://ghe.test/api/v3"; });
 		bad(`${at}.repos[0].github.tokenEnv`, /没有设置/, (c) => { project(c).repos[0].github.tokenEnv = "NOPE"; });
+		bad(`${at}.repos[0].github.mergeIsRelease`, /只能写一个/, (c) => { project(c).repos[0].github.mergeIsRelease = true; project(c).repos[0].release = project(c).release; });
 		bad(`${at}.repos[0].source`, /必须有本机 source/, (c) => { delete project(c).repos[0].source; });
 		bad(`${at}.release.passEnv[0]`, /没有设置/, (c) => { project(c).release.passEnv = ["NOPE"]; });
 		bad(`${at}.requirements[1].provider`, /github 或 linear/, (c) => { project(c).requirements[1].provider = "jira"; });

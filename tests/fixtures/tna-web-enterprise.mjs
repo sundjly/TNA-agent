@@ -22,7 +22,8 @@ const history = (count) => JSON.stringify(Array.from({ length: count }, (_, i) =
 
 const item = (id, label, value, unit, denominator, extra = {}) => ({ id, label, value, unit, numerator: unit === "ratio" && value !== null ? Math.round(value * denominator) : value ?? 0, denominator, ...(GOALS[id] ? { goal: GOALS[id] } : {}), ...extra });
 const metricItems = () => [
-	item("voah", "每注意力小时已验收需求点（VOAH）", 9.4, "points_per_hour", 5.2, { numerator: 49, target: "相对基线 100 倍", note: "只计上线满 14 天且期内无逃逸缺陷的需求。代理值：3 个需求没有上线记录，以验收时间代替；注意力只含本系统记录到的时间（含花在未验收任务上的，不含观察中需求的），不含会议等" }),
+	item("voah", "每注意力小时已验收需求点（VOAH）", 9.4, "points_per_hour", 5.2, { numerator: 49, target: "相对基线 100 倍", note: "只计上线满 14 天、期内无逃逸缺陷且记到了查看时间的需求；没见到上线的不计。注意力含花在未验收和未见上线任务上的，不含观察中需求的；其中系统外登记 6 小时，1 个团队没有登记，线上时间不含会议" }),
+	item("accepted_unreleased", "已验收、未见上线的需求点", 4, "count", 12, { note: "3 个需求没有上线记录，不计入 VOAH。没接发布的团队可以在任务页登记上线；分母是已验收的需求数" }),
 	item("observing_share", "仍在 14 天观察期的需求占比", 0.25, "ratio", 12, { note: "共 9 点，期满且无逃逸缺陷后计入 VOAH" }),
 	item("first_pass_rate", "一次通过率", 0.72, "ratio", 25, { target: "90%" }),
 	item("contract_confirm_ms", "契约确认时间", 41_000, "ms", 31, { target: "≤ 60 秒", note: "中位数；分母是样本数。从任务创建到人确认契约" }),
@@ -30,13 +31,13 @@ const metricItems = () => [
 	item("review_ms_R3", "审阅时间（R3）", null, "ms", 0, { note: "中位数；分母是样本数。按任务累计界面记录的审阅时长" }),
 	item("interrupts_per_day", "每人每天打断次数", 5 / 3, "count", 3, { numerator: 5, target: "不超过本人上限", note: "按产生的事项计，分母是有事项的人·天；其中 1 个人·天超过上限，超出的非紧急事项并入了摘要" }),
 	item("auto_accept_share", "零注意力任务占比（策略自动验收）", 0.52, "ratio", 25, { target: "50%" }),
-	item("r3_missed", "R3 漏判数", null, "count", 0, { note: "不可逆动作登记之前没有人验收或放行过；分母是登记过的不可逆动作数" }),
-	item("escaped_defect_rate", "逃逸缺陷率", 0.04, "ratio", 25, { target: "不高于基线", note: "只含有人在系统里登记过的缺陷" }),
+	item("r3_missed", "R3 漏判数", null, "count", 0, { note: "实际执行过、却没有具名的人事先批准的不可逆动作；其中 0 次说不清批准过没有，按漏判计。分母是发布账本和命令记录里执行过的不可逆动作数，藏在脚本里的看不到" }),
+	item("escaped_defect_rate", "逃逸缺陷率", 0.04, "ratio", 25, { target: "不高于基线", note: "按已验收的顶层任务算，子任务出的缺陷算在它头上；只含有人在系统里登记过的缺陷" }),
 	item("human_detection_rate", "人埋点缺陷检出率", null, "ratio", 0, { target: "≥ 90%", note: "参与埋点的人不足 3 位，不给合计，以免推出个人" }),
 	item("attribution_accuracy", "归属判断准确率", 0.96, "ratio", 50, { target: "≥ 95%", note: "线上口径：系统判断归属的消息里，事后没有被人改归属或撤销的占比；主动撤销也算判错，只会低估" }),
 	item("repeated_explanations", "重复解释次数", null, "count", 0, { target: "趋近于 0", note: "记忆质量统计还没接上" }),
-	item("cycle_ms", "需求交付周期", 30 * 3_600_000, "ms", 12, { target: "≤ 1 个工作日", note: "中位数；分母是样本数。从进入本系统到上线，日历时间；不含此前排队" }),
-	item("cost_per_outcome_usd", "单位成果成本", 2.31, "usd", 12, { note: "只含记录到的模型费用，含子任务；占人工成本的比例另列" }),
+	item("cycle_ms", "需求交付周期", 30 * 3_600_000, "ms", 12, { target: "≤ 1 个工作日", note: "中位数；分母是样本数。从需求被提出到上线，日历时间；另有 3 个没见到上线，不计入" }),
+	item("cost_per_outcome_usd", "单位成果成本", 2.31, "usd", 12, { note: "只含记录到的模型费用，含子任务，也摊进了 2 个失败或取消的任务；沙箱、CI 的计算费用没有数据来源，没有计入；占人工成本的比例另列" }),
 	item("cost_vs_human", "单位成果成本占等价人工成本", null, "ratio", 0, { target: "≤ 10%", note: "没有配置人工时薪" }),
 	item("first_week_usable", "首周可用率", 1, "ratio", 2, { target: "≥ 80%", note: "接入（项目里出现第一个任务）后 7 天内交付第一个已验收需求的团队占比；未满 7 天的不计入" }),
 ];
@@ -79,11 +80,11 @@ export function enterpriseRoutes(route, { projects, summary, isGovernor, Fail, m
 	const reviews = new Map();
 
 	route("GET", "/metrics", real(() => {
-		const row = (project, size, value, denominator, base, multiple) => ({ project, size, value, numerator: 1, denominator, baseline: base === null ? null : { version: 1, value: base, samples: size === null ? 240 : 80, sufficient: true }, multiple });
+		const row = (project, size, value, denominator, base, multiple, pending) => ({ project, size, value, numerator: 1, denominator, baseline: base === null ? null : { version: 1, value: base, samples: size === null ? 240 : 80, tenantSamples: 240, sufficient: true }, multiple, ...(pending ? { pending } : {}) });
 		return {
 			generatedAt: Date.now(), items: metricItems(),
 			groups: {
-				voah: [row("account", null, 9.4, 5.2, 0.07, 9.4 / 0.07), row("account", "M", 6.2, 3, 0.1, 62), row("pay", null, 3, 1, null, null)],
+				voah: [row("account", null, 9.4, 5.2, 0.07, 9.4 / 0.07), row("account", "M", 6.2, 3, 0.1, 62), row("pay", null, 3, 1, null, null, "线上时间不含会议")],
 				cycle_ms: [row("account", null, 30 * 3_600_000, 9, 260 * 3_600_000, 260 / 30), row("account", "M", 26 * 3_600_000, 6, 250 * 3_600_000, 250 / 26), row("pay", null, 40 * 3_600_000, 3, null, null)],
 				escaped_rate: [row("account", null, 0.04, 9, 0.11, null), row("account", "M", 0, 6, 0.1, null), row("pay", null, 0, 3, null, null)],
 			},
@@ -109,6 +110,9 @@ export function enterpriseRoutes(route, { projects, summary, isGovernor, Fail, m
 	})));
 	route("POST", "/baselines", admin(({ body, actor }) => ({ baseline: ent.baselines.import(as(actor), body.project, parseBaseline(body.format, body.content), body.note) })));
 	route("POST", "/baselines/:project/:version/lock", admin(({ params: [project, version], actor }) => ({ baseline: ent.baselines.lock(as(actor), project, Number(version)) })));
+	route("GET", "/outside-time", real(({ query, actor }) => ({ items: ent.outside.list(TENANT, query.get("project")).map((o) => ({ ...o, voidable: o.voidedAt === undefined && o.by === actor })) })));
+	route("POST", "/outside-time", real(({ body, actor }) => ({ item: ent.outside.record(as(actor), body) })));
+	route("POST", "/outside-time/:id/void", real(({ params: [id], body, actor }) => ({ item: ent.outside.void(as(actor), id, body.reason) })));
 	route("GET", "/size-reviews", admin(() => ({ items: [{ task: { ...summary("t-login"), size: "M" }, month: monthOf(Date.now()), ...(reviews.has("t-login") ? { review: reviews.get("t-login") } : {}) }] })));
 	route("POST", "/size-reviews/:taskId", admin(({ params: [id], body, actor }) => {
 		if (id !== "t-login") throw missing();

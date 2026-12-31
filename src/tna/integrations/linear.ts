@@ -1,8 +1,8 @@
 /** Linear GraphQL：需求同步用到的查询与变更。 */
-import type { IssueSnapshot } from "./events.ts";
+import { createdFrom, type IssueSnapshot } from "./events.ts";
 import { Remote, RemoteError } from "./http.ts";
 
-const FIELDS = "id identifier title description url updatedAt state { type } labels(first: 50) { nodes { name } }";
+const FIELDS = "id identifier title description url createdAt updatedAt state { type } labels(first: 50) { nodes { name } }";
 const MAX_PAGES = 10;
 const text = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
 
@@ -11,7 +11,7 @@ export function readLinearIssue(raw: any, label: string, removed = false): Issue
 	const url = text(raw.url, 500);
 	return {
 		key: text(raw.id, 64), ref: text(raw.id, 64), label: text(raw.identifier, 64), ...(url ? { url } : {}), title: text(raw.title, 400), body: text(raw.description, 12_000),
-		closed: removed || raw.state?.type === "completed" || raw.state?.type === "canceled", tagged: names.some((n) => n === label), updatedAt: Date.parse(raw.updatedAt) || 0,
+		closed: removed || raw.state?.type === "completed" || raw.state?.type === "canceled", tagged: names.some((n) => n === label), updatedAt: Date.parse(raw.updatedAt) || 0, ...createdFrom(raw.createdAt),
 	};
 }
 

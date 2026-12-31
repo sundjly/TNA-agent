@@ -11,6 +11,7 @@ import type { Actor, MemoryEntry, Task, TaskEvent } from "../types.ts";
 import type { AccessTokens } from "./tokens.ts";
 import { type AdminAudit, type AuditEntry, auditHash } from "./audit.ts";
 import type { BaselineStore } from "./baseline.ts";
+import type { OutsideTimes } from "./outside-time.ts";
 import type { SizeReviews } from "./sizing.ts";
 import type { Outbound } from "./outbound.ts";
 
@@ -22,7 +23,7 @@ const personal = (namespace: string): boolean => namespace.startsWith("user:");
 
 interface EventRow { task_id: string; seq: number; gseq: number; at: number; actor: string; body: string; prev_hash: string; hash: string }
 
-export interface ExportDeps { db: TnaDb; audit: AdminAudit; baselines: BaselineStore; sizes: SizeReviews; tokens: AccessTokens; outbound: Outbound; tenants: readonly TenantConfig[] }
+export interface ExportDeps { db: TnaDb; audit: AdminAudit; baselines: BaselineStore; sizes: SizeReviews; outside: OutsideTimes; tokens: AccessTokens; outbound: Outbound; tenants: readonly TenantConfig[] }
 
 /** 产出的每一项都是一整行（含换行）。中途有新写入也没关系：事件与审计都截到开头那一刻 */
 export function* exportTenant(deps: ExportDeps, tenantId: string, opts: { blobs?: boolean; by: Actor }): Generator<string> {
@@ -78,6 +79,7 @@ export function* exportTenant(deps: ExportDeps, tenantId: string, opts: { blobs?
 		for (const b of deps.baselines.list(tenantId, project)) yield line("baseline", { ...b, records: deps.baselines.records(tenantId, project, b.version) });
 	}
 	for (const r of deps.sizes.all(tenantId)) yield line("size_review", r);
+	for (const r of deps.outside.all(tenantId)) yield line("outside_time", r);
 	for (const t of deps.tokens.list(tenantId)) yield line("access_token", t);
 	for (const s of deps.outbound.list(tenantId)) yield line("webhook", { ...s, url: new URL(s.url).origin });
 	for (let from = 0; from < auditHead;) {

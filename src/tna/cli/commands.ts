@@ -69,6 +69,7 @@ const GROUPS: Row[] = [
 	["release check <id> <repo>", "POST /tasks/:id/release/check", "发布前检查", "Run the pre-release checks"],
 	["release confirm <id> <repo>", "POST /tasks/:id/release/confirm", "确认发布", "Confirm a release"],
 	["release abandon <id> <repo> <reason...>", "POST /tasks/:id/release/abandon", "放弃发布", "Give up on a release"],
+	["release record <id> <note...>", "POST /tasks/:id/release/record", "没接发布的，登记这个需求已经上线：--at 给上线时间，不写就是现在", "Not wired up to releases? Record that this requirement went live; --at sets when, default now"],
 	["release resolve <id> <repo> <note...>", "POST /tasks/:id/release/resolve", "人工核实后登记结果：--released 或 --no-released", "Record what actually happened: --released or --no-released"],
 	["preview status <id>", "GET /tasks/:id/preview", "活预览的状态与地址", "Live preview status and address"],
 	["preview start <id>", "POST /tasks/:id/preview", "把送审的那一版跑起来", "Run the version under review"],
@@ -138,6 +139,9 @@ const GROUPS: Row[] = [
 	["baseline add <project>", "POST /baselines", "导入基线：--content-file 指向文件", "Import a baseline; point --content-file at the file"],
 	["baseline lock <project> <version>", "POST /baselines/:project/:version/lock", "锁定基线", "Lock a baseline"],
 	["size list", "GET /size-reviews", "待复核的需求规模", "Requirement sizes to double-check"],
+	["outside-time list", "GET /outside-time", "登记过的系统外时间：--project 指定项目", "Time spent outside TNA that people recorded; pick a project with --project"],
+	["outside-time add <project> <role> <hours>", "POST /outside-time", "登记会议、沟通、盯守花的小时：--source calendar 或 self，--task-id 指定需求，或 --from 给两周的第一天", "Record hours spent in meetings, chat and watching: --source calendar or self, with --task-id for a requirement or --from for the first day of a two-week stretch"],
+	["outside-time void <id> <reason...>", "POST /outside-time/:id/void", "作废填错的一条", "Void a mistaken record"],
 	["size set <taskId> <size>", "POST /size-reviews/:taskId", "复核规模", "Double-check a size"],
 	["billing", "GET /billing", "账单；--format csv 导出", "Billing; --format csv to export"],
 

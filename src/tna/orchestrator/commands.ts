@@ -205,4 +205,6 @@ export interface TnaCommands {
 	/** 已验收任务上卡住的交付：立即再试（缺省全部仓库），从不强推 */
 	retryDelivery(ctx: Ctx, taskId: string, repo?: string): Promise<Task>;
 	abandonDelivery(ctx: Ctx, taskId: string, repo: string, reason: string): Task;
+	/** 没接发布的团队由人登记上线。at 缺省是现在 */
+	recordRelease(ctx: Ctx, taskId: string, input: { note: string; at?: number }): Task;
 }

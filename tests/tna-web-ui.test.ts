@@ -789,6 +789,26 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("没接发布的：任务页写明还没见到上线；登记要写怎么知道的，登记之后就是已上线", async () => {
+		const s = await open({ hash: "#/task/t-auto" });
+		const { page, fx } = s;
+		const facts = page.locator(".facts-col");
+		await facts.getByText("还没见到上线").waitFor();
+		await facts.locator("summary", { hasText: "登记上线" }).click();
+		await facts.getByRole("button", { name: "登记" }).click();
+		await page.getByText("请填写：怎么知道上线了").waitFor();
+		assert.equal(fx.db.tasks.get("t-auto").releasedAt, undefined);
+		await facts.getByLabel("怎么知道上线了").fill("发布单 42 已完成");
+		await facts.getByLabel("上线时间").fill("2026-01-02T10:30");
+		await facts.getByRole("button", { name: "登记" }).click();
+		await facts.getByText("已上线").waitFor();
+		assert.equal(fx.db.tasks.get("t-auto").releasedAt, await page.evaluate(() => new Date("2026-01-02T10:30").getTime()));
+		assert.match(await page.locator("#view").innerText(), /登记 account 已上线：发布单 42 已完成/);
+		assert.equal(await facts.locator("summary", { hasText: "登记上线" }).count(), 0);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("集成页：连接状态、错误与没同步成的任务；负责人能立即重试", async () => {
 		const s = await open({ hash: "#/integrations" });
 		const { page, fx } = s;

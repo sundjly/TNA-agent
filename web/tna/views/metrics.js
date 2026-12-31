@@ -1,8 +1,8 @@
 /** 度量：先看每个团队比自己的基线好了多少，再看每周走势，最后是全部指标和口径。 */
 import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
-import { formatMetric, formatSample, formatWhen, goalState, niceMax } from "../model.js";
-import { button, empty, fold, section, select, tag } from "../ui.js";
+import { formatMetric, formatSample, formatTime, formatWhen, goalState, niceMax } from "../model.js";
+import { button, empty, field, fold, input, section, select, tag } from "../ui.js";
 
 const WEEKS = labels({ 4: "4 周", 12: "12 周", 26: "26 周" });
 const WEEKS_KEY = "metrics:weeks";
@@ -11,9 +11,9 @@ const SIZE_NAMES = labels({ S: "小（S）", M: "中（M）", L: "大（L）" })
 
 /** 没列进来的归到「其他」：服务端先加了新指标，这里也不会漏显示 */
 const GROUPS = [
-	[() => tr`价值与速度`, ["voah", "observing_share", "cycle_ms", "cost_per_outcome_usd", "cost_vs_human", "active_tasks", "size_mismatch_rate"]],
+	[() => tr`价值与速度`, ["voah", "accepted_unreleased", "observing_share", "cycle_ms", "cost_per_outcome_usd", "cost_vs_human", "active_tasks", "size_mismatch_rate"]],
 	[() => tr`质量与验证`, ["r3_missed", "escaped_defect_rate", "first_pass_rate", "verifier_detection_rate", "verifier_false_alarm_rate", "human_detection_rate"]],
-	[() => tr`人的注意力`, ["interrupts_per_day", "interrupts_per_task", "attention_coverage", "contract_confirm_ms", "review_ms_R0", "review_ms_R1", "review_ms_R2", "review_ms_R3", "auto_accept_share", "unattended_rate"]],
+	[() => tr`人的注意力`, ["interrupts_per_day", "interrupts_per_task", "attention_coverage", "contract_confirm_ms", "review_ms_R0", "review_ms_R1", "review_ms_R2", "review_ms_R3", "auto_accept_share", "r0_untouched_subtasks", "unattended_rate"]],
 	[() => tr`归属、上下文与记忆`, ["attribution_accuracy", "context_rework_per_task", "context_rework_share", "memory_cite_rate", "repeated_explanations", "recurrence_rate"]],
 	[() => tr`采用`, ["first_week_usable", "retention_12w"]],
 ];
@@ -51,11 +51,12 @@ function trendCard(ctx, series, now) {
 		]);
 }
 
-/** 没有锁定的基线，或基线里没有这一档：写「未校准」，不拿别的数字顶替 */
+/** 前提不齐，或基线里没有这一档：写「未校准」和缺什么，不拿别的数字顶替 */
 function versus(row, unit) {
 	const as = (value) => formatMetric({ unit, value });
 	const then = row.baseline?.value ?? null;
-	return h("td", null, h("strong", { className: row.multiple === null ? "nodata" : "multiple" }, times(row.multiple) ?? (then === null ? tr`未校准` : tr`暂无数据`)),
+	return h("td", null, h("strong", { className: row.multiple === null ? "nodata" : "multiple" }, times(row.multiple) ?? (row.pending || then === null ? tr`未校准` : tr`暂无数据`)),
+		row.pending && h("span", { className: "hint block-hint" }, ts(row.pending)),
 		h("span", { className: "hint block-hint" }, tr`现在 ${as(row.value)}`, then === null ? null : tr` · 基线 ${as(then)}`));
 }
 
@@ -67,19 +68,63 @@ function baselineTable(ctx, groups) {
 		rows.length === 0 ? empty(tr`还没有已验收的需求。`) : projects.map((project) => {
 			const own = rows.filter((r) => r.voah.project === project);
 			const base = own.find((r) => r.voah.baseline)?.voah.baseline;
-			const total = own.find((r) => r.voah.size === null)?.voah.baseline?.samples;
 			return h("div", { className: "team", data: { id: project } },
 				h("h3", null, ctx.project(project)?.name ?? project, " ",
 					base ? tag(tr`基线第 ${base.version} 版`, "accent") : tag(tr`未校准`),
-					base && !base.sufficient && tag(tr`样本 ${total ?? 0}/200，未达标`)),
+					base && !base.sufficient && tag(tr`全部团队合计 ${base.tenantSamples}/200，未校准`)),
 				h("div", { className: "table-wrap" }, h("table", { className: "versus" },
 					h("thead", null, h("tr", null, [tr`规模`, tr`每小时注意力交付`, tr`交付周期`, tr`逃逸缺陷率`].map((t) => h("th", { scope: "col" }, t)))),
 					h("tbody", null, own.map(({ voah, cycle, escaped }) => h("tr", null,
-						h("th", { scope: "row" }, voah.size === null ? tr`全部` : SIZE_NAMES[voah.size], h("span", { className: "hint block-hint" }, tr`${cycle.denominator} 个需求`)),
+						h("th", { scope: "row" }, voah.size === null ? tr`全部` : SIZE_NAMES[voah.size], h("span", { className: "hint block-hint" }, tr`${cycle.denominator} 个已上线的需求`)),
 						versus(voah, "points_per_hour"), versus(cycle, "ms"),
 						h("td", null, h("strong", { className: escaped.value === null ? "nodata" : "" }, formatMetric({ unit: "ratio", value: escaped.value })),
 							h("span", { className: "hint block-hint" }, escaped.baseline?.value === undefined || escaped.baseline.value === null ? tr`未校准` : tr`基线 ${formatMetric({ unit: "ratio", value: escaped.baseline.value })}`))))))));
 		}));
+}
+
+const SOURCES = labels({ calendar: "日历", self: "自己估的" });
+
+/** 会议、线下沟通、盯守：界面记不到，由人登记，计入分母 */
+function outsideSection(ctx, project, items) {
+	const name = tr`系统外时间`;
+	const about = h("p", { className: "hint" }, tr`会议、线下沟通和盯守花的时间，界面记不到。登记之后计入注意力；一条都没有的团队不给倍数。`);
+	if (!project) return section(name, about, h("p", { className: "hint" }, tr`先在上面选一个项目。`));
+	const key = `outside:${project}`;
+	const busyKey = `${key}:busy`;
+	const get = (part) => ctx.draft(`${key}:${part}`, "").trim();
+	const byTask = ctx.draft(`${key}:kind`, "period") === "task";
+	const send = () => {
+		const [role, hours, what] = [get("role"), get("hours"), get(byTask ? "task" : "from")];
+		if (!role || hours === "" || !what) return ctx.say(tr`角色、小时数和${byTask ? tr`任务编号` : tr`第一天`}都要填。`, "bad");
+		return ctx.act(busyKey, async () => {
+			await ctx.api.write("/outside-time", { project, role, hours: Number(hours), source: ctx.draft(`${key}:source`, "calendar"), ...(byTask ? { taskId: what } : { from: what }) });
+			for (const part of ["hours", "task", "from"]) ctx.clearDraft(`${key}:${part}`);
+			ctx.say(tr`已登记`);
+			await ctx.reload();
+		});
+	};
+	const cancel = (o) => {
+		const reason = get(`why:${o.id}`);
+		if (!reason) return ctx.say(tr`请填写：${tr`原因`}`, "bad");
+		return ctx.act(busyKey, async () => {
+			await ctx.api.write(`/outside-time/${encodeURIComponent(o.id)}/void`, { reason });
+			await ctx.reload();
+		});
+	};
+	const day = (at) => new Date(at).toISOString().slice(0, 10);
+	return section(name, about,
+		fold(ctx, `${key}:form`, tr`登记一笔`, () => h("div", { className: "panel" },
+			field(tr`登记给`, select(ctx, `${key}:kind`, [["period", tr`一段两周的时间`], ["task", tr`一个需求`]], { initial: "period" })),
+			byTask ? field(tr`任务编号`, input(ctx, `${key}:task`)) : field(tr`第一天`, input(ctx, `${key}:from`, { type: "date" }), tr`从这天起的两周，过完才能登记`),
+			field(tr`角色`, input(ctx, `${key}:role`, { maxLength: 40, placeholder: tr`例如：产品、开发、测试` })),
+			field(tr`小时数`, input(ctx, `${key}:hours`, { type: "number", min: "0", step: "any", inputMode: "decimal" })),
+			field(tr`来源`, select(ctx, `${key}:source`, Object.entries(SOURCES), { initial: "calendar" })),
+			button(ctx, tr`登记`, send, { kind: "primary", busyKey, key: `${key}:send` }))),
+		items.length > 0 && h("ul", { className: "plain rows" }, items.map((o) => h("li", { data: { id: o.id } },
+			h("span", { className: "grow" }, tr`${o.role} ${o.hours} 小时`, " · ", SOURCES[o.source] ?? o.source,
+				h("span", { className: "hint block-hint" }, o.taskId ?? tr`${day(o.from)} 起两周`, " · ", tr`${o.by} 登记于 ${formatTime(o.at)}`)),
+			o.voidedAt ? tag(tr`${o.voidedBy} 作废了`) : o.voidable && fold(ctx, `${key}:void:${o.id}`, tr`作废`, () => h("div", { className: "panel" },
+				field(tr`原因`, input(ctx, `${key}:why:${o.id}`)), button(ctx, tr`确定`, () => cancel(o), { busyKey, key: `${key}:void:${o.id}:send` })))))));
 }
 
 function itemTable(title, items) {
@@ -97,10 +142,11 @@ export const metricsView = {
 		const weeks = Number(ctx.draft(WEEKS_KEY, "12"));
 		const project = ctx.draft(PROJECT_KEY, "");
 		const scope = project ? `project=${encodeURIComponent(project)}&` : "";
-		const [trend, metrics] = await Promise.all([ctx.api.get(`/metrics/trend?${scope}weeks=${weeks}`), ctx.api.get(`/metrics?${scope}from=${Date.now() - weeks * 7 * 86_400_000}`)]);
-		return { trend, metrics };
+		const [trend, metrics, outside] = await Promise.all([ctx.api.get(`/metrics/trend?${scope}weeks=${weeks}`), ctx.api.get(`/metrics?${scope}from=${Date.now() - weeks * 7 * 86_400_000}`),
+			project ? ctx.api.get(`/outside-time?project=${encodeURIComponent(project)}`) : { items: [] }]);
+		return { trend, metrics, outside: outside.items, project };
 	},
-	render(ctx, { trend, metrics }) {
+	render(ctx, { trend, metrics, outside, project }) {
 		const weeks = String(ctx.draft(WEEKS_KEY, "12"));
 		const byId = new Map(metrics.items.map((m) => [m.id, m]));
 		const listed = new Set(GROUPS.flatMap(([, ids]) => ids));
@@ -123,6 +169,7 @@ export const metricsView = {
 					},
 				}, name)))),
 			baselineTable(ctx, metrics.groups),
+			outsideSection(ctx, project, outside),
 			section(tr`每周走势`, h("div", { className: "trends" }, trend.series.map((s) => trendCard(ctx, s, metrics.generatedAt)))),
 			GROUPS.map(([title, ids]) => [title, ids.map((id) => byId.get(id)).filter(Boolean)]).filter(([, items]) => items.length > 0).map(([title, items]) => itemTable(title(), items)),
 			rest.length > 0 && itemTable(tr`其他`, rest),

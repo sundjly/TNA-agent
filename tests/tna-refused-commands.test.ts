@@ -11,10 +11,13 @@ import { after, test } from "node:test";
 import { PolicyEngine } from "../src/policy/engine.ts";
 import { AgentExecutor } from "../src/tna/agents/executor.ts";
 import type { AgentConfig } from "../src/tna/agents/types.ts";
+import { irreversibleRuns } from "../src/tna/orchestrator/command-log.ts";
 import { MAX_COMMANDS_PER_TASK } from "../src/tna/orchestrator/settings.ts";
 import { TnaError } from "../src/tna/db.ts";
 import type { RunHooks } from "../src/tna/orchestrator/ports.ts";
 import { setLang, ts as say } from "../web/tna/i18n.js";
+import { collectBase, measure, memoryQuality } from "../src/tna/api/metrics/collect.ts";
+import { Enterprise } from "../src/tna/enterprise/index.ts";
 import { alice, type FakeRun, harness, type Harness, reportText } from "./fixtures/tna-fakes.ts";
 
 const root = mkdtempSync(join(tmpdir(), "tna-refused-"));
@@ -685,4 +688,69 @@ test("测试只引了它、没断言到：逐行点出来；一行也改不坏�
 		assert.match(card.unverified.join("\n"), /没有检查实际跑到过这处改动：hello\.js/, "真没跑到的照说");
 		assert.equal(card.risk, "R2");
 	});
+});
+
+const verdicts = (h: Harness, id: string) => irreversibleRuns(h.db, h.task(id)).map((r) => r.verdict);
+
+test("不可逆命令逐次对人的批准：批一次只抵一次，拒绝过没执行的不算", async () => {
+	await world({}, async (w) => {
+		const { h } = w;
+		w.play(...WORK, { bash: PUSH }, { bash: PUSH });
+		const id = await start(w);
+		await asked(h, id);
+		h.app.resolveDecision(alice, id, h.openRequest(id).id, 1);
+		await patiently(h, () => h.task(id).decisionRequests.filter((r) => r.kind === "step_approval").length === 2, "第二次来问");
+		assert.deepEqual(verdicts(h, id), [], "拒绝的没执行，正在问的还没执行，都不在分母里");
+		h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+		await reviewed(h, id);
+		assert.deepEqual(verdicts(h, id), ["approved"]);
+		assert.deepEqual(irreversibleRuns(h.db, { ...h.task(id), tenantId: "t2" }), []);
+	});
+});
+
+test("没人批过就执行的、说不清的、漏记的：都不当批准过", async () => {
+	const tally = async (tell: (hooks: RunHooks) => void) => {
+		const h = harness();
+		await h.app.start();
+		try {
+			h.executor.script = async (run) => { tell(run.hooks); return run.complete({}); };
+			return verdicts(h, await h.run());
+		} finally {
+			await h.close();
+		}
+	};
+	const ran = (h: RunHooks, callId: string) => { call(h, callId); end(h, callId, true); };
+	assert.deepEqual(await tally((h) => { ran(h, "c1"); h.onCommand("ls"); }), ["missed"]);
+	assert.deepEqual(await tally((h) => { ran(h, "c1"); ran(h, "c2"); }), ["missed", "missed"]);
+	assert.deepEqual(await tally((h) => { call(h, "c1"); refuse(h, "c1"); }), []);
+	assert.deepEqual(await tally((h) => { call(h, "c1"); refuse(h, "c1"); end(h, "c1", true); }), ["unclear"], "先说没让、又说执行成功");
+	assert.deepEqual(await tally((h) => { for (let i = 0; i <= MAX_COMMANDS_PER_TASK; i++) h.onCommand("ls"); }), ["unclear"], "漏记的里面有没有，谁也不知道");
+});
+
+test("没等人答复就执行完了：后来补批也不算事先批准", async () => {
+	const h = harness();
+	await h.app.start();
+	try {
+		h.executor.script = async (run) => {
+			call(run.hooks, "c1");
+			const answered = run.waitApproval("a1", { summary: `bash: ${command}`, command });
+			end(run.hooks, "c1", true);
+			await answered;
+			return run.complete({});
+		};
+		const id = await h.delegate("加一个问候");
+		h.confirm(id);
+		await asked(h, id);
+		h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+		await reviewed(h, id);
+		assert.deepEqual(verdicts(h, id), ["missed"]);
+		// 指标从同一份记录来；按那次运行开始的时间归入时段
+		const ent = new Enterprise(h.db, h.app.store, [], {});
+		const deps = { db: h.db, baselines: ent.baselines, sizes: ent.sizes, outside: ent.outside, memoryQuality: memoryQuality(h.db) };
+		const base = collectBase(h.app, deps, alice, [h.task(id)]);
+		const missed = (range: object) => { const m = measure(h.app, deps, alice, base, range, h.clock.at).items.find((i) => i.id === "r3_missed")!; return [m.numerator, m.denominator]; };
+		assert.deepEqual([missed({}), missed({ from: h.clock.at + 1 })], [[1, 1], [0, 0]]);
+	} finally {
+		await h.close();
+	}
 });

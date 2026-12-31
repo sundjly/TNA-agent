@@ -44,7 +44,7 @@ export interface Seeded {
 	review: string; deciding: string; draft: string; accepted: string; running: string;
 	request: string; artifact: string; evidence: string; comment: string; step: string; message: string;
 	memory: string; proposed: string; notice: string; manifest: string; recall: string; recallTask: string; proposal: string; templateProposal: string; skill: string;
-	note: string; token: string; device: string; webhook: string; delivery: string; connection: string; run: string;
+	note: string; token: string; device: string; webhook: string; delivery: string; outside: string; connection: string; run: string;
 }
 export interface Reply { status: number; text: string; body: any }
 /** 谁在问：`olivia:t2`（登录的人），或一份令牌、设备凭证 */
@@ -236,6 +236,7 @@ export async function twoTenants(): Promise<World> {
 		await ok(me, "POST", "/push/subscriptions", { endpoint: `https://fcm.googleapis.com/fcm/send/${mark}`, keys: { p256dh: VapidKeys.publicKey, auth: Buffer.alloc(16, 1).toString("base64url") }, lang: "zh" });
 		await ok(me, "POST", "/me/preferences", { theme: "ocean", mode: "auto", glass: true });
 		await ok(me, "POST", "/me/focus", { dailyLimit: 7, digestAt: ["09:00"], timeZone: "UTC" });
+		const outside = (await ok(me, "POST", "/outside-time", { project: projectId, taskId: review.taskId, role: "pm", hours: 2, source: "calendar", note: `${mark} 评审会` })).item.id;
 		await ok(me, "POST", `/size-reviews/${done.taskId}`, { size: "L", note: `${mark} 复核` });
 		await ok(me, "POST", `/projects/${projectId}/import/requirements`, { file: `${mark}.csv`, format: "csv", text: `id,title\n${mark}-1,${mark} 历史需求` });
 		await ok(me, "POST", `/projects/${projectId}/step-filter`, { on: false });
@@ -266,7 +267,7 @@ export async function twoTenants(): Promise<World> {
 			project: projectId, repo, review: review.taskId, deciding: ask.taskId, draft: draft.taskId, accepted: done.taskId, running: sent.task.id,
 			request: app.store.get(ctx, ask.taskId).decisionRequests[0]!.id, artifact: task.artifacts[0]!.id, evidence: task.evidence[0]!.id, comment: commentId, step, message: draft.messageId,
 			memory, proposed, notice, manifest: manifestOf(review.taskId), recall, recallTask: again.taskId, proposal, templateProposal, skill,
-			note, token: token.id, device, webhook: subscription.id, delivery, connection: integrations.connections(ctx).find((c) => c.id.includes(repo))!.id, run,
+			note, token: token.id, device, webhook: subscription.id, delivery, outside, connection: integrations.connections(ctx).find((c) => c.id.includes(repo))!.id, run,
 		};
 	};
 

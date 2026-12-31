@@ -6,6 +6,7 @@
 import { sha256, TnaError } from "../db.ts";
 import type { Ctx, StepPass, StepReview, Task } from "../types.ts";
 import { mask } from "../trace/store.ts";
+import { shownStep } from "./command-log.ts";
 import { clip, type Core, isParent } from "./context.ts";
 import { parseJsonObject } from "./model-client.ts";
 import type { ModelClient, StepRequest, StepVerdict } from "./ports.ts";
@@ -87,7 +88,7 @@ export function stepFilter(core: Core, tenantId: string, taskId: string, runId: 
 	let broken = 0;
 	const passed = (step: StepRequest, by: string, why: string): StepVerdict => {
 		db.run("INSERT INTO tna_orch_steps (tenant_id, task_id, run_id, id, at, action, why, passed_by) VALUES (?,?,?,?,?,?,?,?)",
-			tenantId, taskId, runId, core.newId("step"), core.now(), clip(mask(step.command ?? `${step.tool}: ${step.path ?? ""}`), 2000), clip(why, 300), by);
+			tenantId, taskId, runId, core.newId("step"), core.now(), shownStep(step.command ?? `${step.tool}: ${step.path ?? ""}`), clip(why, 300), by);
 		return { allow: true, by };
 	};
 	return async (step) => {

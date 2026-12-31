@@ -7,6 +7,8 @@ export interface GitHubTarget {
 	apiUrl: string;
 	/** 缺省用仓库自己的默认分支 */
 	base?: string;
+	/** 配置里写明的「合并即上线」；没写就不把合并当上线，由人登记 */
+	mergeIsRelease?: boolean;
 }
 
 export interface ReleaseConfig {

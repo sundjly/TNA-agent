@@ -38,13 +38,13 @@ describe("GitHub 交付与发布", () => {
 		integrations = new Integrations(h.app, { config, tickMs: 5 });
 		return integrations;
 	};
-	const boot = async (over: { github?: boolean; release?: ReleaseConfig; app?: HarnessOptions } = {}) => {
+	const boot = async (over: { github?: boolean; mergeIsRelease?: boolean; release?: ReleaseConfig; app?: HarnessOptions } = {}) => {
 		h = harness({ deliverer: source, ...over.app });
 		config = {
 			publicUrl: "https://tna.test",
 			repos: ["site", "a", "b", "c"].map((repo) => ({
 				tenantId: "t1", project: repo === "site" ? "web" : "multi", repo, source: source.dir,
-				...(over.github === false ? {} : { github: { repo: "acme/web", token: TOKEN, apiUrl: gh.url } }), ...(over.release ? { release: over.release } : {}),
+				...(over.github === false ? {} : { github: { repo: "acme/web", token: TOKEN, apiUrl: gh.url, ...(over.mergeIsRelease ? { mergeIsRelease: true } : {}) } }), ...(over.release ? { release: over.release } : {}),
 			})),
 			requirements: [],
 		};
@@ -254,8 +254,8 @@ describe("GitHub 交付与发布", () => {
 		assert.equal(gh.pulls.length, 0);
 	});
 
-	test("PR 状态带 ETag 轮询；检查没过进收件箱；合并后记上线，只记一次", async () => {
-		await boot();
+	test("PR 状态带 ETag 轮询；检查没过进收件箱；写明合并即上线的，合并后记上线，只记一次", async () => {
+		await boot({ mergeIsRelease: true });
 		const id = await accepted();
 		gh.checks = { total_count: 2, check_runs: [{ name: "单测", status: "completed", conclusion: "failure" }, { name: "构建", status: "completed", conclusion: "success" }] };
 		await later(5 * MIN);
@@ -276,6 +276,44 @@ describe("GitHub 交付与发布", () => {
 		assert.equal(gh.seen.length, calls, "合并后不再轮询");
 		assert.equal(h.types(id).filter((x) => x === "release.recorded").length, 1);
 		assert.deepEqual(h.app.store.rebuild("t1").mismatched, [], "投影能从事件重放出来");
+	});
+
+	test("配置没写合并即上线：合并了也不算上线，由委派人或项目负责人登记", async () => {
+		await boot();
+		const early = await h.run("还没验收的");
+		assert.throws(() => h.app.recordRelease(alice, early, { note: "上线了" }), /只有已验收/);
+		const id = await accepted();
+		gh.merge(pull(id)!.number);
+		await later(5 * MIN);
+		assert.deepEqual([pull(id)!.state, h.task(id).releasedAt], ["merged", undefined]);
+
+		const acceptedAt = h.task(id).enteredAt.accepted!;
+		assert.throws(() => h.app.recordRelease(as("wendy"), id, { note: "x" }), /只有委派人或项目负责人/);
+		assert.throws(() => h.app.recordRelease({ tenantId: "t1", actor: { ...alice.actor, via: "bot" } }, id, { note: "x" }), /只有委派人或项目负责人/);
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "  " }), /说明为空/);
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x", at: h.clock.at + 60 * MIN }), /不能晚于现在/);
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x", at: acceptedAt - 1 }), /不能早于验收/);
+		const once = { ...alice, idempotencyKey: "live-1" };
+		h.app.recordRelease(once, id, { note: "发布单 42 已完成", at: acceptedAt + 1 });
+		h.app.recordRelease(once, id, { note: "发布单 42 已完成", at: acceptedAt + 1 });
+		assert.throws(() => h.app.recordRelease(once, id, { note: "换了说明" }), (e: any) => e.code === "idempotency_mismatch");
+		const recorded = h.events(id).filter((e) => e.body.type === "release.recorded");
+		assert.deepEqual(recorded.map((e) => [e.actor.id, e.body]), [["alice", { type: "release.recorded", repo: "site", at: acceptedAt + 1, ref: "manual", by: "alice", note: "发布单 42 已完成" }]]);
+		assert.equal(h.task(id).releasedAt, acceptedAt + 1);
+		// 往前改会让观察期提早结束
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x", at: acceptedAt }), /只能往后改/);
+		h.app.recordRelease(as("olivia"), id, { note: "回滚后重新上线" });
+		assert.equal(h.task(id).releasedAt, h.clock.at);
+		assert.deepEqual(h.app.store.rebuild("t1").mismatched, []);
+	});
+
+	test("有发布审批在走的，不许绕过它手工登记；放弃发布之后可以", async () => {
+		await boot({ github: false, release: release({ command: "true" }) });
+		const id = await accepted();
+		assert.throws(() => h.app.recordRelease(alice, id, { note: "x" }), /请在发布那里处理/);
+		integrations.abandonRelease(alice, id, "site", "走别的流程发");
+		h.app.recordRelease(alice, id, { note: "手工发的" });
+		assert.ok(h.task(id).releasedAt);
 	});
 
 	test("发布：检查通过后要两次确认才执行，命令拿到提交与密钥，输出里的密钥被抹掉", async () => {
@@ -397,7 +435,7 @@ describe("GitHub 交付与发布", () => {
 	});
 
 	test("需求拆到几个仓库：子任务各开各的 PR，都合并了需求才算上线", async () => {
-		await boot();
+		await boot({ mergeIsRelease: true });
 		const base = h.draft;
 		h.draft = async (r) => {
 			const d = await base(r);

@@ -3,12 +3,14 @@
  * 「算执行过」只进不退，缺省就算：只有从没放行、没见过执行迹象，而且执行端明确说没放行（或审批还没人答复进程就没了），才不算。
  * 调用编号是 agent 给的，信不过：对得上编号还要对得上命令文字。同编号同命令再问一遍（codex 的提权重试）是同一次调用，换了命令就不再认。
  */
+import type { TnaDb } from "../db.ts";
 import { analyzeCommand } from "../review/commands.ts";
 import type { RepoFiles } from "../review/scripts.ts";
 import { mask } from "../trace/store.ts";
 import { clip, type Core } from "./context.ts";
 import { type ApprovalRequest, type RunStep, sameText, type ToolDenial } from "./ports.ts";
 import { MAX_COMMANDS_PER_TASK } from "./settings.ts";
+import { IRREVERSIBLE_EFFECTS, type Task } from "../types.ts";
 
 /**
  * fate：空 = 算执行过；asking = 在等人批，还没放行；denied = 没放行。
@@ -34,11 +36,23 @@ ALTER TABLE tna_orch_approvals ADD COLUMN sent INTEGER NOT NULL DEFAULT 1;
 `,
 };
 
+/** 只给度量对账用，不影响风险。seen：见到了执行结果；early：还没人答复就见到了，后来批了也不算事先批准 */
+export const COMMAND_OUTCOME = {
+	id: "orch-command-outcome",
+	sql: `
+ALTER TABLE tna_orch_commands ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tna_orch_commands ADD COLUMN early INTEGER NOT NULL DEFAULT 0;
+`,
+};
+
 interface At { tenantId: string; taskId: string; runId: string }
 /** 谁没让：人、没人答复、策略规则、问到一半中断了；unknown = 说有人拒绝，这边却没有记录 */
 type Refusal = { by: string } | { unanswered: true } | { rule: string } | { interrupted: true } | { unknown: true };
 export interface Attempt { command: string; refusal: Refusal; unclear?: boolean }
 interface Row { seq: number; same: string; fate: string | null; touched: number; asks: number }
+
+/** 放行记录里的一步写成什么样；对账时照它找 */
+export const shownStep = (action: string): string => clip(mask(action), 2000);
 
 /** 记到上限就不再记，只数漏了几条；返回记下没有 */
 function insert(core: Core, { tenantId, taskId, runId }: At, command: string, callId: string | null, refusal?: Refusal): boolean {
@@ -69,6 +83,7 @@ export function followStep(core: Core, at: At, step: RunStep): void {
 	const command = tool === "bash" && raw ? sameText(raw) : undefined;
 	const row = callId ? db.get<Row>("SELECT seq, same, fate, touched, asks FROM tna_orch_commands WHERE tenant_id=? AND task_id=? AND run_id=? AND call_id=? ORDER BY seq LIMIT 1", tenantId, taskId, runId, callId) : undefined;
 	const ran = (seq: number) => db.run("UPDATE tna_orch_commands SET fate=NULL, refusal=NULL, touched=1 WHERE tenant_id=? AND seq=?", tenantId, seq);
+	const saw = (r: Row) => db.run("UPDATE tna_orch_commands SET seen=1, early=MAX(early,?) WHERE tenant_id=? AND seq=?", r.fate === "asking" || openAsk(core, at, r.same) ? 1 : 0, tenantId, r.seq);
 	const contradictory = () => { if (!core.state(tenantId, taskId).commandsContradicted) core.update(tenantId, taskId, (s) => { s.commandsContradicted = true; }); };
 	const settle = (seq: number) => db.run("UPDATE tna_orch_commands SET asks=MAX(asks-1,0) WHERE tenant_id=? AND seq=?", tenantId, seq);
 
@@ -78,6 +93,7 @@ export function followStep(core: Core, at: At, step: RunStep): void {
 			const rows = db.all<Row>("SELECT seq, same, fate, touched, asks FROM tna_orch_commands WHERE tenant_id=? AND task_id=? AND run_id=? AND (call_id<>'' AND call_id=? OR same=? AND (call_id='' OR ?=''))", tenantId, taskId, runId, callId, command ?? null, callId);
 			for (const r of rows) {
 				settle(r.seq);
+				saw(r);
 				ran(r.seq);
 				if (r.fate === "denied") contradictory();
 			}
@@ -85,7 +101,10 @@ export function followStep(core: Core, at: At, step: RunStep): void {
 		}
 		if (!row || (command !== undefined && row.same !== command) || step.ran === false) return;
 		settle(row.seq);
-		if (row.fate !== "denied") ran(row.seq);
+		if (row.fate !== "denied") {
+			saw(row);
+			ran(row.seq);
+		}
 		// 被拒之后报一条失败是常情，也可能是照做了没成
 		else if (!step.replayed) db.run("UPDATE tna_orch_commands SET unclear=1 WHERE tenant_id=? AND seq=?", tenantId, row.seq);
 		return;
@@ -130,6 +149,12 @@ export function followStep(core: Core, at: At, step: RunStep): void {
 		if (!step.denial.inferred && numbered(core, at, command, true)) contradictory();
 		if (!recorded(core, at, command)) insert(core, at, raw!, "");
 	}
+}
+
+/** 这条命令正等着人答复，放行还没送出去 */
+function openAsk(core: Core, { tenantId, taskId, runId }: At, same: string): boolean {
+	const asks = core.settings.db.all<{ id: string }>("SELECT request_id AS id FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND command=? AND sent=0", tenantId, taskId, runId, same);
+	return asks.length > 0 && core.store.get(core.sys(tenantId), taskId).decisionRequests.some((r) => r.status === "open" && asks.some((a) => a.id === r.id));
 }
 
 /** 这条命令记过有编号的（或没编号的） */
@@ -179,13 +204,20 @@ export function allowed(core: Core, { tenantId, taskId, runId }: At, approvalId:
 		AND same=(SELECT command FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?)`, tenantId, taskId, runId, tenantId, taskId, runId, approvalId);
 }
 
-/** ran：算执行过的，按先后；refused：想执行、没让，同一条命令后来执行过的不列 */
-export function commandsOf(core: Core, tenantId: string, taskId: string): { ran: string[]; refused: Attempt[] } {
+interface Logged { command: string; run: string | null; call: string | null; seen: number; early: number; fate: string | null; refusal: string | null; unclear: number }
+
+/** 一个任务记下的全部命令，按先后 */
+function logged(db: TnaDb, tenantId: string, taskId: string): Logged[] {
 	// CASE：放行过，却说不清放行的是哪一条，这次运行里的就都算执行过
-	const rows = core.settings.db.all<{ command: string; fate: string | null; refusal: string | null; unclear: number }>(`SELECT command, refusal, unclear,
+	return db.all<Logged>(`SELECT command, run_id AS run, call_id AS call, seen, early, refusal, unclear,
 		CASE WHEN EXISTS (SELECT 1 FROM tna_orch_approvals a WHERE a.tenant_id=c.tenant_id AND a.task_id=c.task_id AND a.run_id=c.run_id AND a.sent=1 AND (a.command IS NULL OR a.command<>'' AND NOT EXISTS (
 			SELECT 1 FROM tna_orch_commands r WHERE r.tenant_id=a.tenant_id AND r.task_id=a.task_id AND r.run_id=a.run_id AND r.same=a.command))) THEN NULL ELSE fate END AS fate
 		FROM tna_orch_commands c WHERE tenant_id=? AND task_id=? ORDER BY seq`, tenantId, taskId);
+}
+
+/** ran：算执行过的，按先后；refused：想执行、没让，同一条命令后来执行过的不列 */
+export function commandsOf(core: Core, tenantId: string, taskId: string): { ran: string[]; refused: Attempt[] } {
+	const rows = logged(core.settings.db, tenantId, taskId);
 	const ran = rows.filter((r) => r.fate === null).map((r) => r.command);
 	const done = new Set(ran.map(sameText));
 	const muddled = new Set(rows.flatMap((r) => (r.unclear ? [sameText(r.command)] : [])));
@@ -214,4 +246,59 @@ export function refusedNotes(refused: Attempt[], scripts?: RepoFiles): { notes: 
 	}
 	const notes = [...serious, ...plain];
 	return { notes: notes.length > SHOWN ? [...notes.slice(0, SHOWN), `还有 ${notes.length - SHOWN} 条想执行、没让执行的命令`] : notes, irreversible: serious.length > 0 };
+}
+
+export interface IrreversibleRun {
+	/** 哪次运行；升级前记下的没有 */
+	run?: string;
+	/** missed = 没有具名的人事先批准；unclear = 说不清批准过没有 */
+	verdict: "approved" | "missed" | "unclear";
+}
+
+/**
+ * 算执行过的不可逆命令，逐次对人的批准（技术方案 §8.1）。只认这边记下的、具名的人的答复：
+ * 批一次只放行一次；选过「这个任务里不再问」的，按放行那一步的记录对。
+ */
+export function irreversibleRuns(db: TnaDb, task: Pick<Task, "tenantId" | "id" | "decisionRequests">): IrreversibleRun[] {
+	const { tenantId, id: taskId } = task;
+	const serious = logged(db, tenantId, taskId).filter((r) => r.fate === null && analyzeCommand(r.command).some((h) => h.effect !== undefined && IRREVERSIBLE_EFFECTS.has(h.effect)))
+		// 放行时同一条命令的几次一起改记成执行过：见到结果的先对，被拒的那几次才不会占掉批准
+		.sort((a, b) => b.seen - a.seen);
+	const row = db.get<{ data: string }>("SELECT data FROM tna_orch_state WHERE tenant_id=? AND task_id=?", tenantId, taskId);
+	const { commandsDropped, commandsContradicted } = row ? JSON.parse(row.data) as { commandsDropped?: number | true; commandsContradicted?: true } : {};
+	// 没记下的那些里有没有不可逆的，谁也不知道：算一次
+	const lost: IrreversibleRun[] = commandsDropped ? [{ verdict: "unclear" }] : [];
+	if (serious.length === 0) return lost;
+	const key = (run: string | null, command: string) => `${run ?? ""}\0${command}`;
+	const credits = new Map<string, number>();
+	const add = (to: Map<string, number>, k: string) => void to.set(k, (to.get(k) ?? 0) + 1);
+	const take = (from: Map<string, number>, k: string): boolean => {
+		const left = from.get(k) ?? 0;
+		if (left > 0) from.set(k, left - 1);
+		return left > 0;
+	};
+	/** 有人放行过、却对不上是谁或是哪条的：这次运行里的都说不清 */
+	const vague = new Set<string>();
+	/** 还等着人答复的：有的执行端不说等着的时候跑没跑，没见到结果就先不算 */
+	const waiting = new Set<string>();
+	/** 人拒绝了，或没人答复：没放行过的次数 */
+	const refused = new Map<string, number>();
+	for (const a of db.all<{ run: string; request: string; command: string | null; settled: number; sent: number }>("SELECT run_id AS run, request_id AS request, command, settled, sent FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? ORDER BY rowid", tenantId, taskId)) {
+		const request = task.decisionRequests.find((r) => r.id === a.request);
+		const answer = request?.status === "resolved" && request.resolution?.by.kind === "human" ? request.resolution : undefined;
+		const yes = answer !== undefined && answer.option !== 1;
+		if (request?.status === "open" && a.command) waiting.add(key(a.run, a.command));
+		if (request && request.status !== "open" && !yes && !a.sent && !a.settled && a.command) add(refused, key(a.run, a.command));
+		if (yes && a.command) add(credits, key(a.run, a.command));
+		else if ((yes && a.command === null) || (!answer && a.settled)) vague.add(a.run);
+	}
+	for (const s of db.all<{ run: string; action: string }>("SELECT run_id AS run, action FROM tna_orch_steps WHERE tenant_id=? AND task_id=? AND passed_by LIKE 'grant:%'", tenantId, taskId)) add(credits, key(s.run, s.action));
+	return [...serious.flatMap(({ command, run, call, seen, early }): IrreversibleRun[] => {
+		const at = run === null ? {} : { run };
+		if (early) return [{ ...at, verdict: "missed" }];
+		const same = key(run, sameText(command));
+		if (take(credits, same) || take(credits, key(run, shownStep(command)))) return [{ ...at, verdict: commandsContradicted ? "unclear" : "approved" }];
+		if (!seen && (waiting.has(same) || take(refused, same))) return [];
+		return [{ ...at, verdict: run === null || call === "" || commandsContradicted || vague.has(run) ? "unclear" : "missed" }];
+	}), ...lost];
 }

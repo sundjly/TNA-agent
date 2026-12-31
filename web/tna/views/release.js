@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
 import { formatTime, toneOf } from "../model.js";
-import { button, checkbox, field, input, section, tag } from "../ui.js";
+import { button, checkbox, field, fold, input, section, tag } from "../ui.js";
 
 export const PROVIDERS = { github: "GitHub", linear: "Linear", alertmanager: "Alertmanager", sentry: "Sentry", generic: "Webhook" };
 const ORIGIN = labels({ issue: "需求", ci: "CI 失败", alert: "告警" });
@@ -37,12 +37,41 @@ function pullLine(task, pull) {
 		delivered && delivered.commit !== pull.head && h("div", { className: "error-text" }, tr`审阅之后分支上又有新提交，那部分没有经过 TNA 审阅。`));
 }
 
+/** 没接发布的，由委派人或项目负责人说一声上线了；观察期和交付周期从这里起算 */
+function recordForm(ctx, task) {
+	const mine = task.ownership.delegator === ctx.me.actor || Boolean(ctx.project(task.project)?.isOwner);
+	const running = (task.releases ?? []).some((r) => r.status !== "abandoned");
+	if (task.state !== "accepted" || task.relations.parent || task.releasedAt || running) return null;
+	const hint = h("p", { className: "hint" }, !mine ? tr`还没见到上线。委派人或项目负责人可以登记。` : task.kind === "requirement" ? tr`还没见到上线。不登记就不计入 VOAH。` : tr`还没见到上线。`);
+	if (!mine) return hint;
+	const key = `live:${task.id}`;
+	const busyKey = `release:${task.id}:record`;
+	const send = () => {
+		const note = ctx.draft(`${key}:note`, "").trim();
+		if (!note) return ctx.say(tr`请填写：${tr`怎么知道上线了`}`, "bad");
+		const at = ctx.draft(`${key}:at`, "");
+		return ctx.act(busyKey, async () => {
+			await ctx.api.write(`/tasks/${encodeURIComponent(task.id)}/release/record`, { note, ...(at ? { at: new Date(at).toISOString() } : {}) });
+			ctx.clearDraft(`${key}:note`);
+			ctx.clearDraft(`${key}:at`);
+			ctx.say(tr`已登记上线。`);
+			await ctx.reload();
+		});
+	};
+	return [hint, fold(ctx, key, tr`登记上线`, () => h("div", { className: "panel" },
+		field(tr`怎么知道上线了`, input(ctx, `${key}:note`, { placeholder: tr`例如：周三的发布单已完成` })),
+		field(tr`上线时间`, input(ctx, `${key}:at`, { type: "datetime-local" }), tr`空着就是现在`),
+		button(ctx, tr`登记`, send, { kind: "primary", busyKey, key: `${key}:send` })))];
+}
+
 /** 需求页连同子任务的一起列 */
-export function pullsSection(task, children = []) {
+export function pullsSection(ctx, task, children = []) {
 	const rows = [task, ...children].flatMap((t) => (t.pullRequests ?? []).map((p) => pullLine(t, p)));
-	return (rows.length > 0 || task.releasedAt) && section(tr`交付`,
+	const record = recordForm(ctx, task);
+	return (rows.length > 0 || task.releasedAt || record) && section(tr`交付`,
 		rows.length > 0 && h("ul", { className: "plain" }, rows),
-		task.releasedAt && h("p", null, tag(tr`已上线`, "ok"), " ", h("span", { className: "hint" }, formatTime(task.releasedAt))));
+		task.releasedAt && h("p", null, tag(tr`已上线`, "ok"), " ", h("span", { className: "hint" }, formatTime(task.releasedAt))),
+		record);
 }
 
 function confirmStep(ctx, task, r, post) {

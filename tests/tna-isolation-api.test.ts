@@ -37,7 +37,7 @@ const PARAMS: Readonly<Record<string, keyof Ids | readonly [exact: string]>> = {
 	"artifacts/:artifactId": "artifact", "evidence/:evidenceId": "evidence", "comments/:commentId": "comment", "steps/:stepId": "step", "messages/:id": "message",
 	"memories/:id": "memory", "notices/:id": "notice", "recalls/:id": "recall", "manifests/:id": "manifest", "open/:cite": ["M1"], "why/:memoryId": "memory",
 	"projects/:id": "project", "templates/:taskType": ["bug-fix"], "template-proposals/:id": "templateProposal", "skills/:id": "skill", "proposals/:id": "proposal",
-	"spot-checks/:taskId": "accepted", "size-reviews/:taskId": "accepted", "sessions/:id": "note", "tokens/:id": "token", "devices/:id": "device", "webhooks/:id": "webhook", "deliveries/:id": "delivery",
+	"spot-checks/:taskId": "accepted", "size-reviews/:taskId": "accepted", "sessions/:id": "note", "tokens/:id": "token", "devices/:id": "device", "outside-time/:id": "outside", "webhooks/:id": "webhook", "deliveries/:id": "delivery",
 	"baselines/:project": "project", ":project/:version": ["1"], "integrations/:id": "connection", "runs/:runId": "run",
 };
 /** 同一个参数在个别路由上要指别的东西，对照才有意义 */
@@ -45,7 +45,7 @@ const PATHS: Readonly<Record<string, Partial<Record<string, keyof Ids>>>> = {
 	"GET /tasks/:id/decisions/:requestId/options/:option": { ":id": "deciding" }, "POST /tasks/:id/decisions/:requestId/options/:option/open": { ":id": "deciding" },
 	"POST /tasks/:id/confirm": { ":id": "draft" }, "POST /tasks/:id/redraft": { ":id": "draft" }, "POST /tasks/:id/template": { ":id": "accepted" },
 	"POST /memories/:id/confirm": { ":id": "proposed" }, "POST /memories/:id/reject": { ":id": "proposed" },
-	"POST /tasks/:id/delivery/retry": { ":id": "accepted" }, "POST /tasks/:id/delivery/abandon": { ":id": "accepted" },
+	"POST /tasks/:id/delivery/retry": { ":id": "accepted" }, "POST /tasks/:id/delivery/abandon": { ":id": "accepted" }, "POST /tasks/:id/release/record": { ":id": "accepted" },
 };
 /** 请求体和查询串里，这些字段名装的是编号 */
 const FIELDS: Readonly<Record<string, keyof Ids>> = {
@@ -67,6 +67,7 @@ const BODIES: Readonly<Record<string, (ids: Ids) => unknown>> = {
 	"POST /tasks/:id/merge": (i) => ({ into: i.draft }),
 	"POST /baselines": (i) => ({ project: i.project, format: "csv", content: "id,proposed_at,released_at,size,escaped_defects,hours_dev,hours_pm\nZ,2025-01-01,2025-01-11,S,0,10,2" }),
 	"POST /projects/:id/import/requirements": () => ({ file: "a.csv", format: "csv", text: "id,title\n1,x" }),
+	"POST /outside-time": (i) => ({ project: i.project, taskId: i.review, role: "qa", hours: 1, source: "self" }),
 	"POST /admin/webhooks": (i) => ({ url: "https://hooks.example.com/mine", events: ["task.created"], projects: [i.project] }),
 	"POST /devices/push": () => ({ token: "ExponentPushToken[abcdefghij]", lang: "zh" }),
 	"POST /runners/runs/:runId/events": () => ({ seq: 0, events: [{ kind: "progress", text: "x" }] }),
