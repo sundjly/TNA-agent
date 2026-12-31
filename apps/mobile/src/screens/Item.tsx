@@ -90,7 +90,7 @@ export function ItemScreen({ route, navigation }: NativeStackScreenProps<Screens
 									<Button testID="decide" kind="primary" busy={busy} disabled={picked === undefined} title={picked === undefined ? tr`先选一项` : tr`就这么定：${ts(decision.options[picked]!.label)}`}
 										onPress={() => void act(async () => { await connection.decide(item, picked!, note); return tr`已决定：${ts(decision.options[picked!]!.label)}`; })} />
 									{decision.replied ? <Notice tone="muted">{repliedHint(decision, snapshot.me?.actor ?? "")}</Notice> : null}
-									{canFollow(decision) && <Button testID="follow" busy={busy} title={tr`按留言重新来`} onPress={() => void act(async () => { await connection.follow(item); return tr`它会按留言重新来。`; })} />}
+									{canFollow(decision) && <Button testID="follow" busy={busy} title={tr`按留言重新来`} onPress={() => void act(async () => { await connection.followNote(item); return tr`它会按留言重新来。`; })} />}
 									<T size="meta" tone="muted">{decisionTiming(decision, Date.now())}</T>
 								</>
 							)}

@@ -171,6 +171,26 @@ test("没网时交办先排队，重启也不丢；连上后只发一次；被�
 	assert.equal((await up.follow((await up.api.write("/messages", { text: "补一句", taskId: routed!.options![0]!.taskId }) as { messageId: string }).messageId, "undo")).action, "undone");
 });
 
+test("按留言重来打到那条提问上；撤销、改归属打到那条消息上，互不相干", async () => {
+	const { server, credential } = await pair({ urls: [h.base], code: await code() }, PHONE, fetch);
+	const sent: [string, unknown][] = [];
+	const c = connect({ ...server, urls: [h.base] }, credential, {
+		fetch: async (url, init) => {
+			if (init?.method !== "POST") return fetch(url, init);
+			sent.push([new URL(String(url)).pathname, init.body ? JSON.parse(String(init.body)) : undefined]);
+			return Response.json({ action: "undone" });
+		},
+	});
+	await c.followNote({ id: "decision:t 1:d/1", taskId: "t 1", decision: { id: "d/1" } } as InboxItem);
+	assert.equal((await c.follow("m 1", "undo")).action, "undone");
+	await c.follow("m 1", "reassign", { taskId: "t2" });
+	assert.deepEqual(sent, [
+		["/api/v1/decisions/t%201/d%2F1/follow", undefined],
+		["/api/v1/messages/m%201/undo", undefined],
+		["/api/v1/messages/m%201/reassign", { taskId: "t2" }],
+	]);
+});
+
 test("内嵌网页用一次性的码登录；凭证不出现在地址里", async () => {
 	const { server, credential } = await pair({ urls: [h.base], code: await code() }, PHONE, fetch);
 	const c = connect({ ...server, urls: [h.base] }, credential);

@@ -63,7 +63,8 @@ exec "${process.execPath}" "${join(ROOT, "tests/fixtures/fake-agent.mjs")}" clau
 	const delegate = (title: string): string => (JSON.parse(tna(dir, "delegate", title, "--kind", "task", "--json")) as { task: { id: string } }).task.id;
 	const asked = delegate("Write the release notes NOTES.md");
 	tna(dir, "wait", asked, "--timeout", "30");
-	tna(dir, "confirm", asked);
+	// 写明先批计划：手机上要连着批两次（计划、打标签），不靠这句话碰巧被算成高风险
+	tna(dir, "confirm", asked, "--autonomy", "L2");
 	const contract = delegate("Fix the login page on Safari login.js");
 	tna(dir, "wait", contract, "--timeout", "30");
 	for (let i = 0; !(JSON.parse(tna(dir, "inbox", "--json")) as { items: { decision?: object }[] }).items.some((x) => x.decision); i++) {

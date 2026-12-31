@@ -8,8 +8,8 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/sundjly/perimeter-agent/apps/desktop/core"
-	"github.com/sundjly/perimeter-agent/apps/desktop/links"
+	"github.com/sundjly/TNA-agent/apps/desktop/core"
+	"github.com/sundjly/TNA-agent/apps/desktop/links"
 )
 
 // pairLink 拼一条 tna://pair 链接，和网页、命令行给出来的是一个写法。

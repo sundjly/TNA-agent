@@ -221,7 +221,7 @@ export class Connection {
 	}
 
 	/** 提问之后留过话：不点选项，让 agent 按留言来 */
-	async follow(item: InboxItem): Promise<void> {
+	async followNote(item: InboxItem): Promise<void> {
 		await this.api.write(`/decisions/${encodeURIComponent(item.taskId)}/${encodeURIComponent(item.decision!.id)}/follow`);
 		await this.refresh();
 	}

@@ -16,7 +16,8 @@ const PARSE = "import ast,sys\ntry: ast.parse(sys.stdin.buffer.read())\nexcept (
 function stripped(text: string): string | undefined | null {
 	for (const mode of ["strip", "transform"] as const) {
 		try {
-			return stripTypeScriptTypes(text, { mode });
+			// 新版 @types/node 按新版 Node 写，不列 transform；手机工程用的就是那一份。真不认的 Node 会报参数错，落到「说不清」
+			return stripTypeScriptTypes(text, { mode } as { mode: "strip" });
 		} catch (err) {
 			const { code } = err as { code?: string };
 			if (code === "ERR_INVALID_TYPESCRIPT_SYNTAX") return undefined;
