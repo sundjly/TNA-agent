@@ -521,6 +521,8 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		await page.locator('li[data-id="review:t-auth"]', { hasText: "要到电脑上接受" }).waitFor();
 		assert.doesNotMatch(await page.locator('li[data-id="review:t-pages"]').innerText(), /到电脑上/);
 		fx.touch("t-bug3", (t: any) => (t.risk.level = "R2"));
+		// 等它重读并画完再点。点按正好碰上重绘，Playwright 会拦下再点一次，浏览器当成双击，按钮不认第二下
+		await page.locator('li[data-id="review:t-bug3"]', { hasText: "要到电脑上接受" }).waitFor({ state: "attached" });
 		await page.getByRole("button", { name: "一起看结论" }).tap();
 		await page.locator(".batch-list li", { hasText: "不在本批：风险较高，请到电脑上看过再接受" }).waitFor();
 		await page.getByRole("button", { name: "接受这 2 个" }).waitFor();
@@ -642,7 +644,9 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		await page.locator(".doc").waitFor();
 		assert.equal(await page.getByText(/到电脑上/).count(), 0);
 		await page.locator(".btn.accept").waitFor();
+		const reread = net.response(/\/t-pages\/card$/);
 		fx.touch("t-pages", (t: any) => (t.risk.sensitiveSurfaces = ["鉴权"]));
+		await reread;
 		await page.locator(".line.add", { hasText: "CaptchaSlider" }).tap();
 		await page.getByLabel("对第 23 行的意见").fill("少个占位");
 		await page.locator(".comment-form").getByRole("button", { name: "添加评论" }).tap();
