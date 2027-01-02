@@ -32,7 +32,7 @@ export const until = async (ready: () => boolean, what = "等不到") => {
 export const AGENT = "claude-at-lap-top";
 
 let n = 0;
-export async function setup(options: { hub?: Partial<RunnerHubConfig>; runnerPolicy?: PolicyEngine } = {}) {
+export async function setup(options: { hub?: Partial<RunnerHubConfig>; runnerPolicy?: PolicyEngine; env?: Record<string, string> } = {}) {
 	const dir = join(root, `case-${++n}`);
 	const source = join(dir, "repo");
 	mkdirSync(join(source, ".github/workflows"), { recursive: true });
@@ -46,7 +46,7 @@ export async function setup(options: { hub?: Partial<RunnerHubConfig>; runnerPol
 	// claude 的参数接在固定参数后面，假 agent 要第一个参数是模式：包一层脚本
 	const claude = join(dir, "claude");
 	writeFileSync(claude, `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" claude "$@"\n`, { mode: 0o755 });
-	const agents: AgentConfig[] = [{ id: "claude", name: "Claude Code", kind: "claude", command: claude, args: [], passEnv: [], env: {} }];
+	const agents: AgentConfig[] = [{ id: "claude", name: "Claude Code", kind: "claude", command: claude, args: [], passEnv: [], env: options.env ?? {} }];
 	const ws = join(dir, "ws");
 	const make = () => {
 		const hub: RunnerHub = new RunnerHub({

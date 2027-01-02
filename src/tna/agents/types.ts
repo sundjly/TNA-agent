@@ -2,7 +2,7 @@
  * 本机编码 agent 的统一接口：每种 agent 一个驱动，只负责「怎么启动、怎么听懂它的协议」。
  * 能不能做某件事由 authorize 决定，驱动不做判断；拿不到答复一律当拒绝。
  */
-import type { PriceTable } from "../orchestrator/ports.ts";
+import type { Capacity, PriceTable } from "../orchestrator/ports.ts";
 import type { Box } from "./sandbox.ts";
 
 /** pi：TNA 自带的，用模型密钥或本机模型干活，不用另装 */
@@ -105,8 +105,8 @@ export interface AgentRunContext {
 
 export type AgentResult =
 	| { kind: "completed"; text: string }
-	/** resumeLost：旧会话接不上，换新会话可以重试 */
-	| { kind: "failed"; reason: string; resumeLost?: boolean }
+	/** resumeLost：旧会话接不上，换新会话可以重试。capacity：账号没额度了，不是做砸了 */
+	| { kind: "failed"; reason: string; resumeLost?: boolean; capacity?: Capacity }
 	/** 进程意外退出，同一会话可以续跑 */
 	| { kind: "lost"; reason: string };
 

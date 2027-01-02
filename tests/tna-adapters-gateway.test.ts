@@ -683,4 +683,37 @@ describe("不经真实网关的执行端边界", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("模型过载、网关没有重试成功：带上「没有额度」", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "tna-overload-"));
+		const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+		await new Promise<void>((r) => server.once("listening", () => r()));
+		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
+		const user = { id: "u", order: 1, role: "user", text: "x\n\n[tna-run:r1]", thinking: "" };
+		const failed = { id: "live", order: 2, role: "assistant", text: "半截", thinking: "" };
+		const view = (messages: unknown[], streaming: boolean) => ({ type: "session.snapshot", view: { messages, tools: [], approvals: [], streaming, usage, role: "owner" } });
+		let connections = 0;
+		server.on("connection", (ws) => {
+			const send = (event: unknown) => ws.send(JSON.stringify({ event }));
+			if (++connections > 1) return send(view([user, failed], false));
+			send(view([user, { ...failed, text: "" }], true));
+			setTimeout(() => {
+				send({ type: "message.end", messageId: "live", order: 2, text: "半截", thinking: "" });
+				send({ type: "error", code: "agent_error", message: "529 overloaded" });
+				ws.close(1012);
+			}, 100);
+		});
+		try {
+			mkdirSync(join(dir, "state", "runs"), { recursive: true });
+			writeFileSync(join(dir, "state", "runs", "r1.json"), JSON.stringify({ sessionRef: "s1", submitted: true, aborted: false, calls: [] }));
+			record(dir, { base: null, opened: true });
+			const executor = new GatewayExecutor(config(dir, { url: `ws://127.0.0.1:${(server.address() as { port: number }).port}` }));
+			const outcome = await executor.start(spec("r1", "x", { runId: "r1", sessionRef: "s1", taskId: "t1" }), collect().hooks).result;
+			assert.deepEqual(outcome, { kind: "failed", reason: "529 overloaded", capacity: {} });
+		} finally {
+			for (const client of server.clients) client.terminate();
+			server.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

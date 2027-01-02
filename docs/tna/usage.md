@@ -589,6 +589,7 @@ npm run tna:demo
 | `tna check` 退出码是 2 | 测试没能跑起来，或时间用完了：看输出里的原因，多半要用 `--command` 指定测试命令（慢就只跑相关的），或先装好依赖 |
 | `tna check` 说原来的测试通不过，但那正是你要的新行为 | `tna check --ok "为什么"` 认下 |
 | 「这是 TNA 正在运行的 agent，不能反过来操作 TNA」 | 这条命令是在 agent 的进程里运行的。验收和授权由人在自己的终端里做 |
+| 任务写着「等……的额度恢复」 | 不用管，到点自己接着做。充了值想马上继续：`tna task retry <任务号> "充值了"`，或换一个 agent |
 | 后台的 TNA 出了问题 | `tna status`，再看 `tna logs` |
 | 在 Windows 上 | 在 WSL 里安装和运行 |
 

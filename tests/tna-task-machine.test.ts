@@ -98,6 +98,7 @@ const TABLE: { type: TaskEventType; from: TaskState[]; to: TaskState; actor: Act
 	{ type: "run.started", from: ["ready", "running", "changes_requested"], to: "running", actor: system, body: () => ({ ...started, runId: "r2" } as TaskEventBody) },
 	{ type: "decision.requested", from: ["running", "verifying", "waiting"], to: "waiting", actor: agent, body: (id) => ({ type: "decision.requested", request: request(id, { id: "d2" }) }) },
 	{ type: "waiting.entered", from: ["ready", "running", "changes_requested"], to: "waiting", actor: system, body: () => ({ type: "waiting.entered", on: { kind: "dependency", reason: "等" } }) },
+	{ type: "waiting.entered", from: ["ready", "running", "changes_requested", "verifying"], to: "waiting", actor: system, body: () => ({ type: "waiting.entered", on: { kind: "capacity", reason: "等额度", until: { at: 9, deadline: 9 } } }) },
 	{ type: "decision.resolved", from: ["waiting"], to: "waiting", actor: alice, body: () => ({ type: "decision.resolved", requestId: "d1", option: 1, by: alice, status: "resolved" }) },
 	{ type: "waiting.left", from: ["waiting"], to: "running", actor: system, body: () => ({ type: "waiting.left", to: "running", reason: "好了" }) },
 	{ type: "work.submitted", from: ["running"], to: "verifying", actor: agent, body: () => submitted },
@@ -111,6 +112,15 @@ const TABLE: { type: TaskEventType; from: TaskState[]; to: TaskState; actor: Act
 	{ type: "task.retried", from: ["failed"], to: "ready", actor: alice, body: () => ({ type: "task.retried", reason: "再来" }) },
 	{ type: "task.cancelled", from: [...LIVE, "failed"], to: "cancelled", actor: alice, body: () => ({ type: "task.cancelled", reason: "rejected" }) },
 ];
+
+test("等容量：只有系统能写，必须写明几时再试", () => {
+	const h = harness();
+	const id = inState(h, "running", "decision");
+	const on = { kind: "capacity" as const, reason: "等额度", until: { at: 9, deadline: 9 } };
+	assert.throws(() => h.add(id, agent, { type: "waiting.entered", on }), code("forbidden"));
+	assert.throws(() => h.add(id, system, { type: "waiting.entered", on: { kind: "capacity", reason: "等额度" } }), code("invalid_input"));
+	assert.equal(h.add(id, system, { type: "waiting.entered", on }).ball, "external");
+});
 
 test("迁移表：每个状态 × 每个改变状态的事件，合法的到达预期状态，非法的零写入", () => {
 	const h = harness();

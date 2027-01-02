@@ -87,7 +87,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | `POST /tasks/:id/redraft` | `{ goal?, background? }` | `{ task }` |
 | `POST /tasks/:id/not-high-risk` | `{ expectedVersion, reason? }`：说这份草案不是高风险的事（只限本人，令牌不行）。`task.draft.risky` 为真时才能标，标过投影到 `task.notHighRisk = { by, at, reason? }`；重新起草后作废。为什么算高风险在 `task.draft.risk = { words, model?: "yes"\|"no", reason?, asks? }` | `{ task }` |
 | `POST /tasks/:id/cancel` | `{ reason }` | `{ task }` |
-| `POST /tasks/:id/retry` | `{ reason }` | `{ task }` |
+| `POST /tasks/:id/retry` | `{ reason }`；失败后再试。在等额度的（`task.waitingOn.kind === "capacity"`，`until.at` 是下次再试的时间）也能用：不等了，现在就试 | `{ task }` |
 | `POST /tasks/:id/takeover` | — | `{ task }` |
 | `POST /tasks/:id/watch`、`POST /tasks/:id/unwatch` | `{ who? }`：关注、取消关注。不给 `who` 是自己，看得到任务就行；替别人加减要能操作这个任务，对方得是同项目成员。停下来等人、待审阅、被要求修改、失败、验收、取消时，关注者的收件箱多一条通知（`watch:<taskId>`，看过任务就消失），开了推送的也推 | `{ task }` |
 | `POST /tasks/:id/handback` | `{ note? }`；接管之后交还给 agent，用原来的工作区，带上简报。只有接管人或项目负责人能做，提交之后、L0、契约没确认过的不行（409） | `{ task }` |
@@ -119,7 +119,7 @@ ConfirmRequest = {
 
 **比稿。** 带 `rivals` 时同一份契约复制成几个任务，执行者各不相同（同一个 agent 的同一个模型返回 400），互相记在 `task.relations.rivals`。各自执行、各自检查、各自独立验证，不参与自动验收与批量接受。都送审时收件箱只占一格；`ReviewCard.rivals` 列出每一份的验证结论、通过的标准、风险、没被检查证明的处数（`unproven`，反证没跑成、或一处改坏都没被发现时没有）、源码改动行数（`lines`，测试、文档、依赖不数，算不出时没有）、文件数与花费；证据更足的在前，证据一样时改得少的在前。接受其中一份，其余的自动取消。拆成子任务的需求、来自 issue / 流水线 / 告警的任务、`L0` 任务不能比稿。
 
-**备选。** 带 `fallback` 时，执行者自检退回用尽（缺省 2 次）仍有机器检查不过，系统换它在新工作区里从头做一遍，用同一份预算，只换一次；送审过、有人接管过的不换。时间线上是一条 `executor.changed`。和执行者是同一个 agent 的同一个模型、`L0`、同时带了 `rivals` 的返回 400。
+**备选。** 带 `fallback` 时，执行者自检退回用尽（缺省 2 次）仍有机器检查不过，系统换它在新工作区里从头做一遍，用同一份预算，只换一次；送审过、有人接管过的不换。执行者的额度用完、30 分钟内回不来时也换它，这时在原工作区接着做。时间线上是一条 `executor.changed`。和执行者是同一个 agent 的同一个模型、`L0`、同时带了 `rivals` 的返回 400。
 
 **开工前先跑一遍。** 确认之后、第一次运行之前，机器检查先在起点上跑一次。本来就不过的，任务转成 `waiting`，带一个编号以 `baseline` 开头的 `choice` 决策请求，选项依次是：修好它也算这件事、不靠它判断、我修好了重新查一遍。没有超时代选；「不靠它判断」令牌不能代答（403）。
 
@@ -492,7 +492,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /runners/runs/:runId/history` | `{ have: string[] }`：那边已经有的提交（最多 64 个） | 不是 JSON：一个 git bundle（`application/octet-stream`，流式），里面的 `refs/tna/base` 是工作区的起点提交连同历史，`have` 之前的部分不带。`204` = 不用给（那边已经有了，或者起点是空仓库）。超过 2 GB 时 503 |
 | `POST /runners/runs/:runId/events` | `{ seq, events }`：`seq` 是这一批第一条的序号，重发的部分不会记两遍。事件有 `usage`、`command`、`denied`、`approval`、`progress`、`effect`、`step` | `{}`；`{ gone: true }` = 这次运行这边不认了，停下；`{ retry: true }` = 这边刚重启，过一会儿再发 |
 | `POST /runners/runs/:runId/upload` | `{ commit, offset, data }`：收工时的改动分块传，`data` 是 base64，一块原始大小最多 256 KB；`commit` 是这份 bundle 的末端 | `{ size }`：这边已经收到多少字节，从这里接着传 |
-| `POST /runners/runs/:runId/result` | `{ outcome, workspace?: { base?, commit, size } }`：`workspace` 指刚传完的那份；`outcome` 是 `completed`（带 `finalText`）、`aborted`、`lost` 或 `failed`（带 `reason`） | 同上，另有 `{ resend: true }` = 这边没有完整的那份，从头再传；`{ rejected: true }` = 改动收不进来，这次运行按失败记，那边自己留一份。改动先收进工作区再记结果；同一次运行只收第一份；只出计划的运行不收改动 |
+| `POST /runners/runs/:runId/result` | `{ outcome, workspace?: { base?, commit, size } }`：`workspace` 指刚传完的那份；`outcome` 是 `completed`（带 `finalText`）、`aborted`、`lost` 或 `failed`（带 `reason`；没有额度的再带 `capacity: { resetAt?, topUp? }`） | 同上，另有 `{ resend: true }` = 这边没有完整的那份，从头再传；`{ rejected: true }` = 改动收不进来，这次运行按失败记，那边自己留一份。改动先收进工作区再记结果；同一次运行只收第一份；只出计划的运行不收改动 |
 | `POST /runners/leave` | — | `{ left }`：从名单里拿掉，手上的活算丢了，这份凭证一起作废 |
 
 `GET /me` 的 `agents` 里，接入的 agent 那台机器没连着时带 `offline: true`；只列自己租户接进来的机器。

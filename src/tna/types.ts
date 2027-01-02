@@ -163,7 +163,8 @@ export interface PlanStep {
 }
 
 export interface WaitingOn {
-	kind: "human" | "dependency" | "budget";
+	/** capacity：模型账号的额度用完或被限流，到 until.at 自己接着做 */
+	kind: "human" | "dependency" | "budget" | "capacity";
 	reason: string;
 	decisionId?: string;
 	/** kind=dependency 时：在等哪些任务 */

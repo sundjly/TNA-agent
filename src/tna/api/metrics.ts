@@ -115,9 +115,9 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	const ran = new Set(ranged.filter((e) => e.body.type === "run.started").map((e) => e.taskId));
 	items.push(ratio("interrupts_per_task", "每任务打断次数", ranged.filter((e) => e.body.type === "decision.requested").length, ran.size, "count", { note: "决策请求数 / 有过运行的任务数" }));
 
-	const queued = (t: Task) => t.state === "waiting" && t.waitingOn?.kind === "dependency" && t.enteredAt.running === undefined;
+	const queued = (t: Task) => t.state === "waiting" && (t.waitingOn?.kind === "dependency" || t.waitingOn?.kind === "capacity") && t.enteredAt.running === undefined;
 	const active = tasks.filter((t) => (t.state === "running" || t.state === "waiting" || t.state === "verifying") && !queued(t));
-	items.push(ratio("active_tasks", "单人并发活跃任务数", active.length, new Set(active.map((t) => t.ownership.delegator)).size, "count", { target: "100 以上", note: "此刻快照，不受时间段限制；还没开工、只是在等别的任务的不算" }));
+	items.push(ratio("active_tasks", "单人并发活跃任务数", active.length, new Set(active.map((t) => t.ownership.delegator)).size, "count", { target: "100 以上", note: "此刻快照，不受时间段限制；还没开工、只是在等别的任务或等额度的不算" }));
 
 	items.push(reworkItem(ranged, byId, value.baselines));
 

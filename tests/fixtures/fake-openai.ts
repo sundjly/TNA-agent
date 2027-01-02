@@ -7,7 +7,7 @@ interface Message { role: string; content?: string | { type: string; text?: stri
 export interface Seen { model: string; authorization: string | undefined; messages: Message[]; tools: string[] }
 const textOf = (m: Message): string => (typeof m.content === "string" ? m.content : (m.content ?? []).map((c) => c.text ?? "").join(""));
 
-/** 步骤：{ bash } { write, content } { edit, from, to } { read } { tool, args } { say } { hang } { fail } */
+/** 步骤：{ bash } { write, content } { edit, from, to } { read } { tool, args } { say } { hang } { fail, status?, code? } */
 export async function fakeOpenAi() {
 	const seen: Seen[] = [];
 	const server = createServer(async (req, res) => {
@@ -20,7 +20,7 @@ export async function fakeOpenAi() {
 		const script = JSON.parse(/<script>(.*)<\/script>/s.exec(textOf(body.messages[at]!))?.[1] ?? '[{"say":"ok"}]') as Record<string, any>[];
 		const step = script[body.messages.slice(at).filter((m) => m.role === "tool").length] ?? { say: "剧本演完了" };
 		if (step.hang) return;
-		if (step.fail) return void res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: step.fail } }));
+		if (step.fail) return void res.writeHead(step.status ?? 400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: step.fail, ...(step.code ? { code: step.code } : {}) } }));
 		const call: [string, object] | undefined = step.bash ? ["bash", { command: step.bash }] : step.write ? ["write", { path: step.write, content: step.content ?? "x\n" }]
 			: step.edit ? ["edit", { path: step.edit, edits: [{ oldText: step.from, newText: step.to }] }] : step.read ? ["read", { path: step.read }] : step.tool ? [step.tool, step.args ?? {}] : undefined;
 		const delta = call ? { tool_calls: [{ index: 0, id: `call_${seen.length}`, type: "function", function: { name: call[0], arguments: JSON.stringify(call[1]) } }] } : { content: step.say };

@@ -50,7 +50,8 @@ const OUTCOME: Schema<RunnerOutcome> = described({ type: "object" }, (v, p) => {
 	const kind = (v as { kind?: unknown } | null)?.kind;
 	if (kind === "completed") return obj({ kind: oneOf(["completed"]), finalText: str(LIMITS.finalText) })(v, p);
 	if (kind === "aborted") return obj({ kind: oneOf(["aborted"]) })(v, p);
-	if (kind === "lost" || kind === "failed") return obj({ kind: oneOf(["lost", "failed"]), reason: str(LIMITS.reason) })(v, p);
+	if (kind === "lost") return obj({ kind: oneOf(["lost"]), reason: str(LIMITS.reason) })(v, p);
+	if (kind === "failed") return obj({ kind: oneOf(["failed"]), reason: str(LIMITS.reason), capacity: opt(obj({ resetAt: opt(num(0, 1e15)), topUp: opt(bool) })) })(v, p);
 	return invalid(p, "不认识的结果");
 });
 const SYNC = obj({ base: opt(sha), commit: sha, size: int(1, MAX_BUNDLE_BYTES) });

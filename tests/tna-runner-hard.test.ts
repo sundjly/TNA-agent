@@ -346,6 +346,27 @@ describe("同一台机器、两台机器", () => {
 	});
 });
 
+describe("那台机器上的 agent 没有额度", () => {
+	const limit = JSON.stringify({ error: "rate_limit", info: { status: "rejected", resetsAt: 1_800_000_000 }, text: "You've hit your session limit" });
+	const steps = [{ write: "half.txt", content: "一半\n" }];
+	it("几时恢复一起交回来，做到一半的改动也在", async () => {
+		const x = await setup({ env: { FAKE_LIMIT: limit } });
+		const outcome = await x.side.executor.start(spec("r1", steps), recorder().hooks).result;
+		assert.deepEqual(outcome.kind === "failed" && outcome.capacity, { resetAt: 1_800_000_000_000 });
+		assert.equal(readFileSync(join(x.workspace, "half.txt"), "utf8"), "一半\n");
+	});
+	it("那边是旧版、不认识这一项：去掉再交，改动不丢", async () => {
+		const x = await setup({ env: { FAKE_LIMIT: limit } });
+		x.wire.before = (path, body) => {
+			if (path.endsWith("/result") && body.outcome.capacity) throw Object.assign(new Error("不认识的字段"), { status: 400 });
+		};
+		const outcome = await x.side.executor.start(spec("r1", steps), recorder().hooks).result;
+		assert.equal(outcome.kind, "failed");
+		assert.equal(outcome.kind === "failed" && outcome.capacity, undefined);
+		assert.equal(readFileSync(join(x.workspace, "half.txt"), "utf8"), "一半\n");
+	});
+});
+
 describe("机器离开名单之后", () => {
 	it("选了它的任务不悄悄换人做：执行端说清楚是哪台不在", async () => {
 		const x = await setup();

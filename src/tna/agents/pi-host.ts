@@ -30,7 +30,8 @@ export interface PiRunParams extends PiModelOptions {
 /** 在哪、怎么执行一条命令 */
 export interface Launch { command: string; args: string[]; env: Record<string, string> }
 export interface PiAskParams extends PiModelOptions { system: string; prompt: string }
-export type PiResult = { text: string } | { error: string };
+/** raw：服务商的原话。错误码只在那里面，给人看的那句里没有 */
+export type PiResult = { text: string } | { error: string; raw?: string };
 export interface PiUsage { input: number; output: number; cacheRead: number; cost: number }
 
 const context: Context = BACKGROUND_CONTEXT;
@@ -81,6 +82,8 @@ function readable(error: string): string {
 		return error;
 	}
 }
+
+const refusal = (raw: string): PiResult => ({ error: readable(raw), raw: raw.slice(0, 4000) });
 
 let stop: (() => Promise<void>) | undefined;
 
@@ -192,7 +195,7 @@ async function run(params: PiRunParams): Promise<PiResult> {
 		return { text: message?.role === "assistant" ? message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n") : "" };
 	}
 	if (overspent) return { error: "达到本次运行的费用上限" };
-	return { error: readable(lastError ?? String(settled.reason ?? "没有得到回答")) };
+	return refusal(lastError ?? String(settled.reason ?? "没有得到回答"));
 }
 
 /** 不给工具的一次性问答：起草、归属、复核用 */
@@ -201,7 +204,7 @@ async function ask(params: PiAskParams): Promise<PiResult> {
 	const message = await models.completeSimple(model, { systemPrompt: params.system, messages: [{ role: "user", content: params.prompt, timestamp: Date.now() }] }, { maxRetries: 2 });
 	const { usage } = message;
 	peer.notify("usage", { input: usage.input + usage.cacheWrite, output: usage.output, cacheRead: usage.cacheRead, cost: usage.cost.total } satisfies PiUsage);
-	if (message.stopReason === "error" || message.stopReason === "aborted") return { error: readable(message.errorMessage ?? message.stopReason) };
+	if (message.stopReason === "error" || message.stopReason === "aborted") return refusal(message.errorMessage ?? message.stopReason);
 	return { text: message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("") };
 }
 

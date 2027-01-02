@@ -33,6 +33,7 @@ export function renewWorkspace(core: Core, tenantId: string, taskId: string, s: 
 	delete s.retracted;
 	delete s.poisoned;
 	delete s.sessionGone;
+	delete s.authors;
 	s.replayHistory = true;
 	s.renewed = true;
 	clearJournal(core, tenantId, taskId, "workspace");

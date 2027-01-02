@@ -2,7 +2,7 @@
  * 模型网关上的 OpenAI 兼容 chat completions 客户端：起草、归属判断、独立验证用。
  */
 import { activeSpan } from "../trace/store.ts";
-import type { ModelClient, ModelRequest, PriceTable, Usage } from "./ports.ts";
+import type { Capacity, ModelClient, ModelRequest, PriceTable, Usage } from "./ports.ts";
 
 export interface ModelClientConfig {
 	baseUrl: string;
@@ -20,12 +20,35 @@ export class ModelError extends Error {
 	readonly code: "timeout" | "aborted" | "http" | "too_large" | "bad_response" | "network";
 	/** 回答不能用，但供应商已经计费的用量 */
 	readonly usage: Usage | undefined;
-	constructor(code: ModelError["code"], message: string, usage?: Usage) {
+	/** 不是答错了，是模型这会儿没有容量（§6.5.3） */
+	readonly capacity: Capacity | undefined;
+	constructor(code: ModelError["code"], message: string, usage?: Usage, capacity?: Capacity) {
 		super(message);
 		this.name = "ModelError";
 		this.code = code;
 		this.usage = usage;
+		this.capacity = capacity;
 	}
+}
+
+/** 状态码只认开头的，或紧跟在 HTTP、status、error、code 后面的，不认正文里碰巧出现的数字 */
+const status = (codes: string): string => String.raw`(?:^\W{0,3}|\b(?:http|status|error|code)[\s:="'(]*)(?:${codes})\b(?![:.]\d| ?ms\b)`;
+const NO_MONEY = new RegExp(String.raw`\binsufficient[_ ](?:quota|credits?|balance|funds)\b|credit balance is too low|payment required|${status("402")}`, "i");
+const LIMITED = new RegExp(String.raw`${status("429|529")}|\brate[ _-]?limit(?:ed|s)?[ _-](?:exceeded|reached|error)|\bexceed\b[^.]{0,60}\brate limit|too many requests|resource[_ ]exhausted|exceeded your current quota|\bquota exceeded for\b|\bthrottling(?:exception|error)\b|\busage limit (?:has been )?(?:reached|exceeded)|\b(?:hit|reached) your usage limit|\boverloaded(?:_error)?\b`, "i");
+/** 一次请求就比限额大：等多久都一样 */
+const TOO_BIG = /\brequest too large\b/i;
+
+/** 只看模型端报的错误，不看 agent 说的话；写得窄，认不出就照旧算失败 */
+export function capacityIn(error: string): Capacity | undefined {
+	if (NO_MONEY.test(error)) return { topUp: true };
+	return LIMITED.test(error) && !TOO_BIG.test(error) ? {} : undefined;
+}
+
+/** 同一时刻几处都被拒：要充值的为准，否则等最晚恢复的那个；有一个没说时间就当没说 */
+export function worst(a: Capacity | undefined, b: Capacity): Capacity {
+	if (!a) return b;
+	if (a.topUp || b.topUp) return { topUp: true };
+	return a.resetAt === undefined || b.resetAt === undefined ? {} : { resetAt: Math.max(a.resetAt, b.resetAt) };
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -139,7 +162,9 @@ export class OpenAiModelClient implements ModelClient {
 					signal,
 				});
 				if (!response.ok) {
-					await response.body?.cancel();
+					// 余额用完也报 429，只有正文分得出；读不到就当限流
+					const spent = response.status === 402 || (response.status === 429 && capacityIn(await readBounded(response, 64 * 1024).catch(() => ""))?.topUp);
+					await response.body?.cancel().catch(() => {});
 					if (response.status === 400 && request.maxTokens && !swapped) {
 						swapped = true;
 						limitField = limitField === "max_tokens" ? "max_completion_tokens" : "max_tokens";
@@ -148,12 +173,12 @@ export class OpenAiModelClient implements ModelClient {
 					}
 					const wait = retryAfterMs(response.headers.get("retry-after"));
 					// 只在输出开始之前重试一次，且等待不能超过剩余时限
-					if (attempt === 0 && (response.status === 429 || response.status === 503) && Date.now() - started + wait < timeoutMs) {
+					if (attempt === 0 && !spent && (response.status === 429 || response.status === 503) && Date.now() - started + wait < timeoutMs) {
 						await sleep(wait, signal);
 						continue;
 					}
 					// 不带响应正文：上游错误页可能回显请求内容
-					throw new ModelError("http", `模型网关返回 ${response.status}`);
+					throw new ModelError("http", `模型网关返回 ${response.status}`, undefined, spent ? { topUp: true } : [429, 529].includes(response.status) ? {} : undefined);
 				}
 				this.#limitField = limitField;
 				const raw = await readBounded(response, config.maxResponseBytes ?? DEFAULT_MAX_BYTES);

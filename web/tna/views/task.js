@@ -58,7 +58,8 @@ function actions(ctx, task) {
 	const open = OPEN_STATES.includes(task.state);
 	const mine = task.ownership.executor === `human:${ctx.me.actor}`;
 	const list = [
-		task.state === "failed" && formAction(ctx, task, "retry", tr`重试`, [["reason", tr`重试原因`]], (v) => post("retry", v)),
+		// 等额度的，重试就是不等了、现在再试
+		(task.state === "failed" || task.waitingOn?.kind === "capacity") && formAction(ctx, task, "retry", tr`重试`, [["reason", tr`重试原因`]], (v) => post("retry", v)),
 		holding(ctx, task) && formAction(ctx, task, "submit", tr`提交结果`, [["summary", tr`做了什么`]], (v) => post("submit", v)),
 		canHandBack(ctx, task) && formAction(ctx, task, "handback", tr`交还给 Agent`, [["note", tr`做到哪了、接下来要做什么`]], (v) => post("handback", v)),
 		open && formAction(ctx, task, "handoff", tr`移交`, [["to", tr`交给谁`], ["note", tr`交接说明`]], (v) => post("handoff", v)),

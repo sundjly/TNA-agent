@@ -10,6 +10,7 @@ import { PolicyEngine } from "../src/policy/engine.ts";
 import { AgentExecutor, type AgentExecutorConfig } from "../src/tna/agents/executor.ts";
 import { AgentModelClient } from "../src/tna/agents/model-client.ts";
 import { openModel } from "../src/tna/agents/pi-models.ts";
+import { ModelError } from "../src/tna/orchestrator/model-client.ts";
 import { Boxes } from "../src/tna/agents/sandbox.ts";
 import type { AgentConfig } from "../src/tna/agents/types.ts";
 import type { ApprovalRequest, Executor, RunHooks, RunSpec, ToolDenial, Usage } from "../src/tna/orchestrator/ports.ts";
@@ -235,5 +236,21 @@ describe("网关作为列表里的一个 agent", () => {
 		executors.push(again);
 		assert.equal((await again.start(spec("r1", [], { agent: "gateway" }), recorder().hooks).result).kind, "completed");
 		assert.deepEqual(back.calls, ["start r1"]);
+	});
+});
+
+describe("pi 的模型没有额度", () => {
+	const spent = [{ fail: "You exceeded your current quota, please check your plan and billing details", status: 429, code: "insufficient_quota" }];
+	for (const [name, steps, capacity] of [
+		["余额用完也报 429：看错误码", spent, { topUp: true }],
+		["限流", [{ fail: "Rate limit reached for m1", status: 429, code: "rate_limit_exceeded" }], {}],
+		["别的错误", [{ fail: "bad request" }], undefined],
+	] as const) it(name, async () => {
+		const outcome = await setup().executor.start(spec("r1", [...steps]), recorder().hooks).result;
+		assert.equal(outcome.kind, "failed");
+		assert.deepEqual(outcome.kind === "failed" ? outcome.capacity : null, capacity);
+	});
+	it("当复核模型用时也带出来", async () => {
+		await assert.rejects(new AgentModelClient(pi()).complete({ system: "s", user: `<script>${JSON.stringify(spent)}</script>` }), (e: unknown) => e instanceof ModelError && e.capacity?.topUp === true && e.message.includes("exceeded your current quota"));
 	});
 });

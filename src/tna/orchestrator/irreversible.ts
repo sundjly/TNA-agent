@@ -7,7 +7,7 @@ import { sha256 } from "../db.ts";
 import type { IrreversibleFinding, IrreversibleReview } from "../types.ts";
 import { pack, type Place, SYSTEM, unitsOf, userPrompt } from "./irreversible-prompt.ts";
 import { ModelError, parseJsonObject } from "./model-client.ts";
-import type { ModelClient } from "./ports.ts";
+import type { Capacity, ModelClient } from "./ports.ts";
 import type { Admit } from "./purse.ts";
 import { asObject, cleanText, own } from "./report.ts";
 import { sameModel } from "./verifier.ts";
@@ -26,6 +26,9 @@ export interface IrreversibleInput {
 	diffs: readonly { repo: string; text: string; truncated?: boolean }[];
 	commands: readonly string[];
 	executorModel: string;
+	/** 之前也写过这份代码的 */
+	authors?: string[];
+	onCapacity?: (capacity: Capacity) => void;
 	/** 用哪种语言写理由；不给就用中文 */
 	language?: "zh" | "en";
 	now: number;
@@ -128,7 +131,7 @@ export const noReviewer = (input: Pick<IrreversibleInput, "diffs" | "commands" |
 export async function reviewIrreversible(input: IrreversibleInput, model: ModelClient): Promise<IrreversibleReview> {
 	const base = {
 		model: model.id, digest: reviewDigest(input.diffs, input.commands), at: input.now,
-		...(sameModel(model.id, input.executorModel.replace(/^agent:/, "")) ? { sameModel: true } : {}),
+		...([input.executorModel.replace(/^agent:/, ""), ...input.authors ?? []].some((by) => sameModel(model.id, by)) ? { sameModel: true } : {}),
 	};
 	let seen: ReturnType<typeof unitsOf>;
 	try {
@@ -184,6 +187,7 @@ export async function reviewIrreversible(input: IrreversibleInput, model: ModelC
 				await one(i);
 				done++;
 			} catch (err) {
+				if (err instanceof ModelError && err.capacity) input.onCapacity?.(err.capacity);
 				problems.add(err instanceof ModelError ? err.message : "模型调用失败");
 			}
 		}

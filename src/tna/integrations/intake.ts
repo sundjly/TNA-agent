@@ -10,7 +10,7 @@ import type { IntegrationStore, LinkRow } from "./store.ts";
 
 const terminal = (task: Task): boolean => task.state === "accepted" || task.state === "cancelled";
 const unconfirmed = (task: Task): boolean => task.state === "draft" || task.state === "clarifying";
-const notStarted = (task: Task): boolean => unconfirmed(task) || (task.runs === 0 && !isParent(task) && (task.state === "ready" || (task.state === "waiting" && task.waitingOn?.kind === "dependency")));
+const notStarted = (task: Task): boolean => unconfirmed(task) || (task.runs === 0 && !isParent(task) && (task.state === "ready" || (task.state === "waiting" && (task.waitingOn?.kind === "dependency" || task.waitingOn?.kind === "capacity"))));
 
 const note = (core: Core, tenantId: string, taskId: string, text: string, url?: string) =>
 	core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "origin.noted", text, ...(url ? { url } : {}) });

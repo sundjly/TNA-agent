@@ -1,5 +1,5 @@
 /** 接入的机器（tna runner）与常开的那台之间说的话。两边都按这里的上限截断与校验。 */
-import type { ApprovalRequest, RunStep, ToolDenial, Usage } from "../orchestrator/ports.ts";
+import type { ApprovalRequest, Capacity, RunStep, ToolDenial, Usage } from "../orchestrator/ports.ts";
 import type { AgentKind } from "./types.ts";
 
 /** 接入的机器报上来的 agent：id 是它在那台机器上的名字 */
@@ -92,7 +92,7 @@ export interface UploadReply extends EventsReply { size?: number }
 export interface ResultReply extends EventsReply { resend?: true; rejected?: true }
 
 /** 那台机器上的会话没了不等于这边的没了：不带 sessionGone，重开时从头同步一份过去 */
-export type RunnerOutcome = { kind: "completed"; finalText: string } | { kind: "aborted" } | { kind: "lost" | "failed"; reason: string };
+export type RunnerOutcome = { kind: "completed"; finalText: string } | { kind: "aborted" } | { kind: "lost"; reason: string } | { kind: "failed"; reason: string; capacity?: Capacity };
 
 /** 一块不超过这么多：每秒 20 KB 的上行也能在一个请求的时限内传完 */
 export const MAX_PART_BYTES = 256 * 1024;

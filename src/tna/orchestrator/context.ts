@@ -10,6 +10,7 @@ import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
 import type { Actor, Ctx, DecisionRequest, Task, TaskEventBody, Usage, MemoryEntry, Unreleased } from "../types.ts";
+import type { Dry, DryExecutor } from "./capacity.ts";
 import { looksLikeRunnerAgent } from "../agents/runner-types.ts";
 import type { CounterInfo } from "../evidence/counter.ts";
 import { COMMAND_FATE, COMMAND_OUTCOME } from "./command-log.ts";
@@ -141,6 +142,12 @@ export interface OrchState {
 	waits?: number;
 	/** 对话超长换过一次新会话；再超长就算失败 */
 	overflowed?: boolean;
+	/** 连着因为没有容量被拒的这一段（§6.5.3） */
+	dry?: Dry;
+	/** 正在（或刚刚）为哪个执行者的额度问人；同一个执行者只由一个任务问 */
+	askedFor?: string;
+	/** 现在这个工作区里还有谁写过代码：做到一半没额度、换备选接手之前的那几个 */
+	authors?: string[];
 	/** 下一次运行开新的 agent 会话，工作区不换 */
 	freshSession?: boolean;
 	/** 历次指示放不下已经在任务上说过 */
@@ -326,6 +333,8 @@ export class Core {
 	readonly templates: Templates;
 	readonly drivers = new Map<string, Driver>();
 	readonly jobs = new Map<string, Promise<void>>();
+	/** 哪些执行者现在没有容量（租户\0执行者）。只在内存里：重启后最多多撞一次 */
+	readonly dry = new Map<string, DryExecutor>();
 	started = false;
 	stopped = false;
 	#tenants: Map<string, TenantConfig>;

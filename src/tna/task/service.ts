@@ -79,6 +79,9 @@ function nextStep(t: Task, pending: string[]): string {
 		case "waiting":
 			if (open) return `${[...new Set([delegator, ...reviewers])].join("、")}：回答「${open.question}」（推荐：${open.options[open.recommended]!.label}）`;
 			if (t.waitingOn?.kind === "dependency") return pending.length ? `外部：等依赖完成（${pending.join("、")}），好了自动接着做` : "外部：等约定的事发生，好了自动接着做";
+			// 验证途中等的是验证模型的，换 agent 不管用
+			if (t.waitingOn?.kind === "capacity") return t.resumeTo ? `外部：${t.waitingOn.reason}，到时候自动接着验；不想等就现在再试（tna task retry ${id} 原因）`
+				: `外部：${t.waitingOn.reason}，到时候自动接着做；不想等就现在再试（tna task retry ${id} 原因）或换一个 agent`;
 			if (t.advice && t.contract?.autonomy === "L0") return `${delegator}：看 agent 给的建议，再接管（tna task takeover ${id}）或调高等级让它做`;
 			return t.contract?.autonomy === "L0" ? manualOnly : `${delegator}：处理「${t.waitingOn?.reason}」`;
 		case "ready": case "running": case "changes_requested":

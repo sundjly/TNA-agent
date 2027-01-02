@@ -278,6 +278,13 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.getByRole("button", { name: "确定重试" }).click();
 		await until(() => state(fx, "t-failed") === "ready", "重试");
 
+		// 等额度的：重试就是不等了、现在再试
+		const decided = fx.db.tasks.get("t-decide");
+		fx.touch("t-decide", (t: any) => Object.assign(t, { state: "waiting", decisionRequests: [], waitingOn: { kind: "capacity", reason: "等 x 的额度恢复" } }));
+		await go(page, "#/task/t-decide");
+		await page.getByRole("button", { name: "重试", exact: true }).waitFor();
+		fx.db.tasks.set("t-decide", decided);
+
 		await go(page, "#/task/t-auto");
 		await page.getByRole("button", { name: "报告缺陷" }).click();
 		await page.getByLabel("验收后发现了什么问题").fill("链接失效");

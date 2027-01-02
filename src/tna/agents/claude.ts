@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { extname, join } from "node:path";
+import type { Capacity } from "../orchestrator/ports.ts";
 import { findCommand } from "./detect.ts";
 import { unwrapShell } from "./guard.ts";
 import { spawnAgent } from "./proc.ts";
@@ -59,6 +60,9 @@ interface Line {
 	session_id?: string;
 	parent_tool_use_id?: string | null;
 	is_error?: boolean;
+	/** 助手消息上：这一条其实是接口报错 */
+	error?: string;
+	rate_limit_info?: { status?: string; resetsAt?: number };
 	result?: string;
 	errors?: string[];
 	total_cost_usd?: number;
@@ -104,6 +108,20 @@ function settings(context: AgentRunContext): object {
  */
 export const canScrub = (): boolean => process.platform === "linux" && findCommand("bwrap") !== undefined;
 
+/** 官方 SDK 里「真的到上限了」那几句的开头；旧版只有话，没有 error 这一项 */
+const USED_UP = /^(?:You['’]ve (?:hit|reached) your|Claude AI usage limit reached)/;
+const NO_CREDIT = /^(?:You['’]re out of (?:usage credits|extra usage)|Your org is out of usage)/;
+
+function capacityOf(error: string | undefined, limit: Line["rate_limit_info"], text: string): Capacity | undefined {
+	const rejected = limit?.status === "rejected";
+	const resetAt = rejected && limit.resetsAt ? limit.resetsAt * 1000 : Number(/^Claude AI usage limit reached\|(\d{10})\b/.exec(text)?.[1] ?? 0) * 1000;
+	if (error === "billing_error" || (!resetAt && NO_CREDIT.test(text))) return { topUp: true };
+	if (error === "overloaded") return {};
+	// 额度提醒单独出现不算：用超额额度接着跑的时候也会报 rejected
+	const out = error === "rate_limit" || ((error === undefined || error === "unknown") && (USED_UP.test(text) || NO_CREDIT.test(text)));
+	return out ? resetAt ? { resetAt } : {} : undefined;
+}
+
 export async function runClaude(context: AgentRunContext): Promise<AgentResult> {
 	const { agent, oneShot, conversation } = context;
 	const prior = conversation?.totals ?? ZERO;
@@ -135,6 +153,8 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 	child.stdin.end(context.prompt);
 
 	let final: Line | undefined;
+	let refusal: string | undefined;
+	let limit: Line["rate_limit_info"];
 	let announced = oneShot !== undefined;
 	const counted = { ...ZERO };
 	const usageOf = new Map<string, StreamUsage>();
@@ -174,7 +194,9 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 					usageOf.set(message, { ...seen, ...event.usage });
 					context.onModel("end");
 				}
-			} else if (line.type === "assistant" && Array.isArray(line.message?.content)) {
+			} else if (line.type === "rate_limit_event") limit = line.rate_limit_info;
+			else if (line.type === "assistant" && Array.isArray(line.message?.content)) {
+				if (!thread) refusal = line.error;
 				for (const block of line.message.content) if (block.type === "text" && block.text?.trim() && !thread) context.onText(block.text);
 			} else if (line.type === "user" && Array.isArray(line.message?.content)) {
 				for (const block of line.message.content) if (block.type === "tool_result" && block.tool_use_id) context.onToolEnd(block.tool_use_id, block.is_error !== true, ranOf(block.content));
@@ -201,7 +223,11 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 	if (final?.subtype === "success" && !final.is_error) return { kind: "completed", text: final.result ?? "" };
 	const detail = (final?.result || final?.errors?.join("；") || stderr() || exit.error || "").slice(-1000);
 	if (conversation && /No conversation found|session.*not found/i.test(detail)) return { kind: "failed", reason: "找不到之前的会话", resumeLost: true };
-	if (final) return { kind: "failed", reason: final.subtype === "error_max_budget_usd" ? "达到本次运行的费用上限" : `Claude Code 报错：${detail || final.subtype}` };
+	if (final?.subtype === "error_max_budget_usd") return { kind: "failed", reason: "达到本次运行的费用上限" };
+	if (final) {
+		const capacity = capacityOf(refusal, limit, detail);
+		return { kind: "failed", reason: `Claude Code 报错：${detail || final.subtype}`, ...(capacity ? { capacity } : {}) };
+	}
 	if (exit.error || exit.code === 1) return { kind: "failed", reason: `Claude Code 启动失败：${detail || `退出码 ${exit.code}`}` };
 	return { kind: "lost", reason: `Claude Code 意外退出（${exit.signal ?? exit.code}）${detail ? `：${detail}` : ""}` };
 }

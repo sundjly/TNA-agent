@@ -2,6 +2,7 @@
  * Codex 驱动：`codex app-server`（按行 JSON-RPC）。
  * approvalPolicy=untrusted 时每条命令、每次改文件都会先来问；沙箱仍然开着，两层叠加。
  */
+import type { Capacity } from "../orchestrator/ports.ts";
 import { unwrapShell } from "./guard.ts";
 import { spawnAgent } from "./proc.ts";
 import { RpcError, RpcPeer } from "./rpc.ts";
@@ -17,6 +18,19 @@ const totalsOf = (t: Tokens | undefined): TokenTotals => {
 	return { input: Math.max(0, (t?.inputTokens ?? 0) - cacheRead), output: t?.outputTokens ?? 0, cacheRead, cost: 0 };
 };
 
+interface Window { usedPercent?: number; resetsAt?: number | null }
+interface Limits { primary?: Window; secondary?: Window; rateLimitReachedType?: string }
+
+/** 协议里的错误码说了算；几时恢复看用满的那个窗口，都满了等晚的 */
+function capacityOf(info: unknown, limits: Limits): Capacity | undefined {
+	const code = typeof info === "string" ? info : Object.keys((info ?? {}) as object)[0] ?? "";
+	const http = typeof info === "object" ? (Object.values(info ?? {})[0] as { httpStatusCode?: unknown } | undefined)?.httpStatusCode : undefined;
+	if (/SpendLimitExceeded$/.test(code) || (code === "usageLimitExceeded" && /credits_depleted$/.test(limits.rateLimitReachedType ?? ""))) return { topUp: true };
+	if (code !== "usageLimitExceeded") return code === "rateLimitExceeded" || code === "serverOverloaded" || http === 429 ? {} : undefined;
+	const resets = [limits.primary, limits.secondary].flatMap((w) => (w && (w.usedPercent ?? 0) >= 100 && w.resetsAt ? [w.resetsAt * 1000] : []));
+	return resets.length ? { resetAt: Math.max(...resets) } : {};
+}
+
 export async function runCodex(context: AgentRunContext): Promise<AgentResult> {
 	const { agent, oneShot, conversation } = context;
 	const model = context.model ?? agent.model;
@@ -28,6 +42,8 @@ export async function runCodex(context: AgentRunContext): Promise<AgentResult> {
 	let turnId = "";
 	let finalText = "";
 	let failure: string | undefined;
+	let info: unknown;
+	let limits: Limits = {};
 	let usage: TokenTotals | undefined;
 	let settle: (result: AgentResult) => void = () => {};
 	const finished = new Promise<AgentResult>((done) => { settle = done; });
@@ -97,11 +113,21 @@ export async function runCodex(context: AgentRunContext): Promise<AgentResult> {
 					context.onModel("end");
 					break;
 				}
-				case "error": if (!params.willRetry) failure = String(params.error?.message ?? "未知错误"); break;
+				case "error":
+					if (params.willRetry) break;
+					failure = String(params.error?.message ?? "未知错误");
+					info = params.error?.codexErrorInfo;
+					break;
+				case "account/rateLimits/updated":
+					limits = { ...limits, ...Object.fromEntries(Object.entries((params.rateLimits ?? {}) as Limits).filter(([, v]) => v !== null)) };
+					break;
 				case "turn/completed": {
 					const { status, error } = params.turn;
 					if (status === "completed") settle({ kind: "completed", text: finalText });
-					else settle({ kind: "failed", reason: `Codex 报错：${error?.message ?? failure ?? status}` });
+					else {
+						const capacity = capacityOf(error?.codexErrorInfo ?? info, limits);
+						settle({ kind: "failed", reason: `Codex 报错：${error?.message ?? failure ?? status}`, ...(capacity ? { capacity } : {}) });
+					}
 					break;
 				}
 			}

@@ -5,6 +5,7 @@ import { type ChangeGroup, type DecisionRequest, type RiskLevel, type Task, type
 import { type ActiveRun, ADVICE_WAIT, approversOf, clip, type Core, type Driver, driverKey, errorText, type HeldAsk, type OrchState, unpriced, writableRepos } from "./context.ts";
 import { allowed, askingFor, commandAsked, followStep, recordCommand, released } from "./command-log.ts";
 import { anchorText, captureOptions } from "./evidence.ts";
+import { hasCapacity, outOfCapacity } from "./capacity.ts";
 import { declareWait } from "./wait.ts";
 import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./journal.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
@@ -34,6 +35,18 @@ const planApproved = (task: Task): boolean =>
 /** L1 是每一步都批：本机 agent 做得到；网关执行端没有逐步审批，至少和 L2 一样先批计划 */
 export const needsPlan = (core: Core, task: Task): boolean =>
 	(task.contract?.autonomy === "L2" || (task.contract?.autonomy === "L1" && core.executorOf(task).remote)) && !planApproved(task);
+
+/** 只重写报告块的那次还作不作数：降了自主等级后，执行运行的格式修复也作废，先出计划 */
+function repairOf(core: Core, task: Task, state: OrchState): OrchState["repair"] {
+	const { repair } = state;
+	if (!repair) return undefined;
+	if (task.contract?.autonomy === "L0") return repair.purpose === "advise" ? repair : undefined;
+	return repair.purpose === "plan" || (repair.purpose === "work" && !needsPlan(core, task)) ? repair : undefined;
+}
+
+/** 下一次运行干什么 */
+export const purposeOf = (core: Core, task: Task): ActiveRun["purpose"] =>
+	repairOf(core, task, core.state(task.tenantId, task.id))?.purpose ?? (task.contract?.autonomy === "L0" ? "advise" : needsPlan(core, task) ? "plan" : "work");
 
 /** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
 export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
@@ -213,10 +226,9 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		});
 		const repo = repoOf(core, task);
 		const runId = core.newId("run");
-		// 降了自主等级后，执行运行的格式修复也作废：先出计划
 		const advise = task.contract?.autonomy === "L0";
-		const repair = state.repair && (advise ? state.repair.purpose === "advise" : state.repair.purpose === "plan" || (state.repair.purpose === "work" && !needsPlan(core, task))) ? state.repair : undefined;
-		const purpose = repair?.purpose ?? (advise ? "advise" : needsPlan(core, task) ? "plan" : "work");
+		const repair = repairOf(core, task, state);
+		const purpose = purposeOf(core, task);
 		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
 		const executor = core.executorOf(task, purpose);
 		const compiling = core.trace.begin(task, { kind: "context", name: "编译上下文", runId });
@@ -571,6 +583,15 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		if (state.lost > MAX_LOST_RUNS) core.fail(tenantId, taskId, `连续接不回运行：${outcome.reason}`, "start");
 		return;
 	}
+	if (outcome.kind === "failed" && outcome.capacity) {
+		const { capacity } = outcome;
+		const run = core.state(tenantId, taskId).activeRun!;
+		core.tx(() => {
+			const ask = outOfCapacity(core, task!, run, capacity);
+			if (ask) askBlocked(core, task!, run, `${ask}（${clip(outcome.reason, 300)}）`);
+		});
+		return;
+	}
 	if (outcome.kind === "failed" && OVERFLOW.test(outcome.reason) && !outcome.reason.includes("dlp_block") && !core.state(tenantId, taskId).overflowed && !core.executorOf(task).remote) {
 		core.update(tenantId, taskId, (s) => {
 			s.overflowed = s.freshSession = s.replayHistory = true;
@@ -619,6 +640,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	if (!current(core, driver)) return;
 	core.tx(() => {
 		const fresh = current(core, driver)!;
+		if (run.executor) hasCapacity(core, fresh, run.executor.label);
 		// 正常结束的运行自己交代过做了什么，流水只为中断服务
 		clearJournal(core, tenantId, taskId);
 		writeBack(core, fresh, run, report);
@@ -636,6 +658,8 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			delete s.feedback;
 			delete s.repair;
 			s.lost = 0;
+			delete s.dry;
+			delete s.askedFor;
 			s.formatRepairs = 0;
 			// 只记真正写进过提示词的答复
 			s.answered = [...new Set([...s.answered, ...(run.answered ?? [])])];

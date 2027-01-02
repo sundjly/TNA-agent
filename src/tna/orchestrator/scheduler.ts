@@ -4,7 +4,8 @@ import type { Task } from "../types.ts";
 import { beforeWork } from "./baseline.ts";
 import { ADVICE_WAIT, type Core, L0_WAIT, driverKey, humanExecuted, isParent } from "./context.ts";
 import { holdForDependencies, recheckDependencies } from "./dependencies.ts";
-import { askBlocked, launchRun } from "./run-loop.ts";
+import { holdForCapacity } from "./capacity.ts";
+import { askBlocked, launchRun, purposeOf } from "./run-loop.ts";
 import { STARVATION_MS } from "./settings.ts";
 import { aggregate } from "./subtasks.ts";
 import { launchVerification } from "./verification.ts";
@@ -111,7 +112,8 @@ function consider(core: Core, task: Task, out: Candidate[]): void {
 		out.push({ task, start: first });
 		return;
 	}
-	out.push({ task, start: () => launchRun(core, tenantId, id) });
+	// 开跑的那一刻再看：同一轮里排在前面的可能刚撞上
+	out.push({ task, start: () => { if (resumable || !holdForCapacity(core, task, purposeOf(core, task))) launchRun(core, tenantId, id); } });
 }
 
 /** L0 只让 agent 看一遍、说说怎么做，每个任务一次。已经动过手的不算；执行端保证不了只读的也不跑 */
@@ -124,7 +126,12 @@ function canAdvise(core: Core, task: Task): boolean {
 /** 等到了就带着结果续跑；超过上限交给人 */
 function checkWait(core: Core, task: Task): void {
 	const { tenantId, id } = task;
-	const { reason, until } = task.waitingOn!;
+	const { kind, reason, until } = task.waitingOn!;
+	if (kind === "capacity") {
+		// 还没用掉的反馈留着：这里没有新消息要告诉 agent
+		if (core.now() >= until!.at!) core.append(tenantId, core.sys(tenantId).actor, id, core.tasks.leaveWaiting(task, "额度该恢复了，再试一次"));
+		return;
+	}
 	const news = happened(core, task, until!);
 	if (news === undefined && core.now() < until!.deadline) return;
 	core.tx(() => {
